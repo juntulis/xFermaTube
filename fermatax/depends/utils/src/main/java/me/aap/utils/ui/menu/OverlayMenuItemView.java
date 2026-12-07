@@ -59,6 +59,120 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 		int padding = (int) ta.getDimension(R.styleable.OverlayMenuItemView_itemPadding, 5);
 		ta.recycle();
 		init(icon, iconTint, text, textColor, textAppearance, padding, scale);
+		if (parent.isXfCar()) xfApplyCarStyle(icon);
+	}
+
+	// xFermaTube: automobilio meniu (dizainas „A“).
+	private XfCarMenuStyle.Row xfRow;
+	private Drawable xfIcon;
+	private Drawable xfLeft;
+	private boolean xfChecked;
+	private boolean xfChoice;
+
+	private boolean isXfCar() {
+		return xfRow != null;
+	}
+
+	private void xfApplyCarStyle(Drawable icon) {
+		Context ctx = getContext();
+		xfRow = new XfCarMenuStyle.Row(ctx, parent.xfAccent);
+		xfIcon = icon;
+		setBackground(xfRow);
+		setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17);
+		setTextColor(XfCarMenuStyle.TEXT);
+		TextViewCompat.setCompoundDrawableTintList(this, null);
+		setMovementMethod(null); // be slinkimo – kad veiktų „…“; null išjungia paspaudimus, todėl grąžinam
+		setFocusable(true);
+		setClickable(true);
+		setLongClickable(true);
+		setSingleLine(true);
+		setEllipsize(android.text.TextUtils.TruncateAt.END);
+		setGravity(android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.START);
+		setMinHeight(XfCarMenuStyle.px(ctx, 50));
+		setPadding(XfCarMenuStyle.px(ctx, 16), XfCarMenuStyle.px(ctx, 6),
+				XfCarMenuStyle.px(ctx, 14), XfCarMenuStyle.px(ctx, 6));
+		setCompoundDrawablePadding(XfCarMenuStyle.px(ctx, 14));
+		xfLeft = (icon == null) ? null : XfCarMenuStyle.iconSquare(ctx, icon);
+		setCompoundDrawables(xfLeft, null, null, null);
+	}
+
+	private void xfSetRight(Drawable right) {
+		setCompoundDrawables(xfLeft, null, right, null);
+	}
+
+	@Override
+	public OverlayMenuItem setXfJump(boolean next) {
+		if (!isXfCar() || (parent.builder == null)) return this;
+		Context ctx = getContext();
+		android.widget.LinearLayout row = parent.builder.xfJumpRow();
+		if (getParent() instanceof android.view.ViewGroup g) g.removeView(this);
+		android.widget.LinearLayout.LayoutParams lp =
+				new android.widget.LinearLayout.LayoutParams(0, XfCarMenuStyle.px(ctx, 50), 1F);
+		int m = XfCarMenuStyle.px(ctx, 4);
+		lp.setMargins(m, 0, m, 0);
+		if (next) row.addView(this, lp);
+		else row.addView(this, 0, lp);
+
+		setBackground(XfCarMenuStyle.buttonBackground(ctx, true));
+		setGravity(android.view.Gravity.CENTER);
+		setMinHeight(0);
+		setPadding(XfCarMenuStyle.px(ctx, 6), 0, XfCarMenuStyle.px(ctx, 6), 0);
+		setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
+		setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+		setCompoundDrawables(null, null, null, null);
+		CharSequence title = getText();
+		if (xfIcon != null) {
+			Drawable i = XfCarMenuStyle.tinted(ctx, xfIcon, XfCarMenuStyle.TEXT, 22);
+			int align = (android.os.Build.VERSION.SDK_INT >= 29) ?
+					android.text.style.DynamicDrawableSpan.ALIGN_CENTER :
+					android.text.style.DynamicDrawableSpan.ALIGN_BASELINE;
+			android.text.SpannableStringBuilder s = new android.text.SpannableStringBuilder();
+			if (!next) {
+				s.append(" ", new android.text.style.ImageSpan(i, align), 0);
+				s.append("  ").append(title);
+			} else {
+				s.append(title).append("  ");
+				s.append(" ", new android.text.style.ImageSpan(i, align), 0);
+			}
+			setText(s);
+		}
+		return this;
+	}
+
+	@Override
+	public OverlayMenuItem setXfChapter(CharSequence time, float progress) {
+		if (!isXfCar()) {
+			setText(time + "  " + getText());
+			return this;
+		}
+		// Laiką piešia eilutės fonas (ne span'as): „…“ nukirpimas su ReplacementSpan rodo „OBJ“.
+		Context ctx = getContext();
+		int col = XfCarMenuStyle.px(ctx, 62);
+		int left = getPaddingLeft();
+		xfRow.time = time.toString();
+		xfRow.timeColor = xfChecked ? parent.xfAccent : XfCarMenuStyle.MUTED;
+		xfRow.timeRight = left + col;
+		xfRow.timeSize = getTextSize() * 0.92F;
+		xfSetRight(null);
+		setMinHeight(XfCarMenuStyle.px(ctx, 52));
+		int bottom = getPaddingBottom();
+		if (xfChecked && (progress >= 0F)) {
+			xfRow.progress = progress;
+			xfRow.progressStart = col + XfCarMenuStyle.dp(ctx, 14);
+			bottom = XfCarMenuStyle.px(ctx, 12);
+		}
+		setPadding(left + col + XfCarMenuStyle.px(ctx, 14), getPaddingTop(), getPaddingRight(), bottom);
+		xfRow.invalidateSelf();
+		return this;
+	}
+
+	@Override
+	protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+		super.onLayout(changed, left, top, right, bottom);
+		if ((xfRow != null) && (xfRow.time != null)) {
+			xfRow.baseline = getBaseline();
+			xfRow.invalidateSelf();
+		}
 	}
 
 	@SuppressLint("InlinedApi")
@@ -184,6 +298,23 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 
 	@Override
 	public OverlayMenuItem setChecked(boolean checked, boolean selectChecked) {
+		if (isXfCar()) {
+			// Pasirinkimų sąraše (kokybė, subtitrai…) – paryškinta eilutė su ✓, kitur – jungiklis.
+			xfChecked = checked;
+			xfChoice = selectChecked;
+			Context ctx = getContext();
+			if (selectChecked) {
+				xfRow.current = checked;
+				xfRow.invalidateSelf();
+				setTextColor(checked ? parent.xfAccent : XfCarMenuStyle.TEXT);
+				Drawable ok = checked ? AppCompatResources.getDrawable(ctx, R.drawable.check) : null;
+				xfSetRight((ok == null) ? null : XfCarMenuStyle.tinted(ctx, ok, parent.xfAccent, 24));
+			} else {
+				xfSetRight(XfCarMenuStyle.toggle(ctx, checked, parent.xfAccent));
+			}
+			if (selectChecked && checked && (parent.builder != null)) parent.builder.setSelectedItem(this);
+			return this;
+		}
 		setRightIcon(checked ? R.drawable.check_box : R.drawable.check_box_blank);
 		if (selectChecked && checked && (parent.builder != null)) parent.builder.setSelectedItem(this);
 		return this;
@@ -231,6 +362,11 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 	}
 
 	private void setRightIcon(@DrawableRes int icon) {
+		if (isXfCar()) {
+			Drawable r = (icon == ID_NULL) ? null : AppCompatResources.getDrawable(getContext(), icon);
+			xfSetRight((r == null) ? null : XfCarMenuStyle.tinted(getContext(), r, XfCarMenuStyle.MUTED, 24));
+			return;
+		}
 		Drawable[] d = getCompoundDrawables();
 		d[2] = (icon == ID_NULL) ? null : AppCompatResources.getDrawable(getContext(), icon);
 		setCompoundDrawablesWithIntrinsicBounds(d[0], d[1], d[2], d[3]);
@@ -239,6 +375,10 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 	@Override
 	public void setSelected(boolean selected) {
 		super.setSelected(selected);
+		if (isXfCar()) {
+			setTextColor((selected || (xfChoice && xfChecked)) ? parent.xfAccent : XfCarMenuStyle.TEXT);
+			return;
+		}
 		ActivityDelegate a = ActivityDelegate.get(getContext());
 		if (a != null && a.isGlassTheme()) {
 			setTextColor(selected ? a.getGlassActionColor() : a.getGlassTextPrimary());

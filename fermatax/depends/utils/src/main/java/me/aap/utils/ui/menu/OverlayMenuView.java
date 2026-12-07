@@ -66,6 +66,101 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 		ta.recycle();
 	}
 
+	/** xFermaTube: akcento spalva automobilio meniu stiliui; 0 – įprastas meniu. */
+	@ColorInt
+	int xfAccent;
+	@Nullable
+	private CharSequence xfRootTitle;
+	@Nullable
+	private Drawable xfOrigBackground;
+	private int xfOrigWidth, xfOrigHeight;
+	private boolean xfOrigConstrained;
+
+	/**
+	 * xFermaTube: automobilyje meniu – panelė dešinėje per visą aukštį (dizainas „A“).
+	 *
+	 * @param accent    akcento spalva; 0 – grąžinti įprastą meniu
+	 * @param rootTitle pagrindinio meniu antraštė (jei meniu pats jos nenustato)
+	 */
+	public void setXfCarStyle(@ColorInt int accent, @Nullable CharSequence rootTitle) {
+		xfRootTitle = rootTitle;
+		if (accent == xfAccent) return;
+		boolean wasCar = xfAccent != 0;
+		xfAccent = accent;
+		ViewGroup.LayoutParams lp = getLayoutParams();
+		if (accent != 0) {
+			if (!wasCar) {
+				xfOrigBackground = getBackground();
+				if (lp != null) {
+					xfOrigWidth = lp.width;
+					xfOrigHeight = lp.height;
+				}
+			}
+			setBackground(XfCarMenuStyle.panelBackground(getContext()));
+			setFillViewport(true);
+			if (lp != null) {
+				View p = (View) getParent();
+				int w = XfCarMenuStyle.px(getContext(), 380);
+				if ((p != null) && (p.getWidth() > 0)) w = Math.min(w, (int) (p.getWidth() * 0.45F));
+				lp.width = w;
+				if (lp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp) {
+					// Per visą aukštį (iki juostos), net jei sąrašas trumpas.
+					xfOrigConstrained = clp.constrainedHeight;
+					clp.constrainedHeight = false;
+					clp.matchConstraintDefaultHeight =
+							androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_CONSTRAINT_SPREAD;
+					clp.height = 0;
+					clp.validate();
+				}
+				setLayoutParams(lp);
+			}
+		} else {
+			setBackground(xfOrigBackground);
+			setFillViewport(false);
+			if (lp != null) {
+				lp.width = xfOrigWidth;
+				lp.height = xfOrigHeight;
+				if (lp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp) {
+					clp.constrainedHeight = xfOrigConstrained;
+					clp.validate();
+				}
+				setLayoutParams(lp);
+			}
+		}
+	}
+
+	boolean isXfCar() {
+		return xfAccent != 0;
+	}
+
+	@Nullable
+	private View xfHeader() {
+		MenuBuilder b = builder;
+		if ((b == null) || (b.view == null) || (b.view.getChildCount() == 0)) return null;
+		View v = b.view.getChildAt(0);
+		return (v.getId() == R.id.overlay_menu_title) ? v : null;
+	}
+
+	@Override
+	protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+		super.onScrollChanged(l, t, oldl, oldt);
+		// Antraštė (su ✕ ir ⏮ ⏭) lieka viršuje slenkant ilgą sąrašą.
+		if (!isXfCar()) return;
+		View h = xfHeader();
+		if (h != null) h.setTranslationY(t);
+	}
+
+	@Override
+	protected int computeScrollDeltaToGetChildRectOnScreen(android.graphics.Rect rect) {
+		int d = super.computeScrollDeltaToGetChildRectOnScreen(rect);
+		if (!isXfCar()) return d;
+		View h = xfHeader();
+		if (h == null) return d;
+		int top = getScrollY() + d + h.getHeight();
+		if (rect.top < top) d -= (top - rect.top);
+		return d;
+	}
+
 	@Override
 	public void showFuture(Function<? super Builder, FutureSupplier<Void>> consumer) {
 		hide();
@@ -78,7 +173,10 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 		ActivityDelegate a = ActivityDelegate.get(getContext());
 		a.setActiveMenu(this);
 		this.builder = builder;
-		if (a.isGlassTheme()) {
+		if (isXfCar()) {
+			scrollTo(0, 0);
+			if ((builder.title == null) && (xfRootTitle != null)) builder.setTitle(xfRootTitle);
+		} else if (a.isGlassTheme()) {
 			Drawable glassCard = a.getGlassDialogDrawable(getContext(), 16f);
 			if (glassCard == null) glassCard = a.getGlassCardDrawable(getContext(), 16f);
 			if (glassCard != null) {
@@ -97,6 +195,7 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 			for (int i = 0; i < count; i++) {
 				View c = g.getChildAt(i);
 				if (c.getId() == R.id.overlay_menu_title) continue;
+				if (XfCarMenuStyle.GROUP_TAG.equals(c.getTag())) continue;
 				if (!(c instanceof OverlayMenuItemView)) return;
 				if (c.getVisibility() != VISIBLE) continue;
 				items.add(c);
@@ -249,10 +348,14 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 		void init() {
 			LinearLayoutCompat view = new LinearLayoutCompat(getContext());
 			view.setOrientation(LinearLayoutCompat.VERTICAL);
-			view.setLayoutParams(new FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+			view.setLayoutParams(new FrameLayout.LayoutParams(isXfCar() ? MATCH_PARENT : WRAP_CONTENT,
+					WRAP_CONTENT));
 			view.setPadding(0, 0, 0, 0);
 			addView(view);
 			this.view = view;
+			xfTitle = null;
+			xfBadge = null;
+			xfJumps = null;
 		}
 
 		void cleanUp() {
@@ -306,6 +409,11 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 		public Builder setTitle(CharSequence title) {
 			ViewGroup g = view;
 			this.title = title.toString();
+			if (isXfCar()) {
+				xfHeader();
+				xfTitle.setText(this.title);
+				return this;
+			}
 
 			if (g.getChildCount() > 0) {
 				View v = g.getChildAt(0);
@@ -337,6 +445,123 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 			v.setPadding(0, padding, 0, padding);
 			view.addView(v, 0);
 			v.setVisibility(VISIBLE);
+			return this;
+		}
+
+		// xFermaTube: automobilio meniu antraštė – ‹ atgal, pavadinimas, žymė, ✕; po ja ⏮ ⏭ eilutė.
+		private android.widget.TextView xfTitle;
+		private android.widget.TextView xfBadge;
+		private android.widget.LinearLayout xfJumps;
+
+		private void xfHeader() {
+			if (xfTitle != null) return;
+			Context ctx = getContext();
+			android.widget.LinearLayout h = new android.widget.LinearLayout(ctx);
+			h.setId(R.id.overlay_menu_title);
+			h.setOrientation(android.widget.LinearLayout.VERTICAL);
+			h.setBackgroundColor(XfCarMenuStyle.HEADER_BG);
+			h.setTranslationZ(XfCarMenuStyle.dp(ctx, 4));
+			h.setClickable(true); // paspaudimai per antraštę nepasiekia po ja paslinktų punktų
+			h.setLayoutParams(new LinearLayoutCompat.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+			android.widget.LinearLayout row = new android.widget.LinearLayout(ctx);
+			row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+			row.setGravity(Gravity.CENTER_VERTICAL);
+			row.setPadding(XfCarMenuStyle.px(ctx, 10), 0, XfCarMenuStyle.px(ctx, 8), 0);
+			row.setMinimumHeight(XfCarMenuStyle.px(ctx, 60));
+			h.addView(row, new android.widget.LinearLayout.LayoutParams(MATCH_PARENT,
+					XfCarMenuStyle.px(ctx, 60)));
+
+			if (parent != null) {
+				View back = xfHeaderButton(ctx, R.drawable.back, v -> back());
+				row.addView(back);
+			}
+
+			xfTitle = new android.widget.TextView(ctx);
+			xfTitle.setTextColor(XfCarMenuStyle.TEXT);
+			xfTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20);
+			xfTitle.setTypeface(android.graphics.Typeface.create("sans-serif-medium",
+					android.graphics.Typeface.NORMAL));
+			xfTitle.setSingleLine(true);
+			xfTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+			android.widget.LinearLayout.LayoutParams tp =
+					new android.widget.LinearLayout.LayoutParams(0, WRAP_CONTENT, 1F);
+			tp.setMarginStart(XfCarMenuStyle.px(ctx, (parent != null) ? 10 : 8));
+			row.addView(xfTitle, tp);
+
+			xfBadge = new android.widget.TextView(ctx);
+			xfBadge.setTextColor(xfAccent);
+			xfBadge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+			xfBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+			xfBadge.setLetterSpacing(0.06F);
+			xfBadge.setVisibility(GONE);
+			android.widget.LinearLayout.LayoutParams bp =
+					new android.widget.LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
+			bp.setMarginEnd(XfCarMenuStyle.px(ctx, 12));
+			row.addView(xfBadge, bp);
+
+			row.addView(xfHeaderButton(ctx, R.drawable.close, v -> hide()));
+
+			xfJumps = new android.widget.LinearLayout(ctx);
+			xfJumps.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+			xfJumps.setPadding(XfCarMenuStyle.px(ctx, 12), XfCarMenuStyle.px(ctx, 2),
+					XfCarMenuStyle.px(ctx, 12), XfCarMenuStyle.px(ctx, 8));
+			xfJumps.setVisibility(GONE);
+			h.addView(xfJumps, new android.widget.LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+			View line = new View(ctx);
+			line.setBackgroundColor(XfCarMenuStyle.LINE);
+			h.addView(line, new android.widget.LinearLayout.LayoutParams(MATCH_PARENT,
+					Math.max(1, XfCarMenuStyle.px(ctx, 1))));
+			view.addView(h, 0);
+		}
+
+		private View xfHeaderButton(Context ctx, int icon, View.OnClickListener click) {
+			android.widget.ImageView b = new android.widget.ImageView(ctx);
+			b.setImageResource(icon);
+			b.setColorFilter(XfCarMenuStyle.TEXT);
+			b.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+			int pad = XfCarMenuStyle.px(ctx, 10);
+			b.setPadding(pad, pad, pad, pad);
+			b.setBackground(XfCarMenuStyle.buttonBackground(ctx, false));
+			b.setClickable(true);
+			b.setOnClickListener(click);
+			int s = XfCarMenuStyle.px(ctx, 46);
+			b.setLayoutParams(new android.widget.LinearLayout.LayoutParams(s, s));
+			return b;
+		}
+
+		/** ⏮ / ⏭ mygtukų eilutė antraštėje. */
+		android.widget.LinearLayout xfJumpRow() {
+			xfHeader();
+			xfJumps.setVisibility(VISIBLE);
+			return xfJumps;
+		}
+
+		@Override
+		public Builder addXfGroup(CharSequence title) {
+			if (!isXfCar()) return this;
+			Context ctx = getContext();
+			android.widget.TextView g = new android.widget.TextView(ctx);
+			g.setTag(XfCarMenuStyle.GROUP_TAG);
+			g.setText(title.toString().toUpperCase(java.util.Locale.getDefault()));
+			g.setTextColor(XfCarMenuStyle.MUTED);
+			g.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
+			g.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+			g.setLetterSpacing(0.12F);
+			g.setPadding(XfCarMenuStyle.px(ctx, 20), XfCarMenuStyle.px(ctx, 14),
+					XfCarMenuStyle.px(ctx, 20), XfCarMenuStyle.px(ctx, 6));
+			g.setLayoutParams(new LinearLayoutCompat.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+			view.addView(g);
+			return this;
+		}
+
+		@Override
+		public Builder setXfBadge(CharSequence badge) {
+			if (!isXfCar()) return this;
+			xfHeader();
+			xfBadge.setText(badge);
+			xfBadge.setVisibility(((badge == null) || (badge.length() == 0)) ? GONE : VISIBLE);
 			return this;
 		}
 

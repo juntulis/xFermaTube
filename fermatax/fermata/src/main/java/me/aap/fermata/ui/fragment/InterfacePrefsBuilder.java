@@ -56,6 +56,7 @@ final class InterfacePrefsBuilder {
 				o.store = store;
 				o.pref = MainActivityPrefs.GLASS_APPEARANCE;
 				o.title = R.string.glass_appearance;
+				if (xf) o.icon = R.drawable.xf_ic_dark;
 				o.subtitle = R.string.glass_appearance_sub;
 				o.formatSubtitle = true;
 				o.values = new int[]{R.string.glass_appearance_day, R.string.glass_appearance_night};
@@ -85,6 +86,7 @@ final class InterfacePrefsBuilder {
 			o.store = store;
 			o.pref = navBarPosition;
 			o.title = R.string.nav_bar_pos;
+			if (xf) o.icon = R.drawable.xf_ic_side;
 			o.subtitle = R.string.nav_bar_pos_sub;
 			o.formatSubtitle = true;
 			o.values = new int[]{R.string.nav_bar_pos_left, R.string.nav_bar_pos_right};
@@ -96,6 +98,7 @@ final class InterfacePrefsBuilder {
 			o.store = store;
 			o.pref = MainActivityPrefs.LOCALE;
 			o.title = R.string.lang;
+			if (xf) o.icon = R.drawable.xf_ic_language;
 			o.subtitle = R.string.string_format;
 			o.formatSubtitle = true;
 			o.removeDefault = false;

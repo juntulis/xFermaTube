@@ -345,6 +345,7 @@ public class YoutubeAddon extends WebBrowserAddon
 			set.addButton(o -> {
 				o.title = R.string.xf_cam_sync;
 				o.subtitle = R.string.xf_cam_sync_sub;
+				o.icon = me.aap.fermata.R.drawable.ic_camera;
 				o.onClick = () -> XfCamSync.show(a, this, false);
 			});
 		}
@@ -353,16 +354,24 @@ public class YoutubeAddon extends WebBrowserAddon
 			o.pref = XF_SYNC_BADGE;
 			o.title = R.string.xf_sync_badge;
 			o.subtitle = R.string.xf_sync_badge_sub;
+			o.icon = me.aap.fermata.R.drawable.timer;
 		});
-		xfAddBadgePosPref(set, XF_BADGE_POS_YT, R.string.xf_badge_pos_yt);
+		// Retai keičiami: ⏱ vieta ir signalas – atskirame puslapyje
+		PreferenceSet more = set.subSet(o -> {
+			o.title = me.aap.fermata.R.string.xf_more_sync;
+			o.subtitle = me.aap.fermata.R.string.xf_more_sync_sub;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_tune;
+		});
+		xfAddBadgePosPref(more, XF_BADGE_POS_YT, R.string.xf_badge_pos_yt);
 		if (me.aap.fermata.xf.XfConfig.WEB_PROTO)
-			xfAddBadgePosPref(set, XF_BADGE_POS_WEB, R.string.xf_badge_pos_web);
-		set.addListPref(o -> {
+			xfAddBadgePosPref(more, XF_BADGE_POS_WEB, R.string.xf_badge_pos_web);
+		more.addListPref(o -> {
 			o.store = getPreferenceStore();
 			o.pref = XF_LINK_PROBE;
 			o.title = R.string.xf_link_probe;
 			o.subtitle = R.string.xf_link_probe_sub;
 			o.formatSubtitle = true;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_equalizer;
 			o.values = new int[]{R.string.xf_link_probe_off, R.string.xf_link_probe_hi,
 					R.string.xf_link_probe_lo};
 		});
@@ -380,6 +389,7 @@ public class YoutubeAddon extends WebBrowserAddon
 			o.pref = pref;
 			o.title = title;
 			o.subtitle = R.string.xf_badge_pos_sub;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_move;
 			o.formatSubtitle = true;
 			o.values = new int[]{R.string.xf_badge_pos_tl, R.string.xf_badge_pos_tr,
 					R.string.xf_badge_pos_bl, R.string.xf_badge_pos_br, R.string.xf_badge_pos_drag};
@@ -434,6 +444,7 @@ public class YoutubeAddon extends WebBrowserAddon
 			o.store = getPreferenceStore();
 			o.pref = YT_AUTO_HIGHEST_QUALITY;
 			o.title = R.string.auto_highest_video_quality;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_hd;
 			o.visibility = visibility;
 		});
 		set.addListPref(o -> {
@@ -442,6 +453,7 @@ public class YoutubeAddon extends WebBrowserAddon
 			o.title = R.string.xf_max_quality;
 			o.subtitle = R.string.xf_max_quality_sub;
 			o.formatSubtitle = true;
+			o.icon = R.drawable.video_quality;
 			o.values = new int[]{R.string.xf_max_quality_720, R.string.xf_max_quality_1080,
 					R.string.xf_max_quality_none};
 			o.visibility = visibility;
@@ -452,6 +464,7 @@ public class YoutubeAddon extends WebBrowserAddon
 				o.store = getPreferenceStore();
 				o.pref = YT_SKIP_ADD;
 				o.title = R.string.try_to_skip_ad;
+				o.icon = me.aap.fermata.R.drawable.xf_ic_block;
 				o.visibility = visibility;
 			});
 		}

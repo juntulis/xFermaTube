@@ -243,6 +243,7 @@ public class WebBrowserAddon implements FermataFragmentAddon, SharedPreferenceSt
 			o.pref = getForceDarkPref();
 			o.title = R.string.force_dark;
 			o.subtitle = R.string.force_dark_sub;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_dark;
 			o.visibility = visibility;
 			o.formatSubtitle = true;
 			o.values = new int[]{R.string.force_dark_disabled, R.string.force_dark_enabled, R.string.force_dark_auto};

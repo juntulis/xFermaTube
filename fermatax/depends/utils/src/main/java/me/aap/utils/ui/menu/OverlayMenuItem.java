@@ -60,4 +60,17 @@ public interface OverlayMenuItem {
 	default OverlayMenuItem setSubmenu(@LayoutRes int layout) {
 		return setSubmenu(b -> b.inflate(layout));
 	}
+
+	/** xFermaTube: automobilyje punktas tampa dideliu ⏮ / ⏭ mygtuku antraštėje. */
+	default OverlayMenuItem setXfJump(boolean next) {
+		return this;
+	}
+
+	/**
+	 * xFermaTube: automobilyje skyriaus eilutė – laikas atskirame stulpelyje, grojamam skyriui
+	 * progreso linija (progress 0..1, &lt; 0 – nerodyti).
+	 */
+	default OverlayMenuItem setXfChapter(CharSequence time, float progress) {
+		return this;
+	}
 }

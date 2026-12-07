@@ -111,18 +111,133 @@ public class ControlPanelView extends ConstraintLayout
 		View seekTime = findViewById(R.id.seek_time);
 		if (isAutoUi(a)) {
 			bindBackControl(g);
-			bindBackControl(seekTime);
 		} else {
 			disableBackControl(g);
 			disableBackControl(seekTime);
 			showHideBars.setVisibility(GONE);
+			// xFermaTube: telefone Atgal plytelės nėra – lieka tuščia, be fono ir užrašo.
+			findViewById(R.id.xf_back_label).setVisibility(GONE);
+			g.setBackground(null);
+			g.setMinimumWidth(0);
 		}
+		findViewById(R.id.xf_tool_chapters).setOnClickListener(
+				v -> showXfToolMenu(MediaEngine.XF_TOOL_CHAPTERS));
+		findViewById(R.id.xf_tool_cc).setOnClickListener(
+				v -> showXfToolMenu(MediaEngine.XF_TOOL_SUBTITLES));
+		findViewById(R.id.xf_tool_quality).setOnClickListener(
+				v -> showXfToolMenu(MediaEngine.XF_TOOL_QUALITY));
 		showHideBars.setClickable(false);
 		showHideBars.setFocusable(false);
 		g = findViewById(R.id.control_menu_button);
 		g.setOnClickListener(this::showMenu);
 		favoriteController = new PlayerFavoriteButtonController(a, findViewById(R.id.control_favorite));
 		setShowHideBarsIcon(a);
+		// xFermaTube: skyriaus pavadinimas piešiamas viršutiniame paddinge (žr. xfSetChapters).
+		setClipToPadding(false);
+		ControlPanelSeekView seek = findViewById(R.id.seek_bar);
+		seek.setXfProgressListener(this::xfUpdateChapterTitle);
+	}
+
+	// ---- xFermaTube: video skyriai (pavadinimas virš juostos ir žymės ant jos) ----
+	@Nullable
+	private double[] xfChStarts;
+	@Nullable
+	private String[] xfChTitles;
+	private int xfChIdx = -1;
+	private int xfChGen;
+	private boolean xfChRow;
+
+	/** Pasiima skyrius iš variklio (YouTube puslapis juos laiko atmintyje kiekvienam video). */
+	private void xfLoadChapters() {
+		MainActivityDelegate a = getActivity();
+		MediaEngine eng = a.getMediaServiceBinder().getCurrentEngine();
+		int gen = ++xfChGen;
+		if (!isAutoUi(a) || (eng == null) || ((eng.xfTools() & MediaEngine.XF_TOOL_CHAPTERS) == 0)) {
+			xfSetChapters(null, null);
+			return;
+		}
+		eng.xfChapterList().main().onCompletion((list, err) -> {
+			if (gen != xfChGen) return;
+			if (err != null) return; // neatsakė laiku – paliekam, kas buvo
+			xfParseChapters(list);
+		});
+	}
+
+	private void xfParseChapters(@Nullable String list) {
+		if ((list == null) || list.isEmpty()) {
+			xfSetChapters(null, null);
+			return;
+		}
+		String[] lines = list.split("\n");
+		double[] starts = new double[lines.length];
+		String[] titles = new String[lines.length];
+		int n = 0;
+		for (String line : lines) {
+			int tab = line.indexOf('\t');
+			if (tab < 1) continue;
+			try {
+				starts[n] = Double.parseDouble(line.substring(0, tab).trim());
+			} catch (NumberFormatException ex) {
+				continue;
+			}
+			titles[n++] = line.substring(tab + 1).trim();
+		}
+		if (n < 2) {
+			xfSetChapters(null, null);
+			return;
+		}
+		xfSetChapters(java.util.Arrays.copyOf(starts, n), java.util.Arrays.copyOf(titles, n));
+	}
+
+	private void xfSetChapters(@Nullable double[] starts, @Nullable String[] titles) {
+		if (java.util.Arrays.equals(starts, xfChStarts) && java.util.Arrays.equals(titles, xfChTitles))
+			return;
+		xfChStarts = starts;
+		xfChTitles = titles;
+		xfChIdx = -1;
+		ControlPanelSeekView seek = findViewById(R.id.seek_bar);
+		seek.setXfChapters(starts);
+		boolean row = (starts != null);
+		if (row != xfChRow) {
+			xfChRow = row;
+			int extra = row ? getResources().getDimensionPixelSize(R.dimen.xf_chapter_row_height) : 0;
+			// Juosta paaukštėja per eilutės aukštį, visa kita nusileidžia (visi vaikai pririšti prie viršaus);
+			// pavadinimo eilutė (marginTop -28dp XML'e) lieka atsiradusiame tarpe.
+			setPadding(getPaddingLeft(), extra, getPaddingRight(), getPaddingBottom());
+			computeSize();
+			requestLayout();
+		}
+		xfUpdateChapterTitle();
+	}
+
+	private void xfUpdateChapterTitle() {
+		TextView title = findViewById(R.id.xf_chapter_title);
+		if (title == null) return;
+		double[] starts = xfChStarts;
+		String[] titles = xfChTitles;
+		if ((starts == null) || (titles == null)) {
+			if (title.getVisibility() != GONE) title.setVisibility(GONE);
+			return;
+		}
+		ControlPanelSeekView seek = findViewById(R.id.seek_bar);
+		double pos = seek.getProgress() + 0.5;
+		int idx = 0;
+		for (int i = 0; i < starts.length; i++) if (starts[i] <= pos) idx = i;
+		if (title.getVisibility() != VISIBLE) title.setVisibility(VISIBLE);
+		if (idx == xfChIdx) return;
+		xfChIdx = idx;
+		String num = (idx + 1) + " / " + starts.length;
+		android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(num);
+		sb.setSpan(new android.text.style.ForegroundColorSpan(xfAccent()), 0, num.length(), 0);
+		sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, num.length(), 0);
+		sb.append("   ").append(titles[idx]);
+		title.setText(sb);
+	}
+
+	private int xfAccent() {
+		MainActivityDelegate a = getActivity();
+		return a.isGlassTheme() ? me.aap.fermata.ui.glass.theme.GlassThemeColors.get(getContext(),
+				a.isGlassNightMode()).getActionText() : 0xFF33E1E1;
 	}
 
 	private void bindBackControl(View v) {
@@ -173,6 +288,108 @@ public class ControlPanelView extends ConstraintLayout
 		b.bindLiveBadge(findViewById(R.id.live_badge));
 		b.bound(getActivity().getRuntimeHostMode());
 		favoriteController.refresh();
+		updateXfTools();
+		xfBindChapterButton(b, R.id.control_prev, false);
+		xfBindChapterButton(b, R.id.control_next, true);
+	}
+
+	/** xFermaTube: kai video turi skyrius, ⏮⏭ šoka per skyrius, o ilgas paspaudimas – į kitą video. */
+	private void xfBindChapterButton(FermataServiceUiBinder b, @IdRes int id, boolean next) {
+		View v = findViewById(id);
+		v.setOnClickListener(x -> {
+			if (!xfChapterJump(next ? 1 : -1)) b.onPrevNextButtonClick(next);
+		});
+		v.setOnLongClickListener(x -> {
+			if (xfChStarts == null) b.onPrevNextButtonLongClick(next);
+			else if (next) b.skipToNext();
+			else b.skipToPrevious();
+			return true;
+		});
+	}
+
+	private boolean xfChapterJump(int dir) {
+		if (xfChStarts == null) return false;
+		MediaEngine eng = getActivity().getMediaServiceBinder().getCurrentEngine();
+		if ((eng == null) || !eng.xfChapterJump(dir)) return false;
+		presentationCoordinator.refreshTimeout(getTouchDelay());
+		return true;
+	}
+
+	/**
+	 * xFermaTube: įrankių plytelės (Skyriai, CC, Kokybė) – tik automobilyje ir tik kai dabartinis
+	 * variklis jas palaiko (MediaEngine.xfTools). Kitur juosta lieka kaip buvo.
+	 */
+	private void updateXfTools() {
+		MainActivityDelegate a = getActivity();
+		MediaEngine eng = a.getMediaServiceBinder().getCurrentEngine();
+		int tools = (isAutoUi(a) && (eng != null)) ? eng.xfTools() : 0;
+		setXfToolVisible(R.id.xf_tool_chapters, tools, MediaEngine.XF_TOOL_CHAPTERS);
+		setXfToolVisible(R.id.xf_tool_cc, tools, MediaEngine.XF_TOOL_SUBTITLES);
+		setXfToolVisible(R.id.xf_tool_quality, tools, MediaEngine.XF_TOOL_QUALITY);
+	}
+
+	private void setXfToolVisible(@IdRes int id, int tools, int tool) {
+		View v = findViewById(id);
+		int vis = ((tools & tool) != 0) ? VISIBLE : GONE;
+		if (v.getVisibility() != vis) v.setVisibility(vis);
+	}
+
+	private void showXfToolMenu(int tool) {
+		MainActivityDelegate a = getActivity();
+		MediaEngine eng = a.getMediaServiceBinder().getCurrentEngine();
+		if (eng == null) return;
+		presentationCoordinator.refreshTimeout(getTouchDelay());
+		int title = (tool == MediaEngine.XF_TOOL_CHAPTERS) ? R.string.xf_tool_chapters
+				: (tool == MediaEngine.XF_TOOL_SUBTITLES) ? R.string.xf_tool_cc : R.string.xf_tool_quality;
+		xfStyleMenu(a, getContext().getString(title));
+		getMenu(a).showFuture(b -> eng.xfBuildToolMenu(tool, b));
+	}
+
+	/** xFermaTube: automobilyje meniu – panelė dešinėje (dizainas „A“), kitur – įprastas. */
+	private void xfStyleMenu(MainActivityDelegate a, CharSequence rootTitle) {
+		OverlayMenu m = getMenu(a);
+		if (!(m instanceof me.aap.utils.ui.menu.OverlayMenuView v)) return;
+		if (!isAutoUi(a)) {
+			v.setXfCarStyle(0, null);
+			return;
+		}
+		int accent = a.isGlassTheme()
+				? me.aap.fermata.ui.glass.theme.GlassThemeColors.get(getContext(),
+				a.isGlassNightMode()).getActionText() : 0xFF33E1E1;
+		v.setXfCarStyle(accent, rootTitle);
+	}
+
+	/** xFermaTube: grotuvo juostos išvaizda automobilyje (dizainas „H“): Pauzė – žydras rėmelis, be užpildo. */
+	private void applyCarPlayerStyle(MainActivityDelegate activity) {
+		if (!isAutoUi(activity)) return;
+		int accent = activity.isGlassTheme()
+				? me.aap.fermata.ui.glass.theme.GlassThemeColors.get(getContext(),
+				activity.isGlassNightMode()).getActionText() : 0xFF33E1E1;
+		AdaptiveTransportButton play = findViewById(R.id.control_play_pause);
+		play.setBackgroundTintList(null);
+		play.setBaseBackground(playOutline(accent));
+		androidx.core.widget.ImageViewCompat.setImageTintList(play, null);
+		play.setColorFilter(accent);
+	}
+
+	private android.graphics.drawable.Drawable playOutline(int accent) {
+		float d = getResources().getDisplayMetrics().density;
+		android.graphics.drawable.GradientDrawable normal = new android.graphics.drawable.GradientDrawable();
+		normal.setCornerRadius(10 * d);
+		normal.setStroke(Math.round(2 * d), accent);
+		android.graphics.drawable.GradientDrawable focused = new android.graphics.drawable.GradientDrawable();
+		focused.setCornerRadius(10 * d);
+		focused.setColor(0x26FFFFFF);
+		focused.setStroke(Math.round(3 * d), 0xFFFFFFFF);
+		android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+		states.addState(new int[]{android.R.attr.state_focused}, focused);
+		states.addState(new int[0], normal);
+		android.graphics.drawable.GradientDrawable mask = new android.graphics.drawable.GradientDrawable();
+		mask.setCornerRadius(10 * d);
+		mask.setColor(0xFFFFFFFF);
+		android.graphics.drawable.RippleDrawable ripple = new android.graphics.drawable.RippleDrawable(
+				android.content.res.ColorStateList.valueOf((accent & 0x00FFFFFF) | 0x40000000), states, mask);
+		return ripple;
 	}
 
 	void computeSize() {
@@ -194,15 +411,11 @@ public class ControlPanelView extends ConstraintLayout
 		ControlPanelSeekView seek = findViewById(R.id.seek_bar);
 		MainActivityDelegate activity = getActivity();
 		if (isAutoUi(activity)) {
-			View play = findViewById(R.id.control_play_pause);
-			play.setBackgroundResource(R.drawable.aa_play_button_bg_automotive);
-			if (activity.isGlassTheme()) {
-				// The car context resolves colorAccent to Android Auto's blue; use the theme's action colour.
-				play.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-						me.aap.fermata.ui.glass.theme.GlassThemeColors.get(getContext(),
-								activity.isGlassNightMode()).getActionText()));
-			}
+			applyCarPlayerStyle(activity);
 			seek.enlargeForCar();
+			// xFermaTube: Atgal ir Daugiau – plytelės su užrašu, ikona mažesnė.
+			edgeActionSize = toIntPx(getContext(), 32);
+			edgeActionPadding = toIntPx(getContext(), 4);
 		}
 		setEdgeActionSize(R.id.show_hide_bars_icon, edgeActionSize, edgeActionPadding);
 		setEdgeActionSize(R.id.control_menu_button_icon, edgeActionSize, edgeActionPadding);
@@ -213,6 +426,7 @@ public class ControlPanelView extends ConstraintLayout
 		setHeight(R.id.control_play_pause, buttonSize);
 		setHeight(R.id.control_ff, buttonSize);
 		setHeight(R.id.control_next, buttonSize);
+		if (xfChRow) panelSize += getResources().getDimensionPixelSize(R.dimen.xf_chapter_row_height);
 		getLayoutParams().height = panelSize;
 	}
 
@@ -277,6 +491,7 @@ public class ControlPanelView extends ConstraintLayout
 		View info = (v != null) ? v.getVideoInfoView() : null;
 		if (info != null) info.setVisibility(GONE);
 		presentationView.setVideoMode(true);
+		updateXfTools();
 		boolean split = a.getBody().isBothMode() && isSplitModeSupported(a);
 		presentationCoordinator.enterVideo(presentationView.currentIdentity(a), split,
 				a.getMediaServiceBinder().isPlaying());
@@ -519,11 +734,15 @@ public class ControlPanelView extends ConstraintLayout
 	@Override
 	public void onPlayableChanged(PlayableItem oldItem, PlayableItem newItem) {
 		favoriteController.refresh();
+		updateXfTools();
+		xfSetChapters(null, null);
+		xfLoadChapters();
 	}
 
 	@Override
 	public void onPlaybackStateChanged(PlaybackStateCompat state) {
 		favoriteController.refresh();
+		updateXfTools();
 		MainActivityDelegate activity = getActivity();
 		presentationView.updateVideoTitle(activity);
 		if (presentationCoordinator.getState().videoMode() &&
@@ -583,6 +802,7 @@ public class ControlPanelView extends ConstraintLayout
 		} else if (BuildConfig.AUTO && a.isCarActivity()) {
 			setBackgroundResource(R.drawable.aa_control_panel_bg);
 		}
+		applyCarPlayerStyle(a);
 	}
 
 	private static void styleControlPanelChildren(ViewGroup parent, me.aap.fermata.ui.glass.theme.GlassThemeColors gc) {
@@ -708,6 +928,10 @@ public class ControlPanelView extends ConstraintLayout
 		int edgeTouch = toIntPx(getContext(), 72);
 		int left = Math.max(0, back.getLeft() - slop);
 		int right = back.getRight() + slop;
+		// xFermaTube: šalia Atgal stovi Skyrių plytelė – jos paspaudimas neturi tapti „Atgal“.
+		View tools = findViewById(R.id.xf_tools_left);
+		View chapters = findViewById(R.id.xf_tool_chapters);
+		if (isVisible(tools) && isVisible(chapters)) right = Math.min(right, tools.getLeft());
 		int top = Math.max(0, back.getTop() - slop);
 		int bottom = Math.min(getHeight(), back.getBottom() + slop);
 
@@ -753,7 +977,9 @@ public class ControlPanelView extends ConstraintLayout
 		MainActivityDelegate a = getActivity();
 		MediaEngine eng = a.getMediaServiceBinder().getCurrentEngine();
 		PlayableItem i = (eng == null) ? null : eng.getSource();
-		if (i != null) new MenuHandler(getMenu(a), i, eng).show();
+		if (i == null) return;
+		xfStyleMenu(a, getContext().getString(R.string.xf_tool_more));
+		new MenuHandler(getMenu(a), i, eng).show();
 	}
 
 	private OverlayMenu getMenu(MainActivityDelegate a) {
@@ -780,7 +1006,10 @@ public class ControlPanelView extends ConstraintLayout
 	}
 
 	private void setPanelVisibility(int visibility) {
+		boolean show = (visibility == VISIBLE) && (getVisibility() != VISIBLE);
 		super.setVisibility(visibility);
+		// xFermaTube: kaskart parodžius juostą – skyriai (YouTube video gali pasikeisti tame pačiame puslapyje).
+		if (show) xfLoadChapters();
 		presentationView.onPanelVisibilityChanged(visibility);
 	}
 

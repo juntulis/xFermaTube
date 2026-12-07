@@ -25,6 +25,10 @@ public class FermataJsInterface {
 	public static final int JS_XF_STATE = JS_LAST + 52;
 	/** xFermaTube: ⏱ dragged to a new place ("x,y", 0..1 of the free video area). */
 	public static final int JS_XF_BADGE = JS_LAST + 53;
+	/** xFermaTube: where ⏱ is now ("l,t,r,b", 0..1 of the page view; empty = hidden). */
+	public static final int JS_XF_HIT = JS_LAST + 54;
+	/** xFermaTube: YouTube video skyriai grotuvo juostai (eilutės „sekundės\tpavadinimas“). */
+	public static final int JS_XF_CHAPTERS = JS_LAST + 55;
 	private final FermataWebView webView;
 
 	public FermataJsInterface(FermataWebView webView) {
@@ -77,6 +81,9 @@ public class FermataJsInterface {
 			case JS_XF_BADGE:
 				// YouTube's own view keeps the YouTube place; any other page can only move the Web one
 				XfWebSync.saveBadgePos(getWebView(), data);
+				break;
+			case JS_XF_HIT:
+				getWebView().xfSetBadgeArea(data);
 				break;
 		}
 	}

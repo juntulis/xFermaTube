@@ -3,6 +3,7 @@ package me.aap.fermata.addon.web.yt;
 import static me.aap.fermata.media.pref.MediaPrefs.MEDIA_ENG_YT;
 import static me.aap.fermata.util.Utils.dynCtx;
 import static me.aap.utils.async.Completed.completed;
+import static me.aap.utils.async.Completed.completedVoid;
 
 import android.content.Context;
 import android.content.res.Resources;
@@ -1080,34 +1081,75 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		Context ctx = dynCtx(web.getContext());
 		Resources r = ctx.getResources();
 		SplitCompat.install(ctx);
-		b.addItem(R.id.video_quality,
-				ResourcesCompat.getDrawable(r, R.drawable.video_quality, ctx.getTheme()),
+		// xFermaTube: grupės (rodomos tik automobilyje) – Vaizdas / Garsas / Kita (po jos Greitis, Laikmatis).
+		b.addXfGroup(r.getString(R.string.xf_group_video));
+		// xFermaTube: video skyriai – kitas / ankstesnis ir visų sąrašas.
+		b.addItem(R.id.xf_chapters, icon(ctx, me.aap.fermata.R.drawable.xf_ic_chapters),
+				r.getString(R.string.xf_chapters)).setFutureSubmenu(
+				menu -> XfPlayerMenu.populateChapters(web, menu, this, ctx));
+		b.addItem(R.id.video_quality, icon(ctx, R.drawable.video_quality),
 				r.getString(R.string.video_quality)).setFutureSubmenu(
 				menu -> YoutubeQualityMenu.populate(web, menu, this));
 		// xFermaTube: YouTube grotuvo nustatymai, kurių viso ekrano režime kitaip nepasieksi.
-		b.addItem(R.id.xf_subtitles,
-				ResourcesCompat.getDrawable(r, me.aap.fermata.R.drawable.subtitles, ctx.getTheme()),
+		b.addItem(R.id.xf_subtitles, icon(ctx, me.aap.fermata.R.drawable.subtitles),
 				r.getString(R.string.xf_subtitles)).setFutureSubmenu(
 				menu -> XfPlayerMenu.populateCaptions(web, menu, this, ctx));
-		b.addItem(R.id.xf_audio_track,
-				ResourcesCompat.getDrawable(r, me.aap.fermata.R.drawable.audiotrack, ctx.getTheme()),
+		b.addItem(me.aap.fermata.R.id.video_scaling, icon(ctx, R.drawable.video_scaling),
+				r.getString(me.aap.fermata.R.string.video_scaling)).setSubmenu(this::videoScalingMenu);
+		b.addItem(R.id.yt_auto_fullscreen, icon(ctx, me.aap.fermata.R.drawable.xf_ic_fullscreen),
+						r.getString(R.string.yt_auto_fullscreen))
+				.setChecked(web.getAddon().getAutoFullscreen(), false).setHandler(this);
+
+		b.addXfGroup(r.getString(R.string.xf_group_audio));
+		b.addItem(R.id.xf_audio_track, icon(ctx, me.aap.fermata.R.drawable.audiotrack),
 				r.getString(R.string.xf_audio_track)).setFutureSubmenu(
 				menu -> XfPlayerMenu.populateAudio(web, menu, this));
-		b.addItem(me.aap.fermata.R.id.video_scaling,
-				ResourcesCompat.getDrawable(r, R.drawable.video_scaling, ctx.getTheme()),
-				r.getString(me.aap.fermata.R.string.video_scaling)).setSubmenu(this::videoScalingMenu);
-		b.addItem(R.id.xf_loop, null, r.getString(R.string.xf_loop))
-				.setChecked(web.xfLoop(), false).setHandler(this);
 		if (web.xfHasStableVolume()) {
-			b.addItem(R.id.xf_stable_volume, null, r.getString(R.string.xf_stable_volume))
+			b.addItem(R.id.xf_stable_volume, icon(ctx, me.aap.fermata.R.drawable.xf_ic_equalizer),
+							r.getString(R.string.xf_stable_volume))
 					.setChecked(web.xfStableVolume(), false).setHandler(this);
 		}
 		// xFermaTube: testo video (blyksnis + pyptelėjimas) garso patikslinimui akimis arba telefono kamera.
-		b.addItem(R.id.xf_sync_test, null, r.getString(R.string.xf_sync_test))
+		b.addItem(R.id.xf_sync_test, icon(ctx, me.aap.fermata.R.drawable.xf_ic_flash),
+						r.getString(R.string.xf_sync_test))
 				.setChecked(web.xfSyncTestOn(), false).setHandler(this);
 		web.xfRefreshPlayerState();
-		b.addItem(R.id.yt_auto_fullscreen, null, r.getString(R.string.yt_auto_fullscreen))
-				.setChecked(web.getAddon().getAutoFullscreen(), false).setHandler(this);
+
+		b.addXfGroup(r.getString(R.string.xf_group_other));
+		b.addItem(R.id.xf_loop, icon(ctx, me.aap.fermata.R.drawable.repeat), r.getString(R.string.xf_loop))
+				.setChecked(web.xfLoop(), false).setHandler(this);
+	}
+
+	private static android.graphics.drawable.Drawable icon(Context ctx, int res) {
+		return ResourcesCompat.getDrawable(ctx.getResources(), res, ctx.getTheme());
+	}
+
+	@Override
+	public int xfTools() {
+		return XF_TOOL_CHAPTERS | XF_TOOL_SUBTITLES | XF_TOOL_QUALITY;
+	}
+
+	@Override
+	public FutureSupplier<Void> xfBuildToolMenu(int tool, OverlayMenu.Builder b) {
+		Context ctx = dynCtx(web.getContext());
+		SplitCompat.install(ctx);
+		return switch (tool) {
+			case XF_TOOL_CHAPTERS -> XfPlayerMenu.populateChapters(web, b, this, ctx);
+			case XF_TOOL_SUBTITLES -> XfPlayerMenu.populateCaptions(web, b, this, ctx);
+			case XF_TOOL_QUALITY -> YoutubeQualityMenu.populate(web, b, this);
+			default -> completedVoid();
+		};
+	}
+
+	@Override
+	public FutureSupplier<String> xfChapterList() {
+		return web.xfPanelChapters().timeout(8000);
+	}
+
+	@Override
+	public boolean xfChapterJump(int dir) {
+		web.xfChapterJump(dir);
+		return true;
 	}
 
 	private void videoScalingMenu(OverlayMenu.Builder b) {

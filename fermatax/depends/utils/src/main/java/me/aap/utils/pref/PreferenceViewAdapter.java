@@ -131,6 +131,29 @@ public class PreferenceViewAdapter extends RecyclerView.Adapter<PreferenceViewAd
 		}
 	}
 
+	/** xFermaTube: eilutės nustatymai pagal poziciją (grupių kraštams nustatyti); null – nėra. */
+	@androidx.annotation.Nullable
+	public PreferenceView.Opts xfOptsAt(int position) {
+		if ((position < 0) || (position >= set.preferences.size())) return null;
+		var s = set.preferences.get(position);
+		return (s == null) ? null : s.get();
+	}
+
+	/**
+	 * xFermaTube: eilutė persikūrė pati (pasikeitė matomumas ar konfigūracija) – iš naujo pritaikyti
+	 * išvaizdą visoms matomoms eilutėms, nes gali pasikeisti ir kaimynių grupės kraštai.
+	 */
+	void xfRowReconfigured() {
+		RecyclerView rv = recyclerView;
+		if ((rv == null) || (onBindListener == null)) return;
+		for (int i = 0, n = rv.getChildCount(); i < n; i++) {
+			View v = rv.getChildAt(i);
+			int pos = rv.getChildAdapterPosition(v);
+			if ((pos != RecyclerView.NO_POSITION) && (v instanceof PreferenceView pv) && (pv.getOpts() != null))
+				onBindListener.onBindPreferenceView(pv, this, pos);
+		}
+	}
+
 	public PreferenceSet getPreferenceSet() {
 		return set;
 	}

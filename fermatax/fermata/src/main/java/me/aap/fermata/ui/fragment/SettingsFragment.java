@@ -353,11 +353,13 @@ public class SettingsFragment extends MainActivityFragment
 			set.addButton(o -> {
 				o.title = signedIn ? R.string.xf_account_switch : R.string.xf_account_sign_in;
 				o.subtitle = signedIn ? R.string.xf_account_signed_in : R.string.xf_account_signed_out;
+				o.icon = R.drawable.xf_ic_account;
 				o.onClick = () -> me.aap.fermata.xf.XfAccount.signIn(a);
 			});
 			if (signedIn) set.addButton(o -> {
 				o.title = R.string.xf_account_sign_out;
 				o.subtitle = R.string.xf_account_sign_out_sub;
+				o.icon = R.drawable.xf_ic_logout;
 				o.onClick = () -> me.aap.fermata.xf.XfAccount.signOut(a);
 			});
 		}
@@ -370,10 +372,7 @@ public class SettingsFragment extends MainActivityFragment
 			sync.xfContributeSyncSettings(ctx, set, a);
 		}
 
-		addSectionHeader(set, ctx, R.string.interface_prefs);
-		InterfacePrefsBuilder.add(a, set);
-
-		// xFermata: YouTube-only – tik išvaizda, YouTube nustatymai ir versija
+		// xFermata: YouTube-only – YouTube nustatymai, „Programa“ grupė su submeniu ir versija
 		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY) {
 			addXfYoutubeOnly(a, set, ctx);
 			return new PreferenceViewAdapter(set) {
@@ -384,6 +383,9 @@ public class SettingsFragment extends MainActivityFragment
 				}
 			};
 		}
+
+		addSectionHeader(set, ctx, R.string.interface_prefs);
+		InterfacePrefsBuilder.add(a, set);
 
 		addSectionHeader(set, ctx, R.string.playback_settings);
 		audioEffectsProfiles = new AudioEffectsProfileRepository(
@@ -555,56 +557,82 @@ public class SettingsFragment extends MainActivityFragment
 			PreferenceSet sub = set.subSet(b);
 			sub.configure(b::configure);
 		}
+		// Programa: retai keičiami dalykai sudėti į submeniu, kad pagrindinis puslapis būtų trumpas
+		addSectionHeader(set, ctx, R.string.xf_app_section);
+		boolean phone = !a.isCarActivity();
+		// Diegimo pataisymas rodomas tik kai jo reikia – tada jis svarbus, todėl pagrindiniame puslapyje
+		if (phone && me.aap.fermata.xf.XfInstallFix.offered(a.getContext()) &&
+				me.aap.fermata.xf.XfInstallFix.available(a.getContext())) {
+			set.addButton(o -> {
+				o.title = R.string.xf_fix_title;
+				o.subtitle = R.string.xf_fix_sub;
+				o.icon = R.drawable.xf_ic_verified;
+				o.onClick = () -> me.aap.fermata.xf.XfInstallFix.open(a.getContext());
+			});
+		}
+		PreferenceSet look = set.subSet(o -> {
+			o.title = R.string.xf_appearance;
+			o.subtitle = R.string.xf_appearance_sub;
+			o.icon = R.drawable.xf_ic_palette;
+		});
+		InterfacePrefsBuilder.add(a, look);
 		// Tik telefone: atnaujinti ir diegimą taisyti galima tik telefone, ataskaitą reikia nukopijuoti
-		if (!a.isCarActivity()) {
-			addSectionHeader(set, ctx, R.string.xf_install_section);
-			set.addBooleanPref(o -> {
+		if (phone) {
+			PreferenceSet upd = set.subSet(o -> {
+				o.title = R.string.xf_updates;
+				o.subtitle = a.getPrefs().getBooleanPref(MainActivityPrefs.XF_UPDATE_CHECK) ?
+						R.string.xf_updates_sub_on : R.string.xf_updates_sub_off;
+				o.icon = R.drawable.xf_ic_update;
+			});
+			upd.addBooleanPref(o -> {
 				o.store = a.getPrefs();
 				o.pref = MainActivityPrefs.XF_UPDATE_CHECK;
 				o.title = R.string.xf_update_check;
 				o.subtitle = R.string.xf_update_check_sub;
+				o.icon = R.drawable.xf_ic_update;
 			});
-			set.addButton(o -> {
+			upd.addButton(o -> {
 				o.title = R.string.xf_update_check_now;
-				// The version is shown once, in the Version row below
 				o.subtitle = R.string.xf_update_check_now_sub;
+				o.icon = R.drawable.refresh;
 				o.onClick = () -> me.aap.fermata.xf.XfUpdate.checkNow(a);
 			});
-			if (me.aap.fermata.xf.XfKeepDrawing.needed()) set.addButton(o -> {
+			PreferenceSet help = set.subSet(o -> {
+				o.title = R.string.xf_help;
+				o.subtitle = R.string.xf_help_sub;
+				o.icon = R.drawable.xf_ic_build;
+			});
+			help.addButton(o -> {
+				o.title = R.string.xf_log;
+				o.subtitle = R.string.xf_log_sub;
+				o.icon = R.drawable.xf_ic_log;
+				o.onClick = () -> me.aap.fermata.xf.XfLog.show(a);
+			});
+			help.addButton(o -> {
+				o.title = R.string.xf_aa_check;
+				o.subtitle = R.string.xf_aa_check_sub;
+				o.icon = R.drawable.xf_ic_verified;
+				o.onClick = () -> me.aap.fermata.xf.XfInstallReport.show(a);
+			});
+			if (me.aap.fermata.xf.XfKeepDrawing.needed()) help.addButton(o -> {
 				boolean on = me.aap.fermata.xf.XfKeepDrawing.allowed(ctx);
 				o.title = R.string.xf_overlay_pref;
 				o.subtitle = on ? R.string.xf_overlay_pref_on : R.string.xf_overlay_pref_off;
+				o.icon = R.drawable.xf_ic_overlay;
 				o.onClick = () -> me.aap.fermata.xf.XfKeepDrawing.open(ctx);
 			});
-			set.addButton(o -> {
-				o.title = R.string.xf_aa_check;
-				o.subtitle = R.string.xf_aa_check_sub;
-				o.onClick = () -> me.aap.fermata.xf.XfInstallReport.show(a);
-			});
-			set.addButton(o -> {
-				o.title = R.string.xf_log;
-				o.subtitle = R.string.xf_log_sub;
-				o.onClick = () -> me.aap.fermata.xf.XfLog.show(a);
-			});
-			if (me.aap.fermata.xf.XfInstallFix.offered(a.getContext()) &&
-					me.aap.fermata.xf.XfInstallFix.available(a.getContext())) {
-				set.addButton(o -> {
-					o.title = R.string.xf_fix_title;
-					o.subtitle = R.string.xf_fix_sub;
-					o.onClick = () -> me.aap.fermata.xf.XfInstallFix.open(a.getContext());
-				});
-			}
 		}
 		addSectionHeader(set, ctx, R.string.about_support);
 		set.addButton(o -> {
 			o.title = R.string.app_version;
 			o.csubtitle = "xFermaTube " + me.aap.fermata.xf.XfConfig.RELEASE + " (FermataX " +
 					BuildConfig.VERSION_NAME + " / " + BuildConfig.VERSION_CODE + ")";
+			o.icon = R.drawable.xf_ic_info;
 		});
 		set.addButton(o -> {
 			o.title = R.string.support_kofi_title;
 			o.subtitle = R.string.support_kofi_sub;
-			o.icon = R.drawable.coffee;
+			o.icon = R.drawable.xf_ic_coffee;
 			o.onClick = () -> Utils.openUrl(ctx, "https://ko-fi.com/namele55");
 		});
 	}

@@ -1,6 +1,7 @@
 package me.aap.fermata.addon.web.yt;
 
 import android.content.Context;
+import android.view.View;
 
 import me.aap.fermata.addon.web.R;
 import me.aap.utils.async.FutureSupplier;
@@ -81,7 +82,87 @@ final class XfPlayerMenu {
 				});
 	}
 
+	/** Skyriaus meniu punktas: dir ±1 – kitas / ankstesnis, 0 – šuolis į sec. */
+	record Chapter(int dir, double sec, String title) {
+	}
+
+	static FutureSupplier<Void> populateChapters(YoutubeWebView web, OverlayMenu.Builder menu,
+			OverlayMenu.SelectionHandler handler, Context ctx) {
+		menu.setSelectionHandler(handler);
+		return web.xfChapters().timeout(6000).main()
+				.onFailure(err -> Log.e(err, "Failed to load chapters"))
+				.map(list -> {
+					String[] lines = split(list);
+					if (lines.length == 0) {
+						menu.addItem(UiUtils.getArrayItemId(0), null, ctx.getString(R.string.xf_chapters_none));
+						return null;
+					}
+					// getArrayItemId turi tik 10 skirtingų ID, o skyrių būna daugiau: kiekvienai eilutei savas ID.
+					// Automobilyje šie du tampa dideliais ⏮ ⏭ mygtukais antraštėje.
+					menu.addItem(View.generateViewId(), icon(ctx, me.aap.fermata.R.drawable.next),
+									ctx.getString(R.string.xf_chapter_next))
+							.setData(new Chapter(1, 0, "")).setXfJump(true);
+					menu.addItem(View.generateViewId(), icon(ctx, me.aap.fermata.R.drawable.prev),
+									ctx.getString(R.string.xf_chapter_prev))
+							.setData(new Chapter(-1, 0, "")).setXfJump(false);
+
+					// Eilutė: [*]sekundės \t pavadinimas [\t dabartinis laikas – tik grojamam skyriui]
+					java.util.List<Chapter> chapters = new java.util.ArrayList<>(lines.length);
+					int cur = -1;
+					double now = -1;
+					for (String line : lines) {
+						int tab = line.indexOf('\t');
+						if (tab < 2) continue;
+						double sec;
+						try {
+							sec = Double.parseDouble(line.substring(1, tab));
+						} catch (NumberFormatException ex) {
+							continue;
+						}
+						String title = line.substring(tab + 1);
+						int tab2 = title.indexOf('\t');
+						if (tab2 >= 0) {
+							try {
+								now = Double.parseDouble(title.substring(tab2 + 1));
+							} catch (NumberFormatException ignore) {
+							}
+							title = title.substring(0, tab2);
+						}
+						if (selected(line)) cur = chapters.size();
+						chapters.add(new Chapter(0, sec, title));
+					}
+					if (cur >= 0) menu.setXfBadge((cur + 1) + " / " + chapters.size());
+					for (int i = 0, n = chapters.size(); i < n; i++) {
+						Chapter c = chapters.get(i);
+						float progress = -1F;
+						if ((i == cur) && (now >= 0) && (i + 1 < n)) {
+							double len = chapters.get(i + 1).sec() - c.sec();
+							if (len > 0) progress = (float) Math.max(0, Math.min(1, (now - c.sec()) / len));
+						}
+						menu.addItem(View.generateViewId(), null, c.title()).setChecked(i == cur, true)
+								.setXfChapter(time(c.sec()), progress).setData(c);
+					}
+					return null;
+				});
+	}
+
+	private static android.graphics.drawable.Drawable icon(Context ctx, int res) {
+		return androidx.core.content.res.ResourcesCompat.getDrawable(ctx.getResources(), res,
+				ctx.getTheme());
+	}
+
+	private static String time(double sec) {
+		long s = Math.round(Math.floor(sec)), h = s / 3600, m = (s / 60) % 60;
+		return (h > 0) ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, s % 60)
+				: String.format(java.util.Locale.ROOT, "%d:%02d", m, s % 60);
+	}
+
 	static boolean select(YoutubeWebView web, OverlayMenuItem item) {
+		if (item.getData() instanceof Chapter ch) {
+			if (ch.dir() != 0) web.xfChapterJump(ch.dir());
+			else web.xfChapterSeek(ch.sec(), ch.title());
+			return true;
+		}
 		if (!(item.getData() instanceof Choice choice)) return false;
 		if (choice.captions()) web.xfSetCaptionTrack(choice.index());
 		else web.xfSetAudioTrack(choice.index());

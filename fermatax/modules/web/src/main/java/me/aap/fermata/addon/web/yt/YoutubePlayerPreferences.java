@@ -27,6 +27,7 @@ final class YoutubePlayerPreferences {
 			options.store = store;
 			options.pref = AUTO_FULLSCREEN;
 			options.title = R.string.yt_auto_fullscreen;
+			options.icon = me.aap.fermata.R.drawable.xf_ic_fullscreen;
 			options.visibility = visibility;
 		});
 	}

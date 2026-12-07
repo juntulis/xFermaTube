@@ -11,6 +11,10 @@
     <string name="media_service_name_mobile_debug" translatable="false">@string/app_name_mobile_debug</string>
     <string name="media_service_name_auto_debug" translatable="false">xF Audio</string>
     <string name="xf_back" translatable="false">Back</string>
+    <string name="xf_tool_chapters" translatable="false">Chapters</string>
+    <string name="xf_tool_cc" translatable="false">CC</string>
+    <string name="xf_tool_quality" translatable="false">Quality</string>
+    <string name="xf_tool_more" translatable="false">More</string>
     <string name="xf_mic_title" translatable="false">Microphone for auto sync</string>
     <string name="xf_mic_message" translatable="false">xFermaTube can measure how late the car plays the sound and keep the picture in sync by itself. For that it listens with the phone microphone for a few seconds while a video plays. Only loudness levels are compared on the phone: no audio is saved or sent anywhere.
 
@@ -20,10 +24,10 @@ Android Auto cannot show this request on the car screen, so it is asked here.</s
     <string name="xf_account_section" translatable="false">YouTube account</string>
     <string name="xf_account_sign_in" translatable="false">Sign in to YouTube</string>
     <string name="xf_account_switch" translatable="false">YouTube account</string>
-    <string name="xf_account_signed_in" translatable="false">Signed in. Videos play on the car screen only; the phone is for settings and signing in.</string>
-    <string name="xf_account_signed_out" translatable="false">Not signed in. Sign in here once: the car screen uses the same account. Videos play on the car screen only.</string>
+    <string name="xf_account_signed_in" translatable="false">Signed in. The car screen uses the same account.</string>
+    <string name="xf_account_signed_out" translatable="false">Not signed in. Sign in here once, the car screen uses the same account.</string>
     <string name="xf_account_sign_out" translatable="false">Sign out</string>
-    <string name="xf_account_sign_out_sub" translatable="false">Signs YouTube out on the phone and on the car screen.</string>
+    <string name="xf_account_sign_out_sub" translatable="false">On the phone and on the car screen</string>
     <string name="xf_account_signed_in_done" translatable="false">Signed in to YouTube.</string>
     <string name="xf_account_signed_out_done" translatable="false">Signed out of YouTube.</string>
     <string name="xf_overlay_pref" translatable="false">Extra help for a frozen car picture</string>
@@ -41,6 +45,16 @@ Android Auto cannot show this request on the car screen, so it is asked here.</s
     <string name="xf_close" translatable="false">Close</string>
     <string name="xf_sync_section" translatable="false">Sound and picture sync</string>
     <string name="xf_install_section" translatable="false">Install and updates</string>
+    <string name="xf_app_section" translatable="false">App</string>
+    <string name="xf_more_sync" translatable="false">More sync settings</string>
+    <string name="xf_more_sync_sub" translatable="false">⏱ position on the video, sync signal</string>
+    <string name="xf_appearance" translatable="false">Appearance and language</string>
+    <string name="xf_appearance_sub" translatable="false">Day or night, side bar, language</string>
+    <string name="xf_updates" translatable="false">Updates</string>
+    <string name="xf_updates_sub_on" translatable="false">Checks GitHub once a day</string>
+    <string name="xf_updates_sub_off" translatable="false">Automatic check is off</string>
+    <string name="xf_help" translatable="false">Help and troubleshooting</string>
+    <string name="xf_help_sub" translatable="false">App log, Android Auto install check</string>
     <string name="xf_update_check" translatable="false">Check for updates</string>
     <string name="xf_update_check_sub" translatable="false">Once a day, when the app is opened on the phone, asks GitHub if a newer xFermaTube is out. Nothing is sent except the request itself.</string>
     <string name="xf_update_check_now" translatable="false">Check for updates now</string>

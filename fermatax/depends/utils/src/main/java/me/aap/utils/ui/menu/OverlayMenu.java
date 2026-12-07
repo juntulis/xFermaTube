@@ -125,6 +125,16 @@ public interface OverlayMenu {
 
 		Builder setCloseHandlerHandler(CloseHandler closeHandler);
 
+		/** xFermaTube: grupės antraštė (tik automobilio meniu; kitur nieko nedaro). */
+		default Builder addXfGroup(CharSequence title) {
+			return this;
+		}
+
+		/** xFermaTube: trumpa žymė antraštėje, pvz. „3 / 9“ (tik automobilio meniu). */
+		default Builder setXfBadge(CharSequence badge) {
+			return this;
+		}
+
 		default Builder withSelectionHandler(SelectionHandler selectionHandler) {
 			return new Builder() {
 				@Override
@@ -181,6 +191,18 @@ public interface OverlayMenu {
 				@Override
 				public Builder setCloseHandlerHandler(CloseHandler closeHandler) {
 					Builder.this.setCloseHandlerHandler(closeHandler);
+					return this;
+				}
+
+				@Override
+				public Builder addXfGroup(CharSequence title) {
+					Builder.this.addXfGroup(title);
+					return this;
+				}
+
+				@Override
+				public Builder setXfBadge(CharSequence badge) {
+					Builder.this.setXfBadge(badge);
 					return this;
 				}
 			};

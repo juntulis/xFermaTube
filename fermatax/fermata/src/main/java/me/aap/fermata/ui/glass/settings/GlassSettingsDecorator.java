@@ -79,7 +79,7 @@ public class GlassSettingsDecorator {
         RecyclerView.Adapter<?> adapter = recyclerView.getAdapter();
         if (adapter instanceof me.aap.utils.pref.PreferenceViewAdapter pva) {
             final boolean night = isNight;
-            pva.setOnBindListener((pv, a, pos) -> decorateRow(pv, night));
+            pva.setOnBindListener((pv, a, pos) -> decorateRow(pv, a, pos, night));
         }
 
         for (int i = 0; i < recyclerView.getChildCount(); i++) {
@@ -146,8 +146,22 @@ public class GlassSettingsDecorator {
     }
 
     public static void decorateRow(@NonNull View view, boolean isNight) {
+        me.aap.utils.pref.PreferenceViewAdapter adapter = null;
+        int pos = RecyclerView.NO_POSITION;
+        if (view.getParent() instanceof RecyclerView rv) {
+            pos = rv.getChildAdapterPosition(view);
+            if (rv.getAdapter() instanceof me.aap.utils.pref.PreferenceViewAdapter pva) adapter = pva;
+        }
+        decorateRow(view, adapter, pos, isNight);
+    }
+
+    private static void decorateRow(@NonNull View view,
+            @androidx.annotation.Nullable me.aap.utils.pref.PreferenceViewAdapter adapter, int pos,
+            boolean isNight) {
+        boolean xf = me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY;
         if (isSectionHeader(view)) {
             decorateSectionHeader(view, isNight);
+            if (xf) XfSettingsStyle.decorateSectionHeader(view, isNight);
             return;
         }
 
@@ -174,6 +188,8 @@ public class GlassSettingsDecorator {
         GlassThemeColors gc = GlassThemeColors.get(ctx, isNight);
         view.setBackground(GlassDrawables.createGlassPreferenceDrawable(ctx, 20f, isNight));
         styleViewTree(view, gc, isNight);
+        // xFermaTube: grupių kortelės, ikonos kvadratėliuose (dizainas „A“)
+        if (xf) XfSettingsStyle.decorateRow(view, adapter, pos, isNight);
     }
 
     private static void styleViewTree(View view, GlassThemeColors gc, boolean isNight) {

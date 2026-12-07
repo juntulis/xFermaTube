@@ -691,6 +691,31 @@ public class FermataWebView extends WebView
 		return false;
 	}
 
+	/** xFermaTube: ⏱ on the page ({l, t, r, b}, 0..1 of the page view), null = none. */
+	private volatile float[] xfBadgeArea;
+
+	/** @param data "l,t,r,b" from xf-video-delay.js; anything else = no ⏱ */
+	void xfSetBadgeArea(String data) {
+		float[] a = null;
+		String[] p = (data == null) ? new String[0] : data.split(",");
+		if (p.length == 4) {
+			try {
+				a = new float[4];
+				for (int i = 0; i < 4; i++) a[i] = Float.parseFloat(p[i]);
+				if (!(a[0] < a[2]) || !(a[1] < a[3])) a = null;
+			} catch (NumberFormatException ex) {
+				a = null;
+			}
+		}
+		xfBadgeArea = a;
+	}
+
+	/** True when the point (0..1 of the page view) is on ⏱: the touch belongs to the page then. */
+	public boolean xfOnBadge(float fx, float fy) {
+		float[] a = xfBadgeArea;
+		return (a != null) && (fx >= a[0]) && (fx <= a[2]) && (fy >= a[1]) && (fy <= a[3]);
+	}
+
 	@Override
 	public boolean dispatchTouchEvent(MotionEvent event) {
 		if (!xfPullDownTouch(this, event)) return super.dispatchTouchEvent(event);

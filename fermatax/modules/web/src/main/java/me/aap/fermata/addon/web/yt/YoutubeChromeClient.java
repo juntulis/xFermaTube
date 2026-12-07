@@ -129,8 +129,17 @@ public class YoutubeChromeClient extends FermataChromeClient {
 		return (st == STATE_PLAYING) || (st == STATE_PAUSED);
 	}
 
+	// xFermaTube: the whole gesture started on ⏱ goes to the page, not to the control panel
+	private boolean xfBadgeTouch;
+
 	protected boolean onTouchEvent(View v, MotionEvent event) {
 		if (!isFullScreen()) return false;
+		if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+			FermataWebView w = getWebView();
+			xfBadgeTouch = (w != null) && (v.getWidth() > 0) && (v.getHeight() > 0) &&
+					w.xfOnBadge(event.getX() / v.getWidth(), event.getY() / v.getHeight());
+		}
+		if (xfBadgeTouch) return false;
 		MainActivityDelegate a = getLiveActivity(v.getContext());
 		if (a == null) return false;
 		a.getControlPanel().onVideoViewTouch(getFullScreenView(), event);

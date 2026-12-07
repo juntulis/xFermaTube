@@ -297,6 +297,31 @@ public interface MediaEngine extends Closeable {
 
 	default void contributeToMenu(OverlayMenu.Builder b) {}
 
+	/** xFermaTube: grotuvo juostos įrankių plytelės (žr. xfTools). */
+	int XF_TOOL_CHAPTERS = 1;
+	int XF_TOOL_SUBTITLES = 2;
+	int XF_TOOL_QUALITY = 4;
+
+	/** xFermaTube: kurias įrankių plyteles (XF_TOOL_* bitai) rodyti automobilio grotuvo juostoje. */
+	default int xfTools() {
+		return 0;
+	}
+
+	/** xFermaTube: užpildo meniu, kurį atidaro įrankio plytelė. */
+	default FutureSupplier<Void> xfBuildToolMenu(int tool, OverlayMenu.Builder b) {
+		return completedVoid();
+	}
+
+	/** xFermaTube: video skyriai eilutėmis „sekundės\tpavadinimas“; tuščia – skyrių nėra. */
+	default FutureSupplier<String> xfChapterList() {
+		return completed("");
+	}
+
+	/** xFermaTube: šuolis į kitą (+1) ar ankstesnį (-1) skyrių; false – variklis to nemoka. */
+	default boolean xfChapterJump(int dir) {
+		return false;
+	}
+
 	default boolean adjustVolume(int direction) {
 		return false;
 	}

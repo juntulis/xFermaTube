@@ -39,6 +39,13 @@ public class AdaptiveTransportButton extends me.aap.utils.ui.view.ImageButton {
 		applyAdaptiveGeometry(getWidth(), getHeight());
 	}
 
+	/** xFermaTube: fonas, kuris išlieka po dydžio pakeitimų (setBackground jo neįsimena). */
+	public void setBaseBackground(@Nullable Drawable background) {
+		baseBackground = background;
+		super.setBackground(background);
+		applyAdaptiveGeometry(getWidth(), getHeight());
+	}
+
 	@Override
 	protected void onSizeChanged(int w, int h, int oldw, int oldh) {
 		super.onSizeChanged(w, h, oldw, oldh);

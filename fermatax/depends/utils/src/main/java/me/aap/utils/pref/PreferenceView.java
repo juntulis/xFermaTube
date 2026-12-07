@@ -205,7 +205,10 @@ public class PreferenceView extends ConstraintLayout {
 
 	private void reconfigure() {
 		removeAllViews();
-		if (adapter != null) setPreference(adapter, supplier);
+		if (adapter != null) {
+			setPreference(adapter, supplier);
+			adapter.xfRowReconfigured();
+		}
 	}
 
 	public Opts getOpts() {

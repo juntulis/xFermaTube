@@ -1304,6 +1304,43 @@ public class YoutubeWebView extends FermataWebView {
 		return xfPlayerList("auList(d)");
 	}
 
+	/** Skyriai eilutėmis „[*| ]sekundės\tpavadinimas“ ('*' = dabar grojamas). */
+	FutureSupplier<String> xfChapters() {
+		return xfPlayerList("chList(d)");
+	}
+
+	/**
+	 * Skyriai grotuvo juostai (pavadinimas ir žymės): atskiras kanalas, kad nesipjautų su meniu
+	 * sąrašais (xfPlayerList). Eilutės „sekundės\tpavadinimas“, tuščia – skyrių nėra.
+	 */
+	FutureSupplier<String> xfPanelChapters() {
+		Promise<String> p = xfPanelChapterPromise;
+		if ((p != null) && !p.isDone()) return p;
+		Promise<String> np = xfPanelChapterPromise = new Promise<>();
+		evaluateJavascript("(function(){var x=window.__xfDelay;if(x&&x.chPanel)x.chPanel();else " +
+				JS_EVENT + "(" + FermataJsInterface.JS_XF_CHAPTERS + ",'');})()", null);
+		return np;
+	}
+
+	void onXfPanelChapters(String data) {
+		Promise<String> p = xfPanelChapterPromise;
+		xfPanelChapterPromise = null;
+		if (p != null) p.complete((data == null) ? "" : data);
+	}
+
+	private Promise<String> xfPanelChapterPromise;
+
+	/** dir: +1 – kitas skyrius, -1 – ankstesnis. */
+	void xfChapterJump(int dir) {
+		evaluateJavascript("window.__xfDelay&&window.__xfDelay.chJump&&window.__xfDelay.chJump(" +
+				dir + ")", null);
+	}
+
+	void xfChapterSeek(double sec, String title) {
+		evaluateJavascript("window.__xfDelay&&window.__xfDelay.chSeek&&window.__xfDelay.chSeek(" +
+				sec + "," + JSONObject.quote(title) + ")", null);
+	}
+
 	private FutureSupplier<String> xfPlayerList(String call) {
 		Promise<String> p = js.getResultPromise();
 		// Subtitrų sąrašas gali atsakyti pavėluotai (laukia takelių): atsakymas galioja tik tada,

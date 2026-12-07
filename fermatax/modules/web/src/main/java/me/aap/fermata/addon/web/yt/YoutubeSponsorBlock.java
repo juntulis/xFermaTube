@@ -36,6 +36,7 @@ final class YoutubeSponsorBlock {
 		PreferenceSet sponsorBlock = set.subSet(o -> {
 			o.title = R.string.sponsorblock;
 			o.subtitle = R.string.sponsorblock_sub;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_shield;
 			o.visibility = visibility.copy();
 		});
 

@@ -8,6 +8,12 @@
 	<!-- xFermaTube: the seek bar has its own touch band above the buttons (the buttons used to cover it) -->
 	<dimen name="control_panel_seek_touch_height">42dp</dimen>
 	<dimen name="control_panel_scrim_height">131dp</dimen>
+	<!-- xFermaTube: automobilio juostos įrankių plytelės (Atgal, Skyriai, CC, Kokybė, Daugiau) -->
+	<dimen name="xf_tile_height">56dp</dimen>
+	<dimen name="xf_tile_top">46dp</dimen>
+	<dimen name="xf_tile_min_width">68dp</dimen>
+	<!-- xFermaTube: skyriaus pavadinimo eilutė virš laiko juostos (juosta tiek pat paaukštėja) -->
+	<dimen name="xf_chapter_row_height">28dp</dimen>
 
     <dimen name="dashboard_content_padding">6dp</dimen>
     <dimen name="dashboard_card_margin">4dp</dimen>

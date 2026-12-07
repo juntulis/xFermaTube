@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  xFermaTube grotuvo juosta (dizainas „H“):
+  1 eilė – laikas | laiko juosta | trukmė;
+  2 eilė – Atgal [Skyriai] | ⏮ ⏪ ⏯ ⏩ ⏭ | [CC] [Kokybė] Daugiau.
+  Įrankių plytelės (Skyriai, CC, Kokybė) rodomos tik automobilyje ir tik variklyje, kuris jas palaiko
+  (ControlPanelView.updateXfTools). Plytelės sudėtos į LinearLayout'us: ConstraintSet (su laiko juosta /
+  be jos) keičia tik tiesioginių vaikų matomumą, todėl plytelių matomumo neperrašo.
+-->
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -9,76 +17,38 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        app:layout_constraintGuide_percent="0.19" />
+        app:layout_constraintGuide_percent="0.25" />
 
     <androidx.constraintlayout.widget.Guideline
         android:id="@+id/control_panel_transport_end"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        app:layout_constraintGuide_percent="0.81" />
+        app:layout_constraintGuide_percent="0.75" />
 
-    <me.aap.fermata.ui.view.ControlPanelSeekView
-        android:id="@+id/seek_bar"
-        style="?attr/appSeekBarStyle"
-        android:layout_width="0dp"
+    <LinearLayout
+        android:id="@+id/xf_seek_start"
+        android:layout_width="wrap_content"
         android:layout_height="@dimen/control_panel_seek_touch_height"
-        android:maxHeight="@dimen/control_panel_seek_track_height"
-        android:minHeight="@dimen/control_panel_seek_track_height"
-        android:paddingStart="24dp"
-        android:paddingEnd="24dp"
-        android:splitTrack="false"
-        android:visibility="invisible"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
-
-    <me.aap.fermata.ui.view.ControlPanelLeadingActionView
-        android:id="@+id/show_hide_bars"
-        android:layout_width="0dp"
-        android:layout_height="@dimen/control_panel_transport_height"
-        android:layout_marginTop="@dimen/control_panel_seek_touch_height"
-        android:background="@drawable/focusable_shape_transparent"
-        android:focusable="true"
+        android:layout_marginStart="16dp"
         android:gravity="center_vertical"
-        android:nextFocusLeft="@id/control_menu_button"
         android:orientation="horizontal"
-        android:paddingStart="2dp"
-        android:paddingEnd="2dp"
-        app:layout_constraintEnd_toStartOf="@id/control_panel_transport_start"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
-
-        <me.aap.utils.ui.view.ImageButton
-            android:id="@+id/show_hide_bars_icon"
-            style="?attr/appControlPanelStyle"
-            android:layout_width="32dp"
-            android:layout_height="match_parent"
-            android:adjustViewBounds="true"
-            android:background="@drawable/focusable_shape_transparent"
-            android:clickable="false"
-            android:focusable="false"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/collapse" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/seek_time"
             style="?attr/appSeekBarStyle"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:paddingStart="2dp"
-            android:paddingEnd="2dp" />
+            android:minWidth="56dp" />
 
         <LinearLayout
             android:id="@+id/live_badge"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="match_parent"
-            android:layout_weight="1"
             android:gravity="center"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -100,58 +70,303 @@
                 android:textSize="11sp"
                 android:textStyle="bold" />
         </LinearLayout>
-    </me.aap.fermata.ui.view.ControlPanelLeadingActionView>
+    </LinearLayout>
 
     <LinearLayout
-        android:id="@+id/control_menu_button"
-        android:layout_width="0dp"
-        android:layout_height="@dimen/control_panel_transport_height"
-        android:layout_marginTop="@dimen/control_panel_seek_touch_height"
-        android:background="@drawable/focusable_shape_transparent"
-        android:focusable="true"
+        android:id="@+id/xf_seek_end"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/control_panel_seek_touch_height"
+        android:layout_marginEnd="16dp"
         android:gravity="center_vertical"
-        android:nextFocusRight="@id/show_hide_bars"
         android:orientation="horizontal"
-        android:paddingStart="2dp"
-        android:paddingEnd="2dp"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="@id/control_panel_transport_end"
         app:layout_constraintTop_toTopOf="parent">
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/seek_total"
             style="?attr/appSeekBarStyle"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:paddingStart="2dp"
-            android:paddingEnd="2dp" />
+            android:minWidth="56dp" />
+    </LinearLayout>
+
+    <!-- xFermaTube: skyriaus pavadinimas virš laiko juostos (rodomas iš kodo, kai video turi skyrius;
+         marginTop -28dp = -xf_chapter_row_height: eilutė stovi viršutiniame juostos paddinge;
+         LinearLayout apvalkalas – kad ConstraintSet.applyTo nenuslėptų pavadinimo) -->
+    <LinearLayout
+        android:id="@+id/xf_chapter_row"
+        android:layout_width="0dp"
+        android:layout_height="@dimen/xf_chapter_row_height"
+        android:layout_marginTop="-28dp"
+        android:layout_marginStart="20dp"
+        android:layout_marginEnd="20dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <TextView
+            android:id="@+id/xf_chapter_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:shadowColor="#CC000000"
+            android:shadowRadius="4"
+            android:textColor="#FFF2F4F6"
+            android:textSize="18sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <me.aap.fermata.ui.view.ControlPanelSeekView
+        android:id="@+id/seek_bar"
+        style="?attr/appSeekBarStyle"
+        android:layout_width="0dp"
+        android:layout_height="@dimen/control_panel_seek_touch_height"
+        android:maxHeight="@dimen/control_panel_seek_track_height"
+        android:minHeight="@dimen/control_panel_seek_track_height"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:splitTrack="false"
+        android:visibility="invisible"
+        app:layout_constraintEnd_toStartOf="@id/xf_seek_end"
+        app:layout_constraintStart_toEndOf="@id/xf_seek_start"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <me.aap.fermata.ui.view.ControlPanelLeadingActionView
+        android:id="@+id/show_hide_bars"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/xf_tile_height"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="@dimen/xf_tile_top"
+        android:background="@drawable/xf_tile_bg"
+        android:focusable="true"
+        android:gravity="center"
+        android:minWidth="@dimen/xf_tile_min_width"
+        android:nextFocusLeft="@id/control_menu_button"
+        android:orientation="vertical"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <me.aap.utils.ui.view.ImageButton
+            android:id="@+id/show_hide_bars_icon"
+            style="?attr/appControlPanelStyle"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:adjustViewBounds="true"
+            android:background="@null"
+            android:clickable="false"
+            android:duplicateParentState="true"
+            android:focusable="false"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/collapse" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/xf_back_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:letterSpacing="0.08"
+            android:maxLines="1"
+            android:text="@string/xf_back"
+            android:textAllCaps="true"
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </me.aap.fermata.ui.view.ControlPanelLeadingActionView>
+
+    <LinearLayout
+        android:id="@+id/xf_tools_left"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/xf_tile_height"
+        android:layout_marginStart="8dp"
+        android:layout_marginTop="@dimen/xf_tile_top"
+        android:orientation="horizontal"
+        app:layout_constraintStart_toEndOf="@id/show_hide_bars"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <LinearLayout
+            android:id="@+id/xf_tool_chapters"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:background="@drawable/xf_tile_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="@dimen/xf_tile_min_width"
+            android:orientation="vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:visibility="gone">
+
+            <androidx.appcompat.widget.AppCompatImageView
+                style="?attr/appControlPanelStyle"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:duplicateParentState="true"
+                android:src="@drawable/xf_ic_chapters" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.08"
+                android:maxLines="1"
+                android:text="@string/xf_tool_chapters"
+                android:textAllCaps="true"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/control_menu_button"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/xf_tile_height"
+        android:layout_marginTop="@dimen/xf_tile_top"
+        android:layout_marginEnd="12dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:nextFocusRight="@id/show_hide_bars"
+        android:orientation="horizontal"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
 
         <me.aap.utils.ui.view.ImageButton
             android:id="@+id/control_favorite"
             style="?attr/appControlPanelStyle"
-            android:layout_width="@dimen/control_panel_edge_action_size"
+            android:layout_width="@dimen/xf_tile_height"
             android:layout_height="match_parent"
-            android:background="@drawable/focusable_shape_transparent"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/xf_tile_bg"
             android:clickable="true"
             android:focusable="true"
-            android:padding="@dimen/control_panel_edge_action_padding"
+            android:padding="14dp"
             android:scaleType="fitCenter"
             android:src="@drawable/favorite"
             android:visibility="gone" />
 
-        <androidx.appcompat.widget.AppCompatImageView
-            android:id="@+id/control_menu_button_icon"
-            style="?attr/appControlPanelStyle"
-            android:layout_width="32dp"
+        <LinearLayout
+            android:id="@+id/xf_more_tile"
+            android:layout_width="wrap_content"
             android:layout_height="match_parent"
-            android:adjustViewBounds="true"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/more" />
+            android:background="@drawable/xf_tile_bg"
+            android:duplicateParentState="true"
+            android:gravity="center"
+            android:minWidth="@dimen/xf_tile_min_width"
+            android:orientation="vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp">
+
+            <androidx.appcompat.widget.AppCompatImageView
+                android:id="@+id/control_menu_button_icon"
+                style="?attr/appControlPanelStyle"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:adjustViewBounds="true"
+                android:duplicateParentState="true"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/more" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/xf_more_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:maxLines="1"
+                android:text="@string/xf_tool_more"
+                android:textAllCaps="true"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/xf_tools_right"
+        android:layout_width="wrap_content"
+        android:layout_height="@dimen/xf_tile_height"
+        android:layout_marginTop="@dimen/xf_tile_top"
+        android:orientation="horizontal"
+        app:layout_constraintEnd_toStartOf="@id/control_menu_button"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <LinearLayout
+            android:id="@+id/xf_tool_cc"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/xf_tile_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="@dimen/xf_tile_min_width"
+            android:orientation="vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:visibility="gone">
+
+            <androidx.appcompat.widget.AppCompatImageView
+                style="?attr/appControlPanelStyle"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:duplicateParentState="true"
+                android:src="@drawable/subtitles" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.08"
+                android:maxLines="1"
+                android:text="@string/xf_tool_cc"
+                android:textAllCaps="true"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/xf_tool_quality"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/xf_tile_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="@dimen/xf_tile_min_width"
+            android:orientation="vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:visibility="gone">
+
+            <androidx.appcompat.widget.AppCompatImageView
+                style="?attr/appControlPanelStyle"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:duplicateParentState="true"
+                android:src="@drawable/xf_ic_hd" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:letterSpacing="0.08"
+                android:maxLines="1"
+                android:text="@string/xf_tool_quality"
+                android:textAllCaps="true"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
     <me.aap.fermata.ui.view.AdaptiveTransportButton
@@ -160,7 +375,7 @@
         android:layout_width="0dp"
         android:layout_height="@dimen/control_panel_transport_height"
         android:layout_marginTop="@dimen/control_panel_seek_touch_height"
-        android:background="@drawable/focusable_shape_transparent"
+        android:background="@drawable/xf_transport_div_end"
         android:clickable="true"
         android:focusable="true"
         android:longClickable="true"
@@ -179,7 +394,7 @@
         android:layout_width="0dp"
         android:layout_height="@dimen/control_panel_transport_height"
         android:layout_marginTop="@dimen/control_panel_seek_touch_height"
-        android:background="@drawable/focusable_shape_transparent"
+        android:background="@drawable/xf_transport_bg"
         android:clickable="true"
         android:focusable="true"
         android:longClickable="true"
@@ -216,7 +431,7 @@
         android:layout_width="0dp"
         android:layout_height="@dimen/control_panel_transport_height"
         android:layout_marginTop="@dimen/control_panel_seek_touch_height"
-        android:background="@drawable/focusable_shape_transparent"
+        android:background="@drawable/xf_transport_bg"
         android:clickable="true"
         android:focusable="true"
         android:longClickable="true"
@@ -234,7 +449,7 @@
         android:layout_width="0dp"
         android:layout_height="@dimen/control_panel_transport_height"
         android:layout_marginTop="@dimen/control_panel_seek_touch_height"
-        android:background="@drawable/focusable_shape_transparent"
+        android:background="@drawable/xf_transport_div_start"
         android:clickable="true"
         android:focusable="true"
         android:longClickable="true"

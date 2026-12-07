@@ -143,6 +143,9 @@ public class YoutubeJsInterface extends FermataJsInterface {
 			case JS_XF_STATE:
 				me.aap.fermata.addon.web.XfWebSync.saveState(data, ((YoutubeWebView) getWebView()).xfConnection());
 				break;
+			case JS_XF_CHAPTERS:
+				((YoutubeWebView) getWebView()).onXfPanelChapters(data);
+				break;
 			case JS_VIDEO_QUALITIES:
 				Log.d("Video qualities: ", data);
 				setResult(data);

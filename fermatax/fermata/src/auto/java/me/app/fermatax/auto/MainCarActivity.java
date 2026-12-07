@@ -322,6 +322,7 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 		me.aap.fermata.xf.XfLog.i("xfDiag", "car onStart " + System.identityHashCode(this));
 		try {
 			me.aap.fermata.xf.XfDrawDiag.start(getContext(), getWindow().getDecorView());
+			me.aap.fermata.xf.XfHeatLog.start(getContext());
 		} catch (Throwable t) {
 			me.aap.fermata.xf.XfLog.w("xfDiag", "diag start: " + t);
 		}
@@ -367,6 +368,7 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 			currentInstance = null;
 			me.aap.fermata.xf.XfKeepDrawing.stop(getContext());
 			me.aap.fermata.xf.XfDrawDiag.stop();
+			me.aap.fermata.xf.XfHeatLog.stop();
 		}
 		me.aap.fermata.xf.XfLog.i("xfDiag", "car onDestroy " + System.identityHashCode(this));
 		DiagnosticsObserver.activity(DiagnosticsObserver.ActivityEvent.DESTROYED, diagnosticsActivityId);

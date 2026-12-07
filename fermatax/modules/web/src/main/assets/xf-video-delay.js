@@ -35,6 +35,8 @@
   var MAX_W = 1280;          // kadrai ne platesni nei 1280 px
   var MAX_PENDING = 3;       // kiek createImageBitmap gali vykti vienu metu; daugiau = kadras praleidžiamas
   var GEOM_MS = 250;         // video vietos/dydžio tikrinimo intervalas (ne kiekviename kadre)
+  var CAP_MIN_MS = 28;       // ne daugiau ~30 kadrų/s kopijuojama (60 fps video – kas antras)
+  var capAt = 0;             // paskutinio kopijuoto kadro laikas (expectedDisplayTime)
   var delayMs = parseInt((siteMs != null ? siteMs : stored('xf_video_delay_ms')) || '0', 10) || 0;
 
   var video = null, canvas = null, ctx = null, ui = null, label = null, diag = null;
@@ -43,7 +45,7 @@
   var capturing = false, vfcId = 0, rafId = 0, hideTimer = 0, redraw = false;
   var gen = 0;               // didinamas po flush: vėluojantys createImageBitmap rezultatai atmetami
   var pending = 0, lastT = 0, pendingAt = 0, pgen = 0, lastVfcAt = 0;
-  var geom = null, geomKey = '', geomAt = 0, capW = MAX_W, opacity = '';
+  var geom = null, geomKey = '', geomAt = 0, capW = MAX_W, opacity = '', uiWhere = '', raisedN = 0;
   // ⏱ vieta: programa duoda __xfBadgePos „x,y“ – 0..1 laisvo video ploto dalys (0,0 viršuje kairėje,
   // 1,1 apačioje dešinėje), atskirai YouTube ir Web. Nutempus pirštu nauja vieta grąžinama programai.
   var UI_M = 8, JS_XF_BADGE = 54;
@@ -59,7 +61,7 @@
   function clamp01(v) { return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0; }
   readBadgePos();
   // Diagnostika: per paskutinę sekundę
-  var st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0 }, stats = { capFps: 0, drawFps: 0, skip: 0, bmpMs: 0 }, statsAt = 0;
+  var st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }, stats = { capFps: 0, drawFps: 0, skip: 0, bmpMs: 0 }, statsAt = 0;
 
   function activeVideo() {
     if (testVid) return testVid;   // sinchronizacijos testo metu vėlinamas testo video
@@ -245,6 +247,147 @@
     } catch (e) { return false; }
   }
 
+  // Skyriai (programos ⋮ meniu „Chapters“): iš YouTube „next“ atsakymo (chapterRenderer,
+  // macroMarkersListItemRenderer), o jei jų nėra – iš laiko žymų video aprašyme.
+  // chList grąžina eilutes „[*| ]sekundės<TAB>pavadinimas“ ('*' = dabar grojamas skyrius,
+  // jo eilutės gale dar „<TAB>dabartinis laikas“).
+  var chVid = '', chItems = null, chWait = null;
+
+  function chVideoId() {
+    try { var d = ytp().getVideoData(); if (d && d.video_id) return d.video_id; } catch (e) {}
+    var m = /[?&]v=([\w-]{11})/.exec(location.href);
+    return m ? m[1] : '';
+  }
+
+  function chText(o) {
+    if (!o) return '';
+    if (typeof o === 'string') return o;
+    if (o.simpleText) return o.simpleText;
+    if (o.content) return o.content;
+    if (o.runs) return o.runs.map(function (r) { return r.text || ''; }).join('');
+    return '';
+  }
+
+  function chParse(data) {
+    var chapters = [], markers = [], desc = '';
+    (function walk(o, depth) {
+      if (!o || typeof o !== 'object' || depth > 60) return;
+      if (Array.isArray(o)) { for (var i = 0; i < o.length; i++) walk(o[i], depth + 1); return; }
+      var c = o.chapterRenderer;
+      if (c && c.timeRangeStartMillis != null) chapters.push({ t: c.timeRangeStartMillis / 1000, title: chText(c.title) });
+      var m = o.macroMarkersListItemRenderer;
+      var s = m && m.onTap && m.onTap.watchEndpoint && m.onTap.watchEndpoint.startTimeSeconds;
+      if (s != null) markers.push({ t: +s, title: chText(m.title) });
+      var d = o.attributedDescriptionBodyText || o.attributedDescription;
+      if (!desc && d && d.content) desc = d.content;
+      if (!desc && o.descriptionBodyText) desc = chText(o.descriptionBodyText);
+      for (var k in o) if (k !== 'chapterRenderer' && k !== 'macroMarkersListItemRenderer') walk(o[k], depth + 1);
+    })(data, 0);
+    var l = chapters.length ? chapters : markers;
+    if (l.length < 2 && desc) {
+      l = [];
+      var re = /^[\s\-–•▶►]*\(?((?:\d{1,2}:)?\d{1,2}:\d{2})\)?\s*[-–—:|]?\s*(.+)$/gm, r;
+      while ((r = re.exec(desc))) {
+        var p = r[1].split(':').map(Number), t = 0;
+        for (var j = 0; j < p.length; j++) t = t * 60 + p[j];
+        l.push({ t: t, title: r[2].trim() });
+      }
+    }
+    // Be pasikartojimų, laiko tvarka.
+    var seen = {}, out = [];
+    l.sort(function (a, b) { return a.t - b.t; }).forEach(function (x) {
+      var k = Math.round(x.t);
+      if (seen[k] || !x.title) return;
+      seen[k] = 1; out.push(x);
+    });
+    return out.length >= 2 ? out : [];
+  }
+
+  function chLoad(done) {
+    var vid = chVideoId();
+    if (!vid) { done([]); return; }
+    if (vid === chVid && chItems) { done(chItems); return; }
+    if (chWait && chWait.vid === vid) { chWait.cbs.push(done); return; }
+    var w = chWait = { vid: vid, cbs: [done] }, ended = false, timer = 0;
+    // Laukiantieji gauna atsakymą visada; įsimenama tik sėkmingai gautas dabartinio video sąrašas.
+    var finish = function (l, ok) {
+      if (ended) return;
+      ended = true; clearTimeout(timer);
+      if (chWait === w) chWait = null;
+      if (chVideoId() !== vid) l = [];
+      else if (ok) { chVid = vid; chItems = l; logAuto('chapters: ' + l.length); }
+      w.cbs.forEach(function (cb) { cb(l); });
+    };
+    // ytInitialData po perėjimo puslapyje gali likti nuo ankstesnio video.
+    var initial = function () {
+      var d = window.ytInitialData, e = d && d.currentVideoEndpoint && d.currentVideoEndpoint.watchEndpoint;
+      return (e && e.videoId === vid) ? chParse(d) : [];
+    };
+    timer = setTimeout(function () { finish(initial(), false); }, 5000);
+    try {
+      var cfg = window.ytcfg && window.ytcfg.get ? window.ytcfg : null;
+      var key = cfg && cfg.get('INNERTUBE_API_KEY'), ctx = cfg && cfg.get('INNERTUBE_CONTEXT');
+      if (!ctx) { var l0 = initial(); finish(l0, l0.length > 0); return; }
+      fetch('/youtubei/v1/next?prettyPrint=false' + (key ? '&key=' + encodeURIComponent(key) : ''), {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ context: ctx, videoId: vid })
+      }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (j) { finish(chParse(j), true); })
+        .catch(function () { finish(initial(), false); });
+    } catch (e) { finish([], false); }
+  }
+
+  function chNow() {
+    try { var p = ytp(); if (p && p.getCurrentTime) return p.getCurrentTime() || 0; } catch (e) {}
+    var v = video || document.querySelector('video');
+    return v ? v.currentTime : 0;
+  }
+
+  function chCurrent(l) {
+    var now = chNow(), i = -1;
+    for (var k = 0; k < l.length; k++) if (l[k].t <= now + 0.25) i = k;
+    return i;
+  }
+
+  function chList(done) {
+    chLoad(function (l) {
+      var cur = chCurrent(l), now = chNow();
+      // Grojamo skyriaus eilutės gale – dabartinis laikas (meniu progreso linijai).
+      done(l.map(function (x, i) { return (i === cur ? '*' : ' ') + x.t + '\t' + x.title.replace(/[\t\n]/g, ' ') +
+        (i === cur ? '\t' + now : ''); }).join('\n'));
+    });
+  }
+
+  // Grotuvo juostai (skyriaus pavadinimas ir žymės): atsakymas per atskirą įvykį JS_XF_CHAPTERS.
+  var JS_XF_CHAPTERS = 56;
+  function chPanel() {
+    chLoad(function (l) {
+      var s = l.map(function (x) { return x.t + '\t' + x.title.replace(/[\t\n]/g, ' '); }).join('\n');
+      try { if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_CHAPTERS, s); } catch (e) {}
+    });
+  }
+
+  function chSeek(t, title) {
+    try {
+      var p = ytp();
+      if (p && p.seekTo) p.seekTo(t, true); else if (video) video.currentTime = t;
+    } catch (e) { if (video) video.currentTime = t; }
+    if (title && window.__xfDelay && window.__xfDelay.hint) window.__xfDelay.hint(title, 3000);
+  }
+
+  // dir: +1 – kitas skyrius, -1 – ankstesnis (jei skyrius groja ilgiau nei 3 s – jo pradžia).
+  function chJump(dir) {
+    chLoad(function (l) {
+      if (!l.length) { if (window.__xfDelay && window.__xfDelay.hint) window.__xfDelay.hint('No chapters', 2500); return; }
+      var i = chCurrent(l), now = chNow();
+      if (dir > 0) i++;
+      else if (i >= 0 && now - l[i].t < 3) i--;
+      if (i < 0) i = 0;
+      if (i >= l.length) return;
+      chSeek(l[i].t, (i + 1) + '/' + l.length + ' ' + l[i].title);
+    });
+  }
+
   function auInfo(t) {
     try { return t.getLanguageInfo() || {}; } catch (e) { return {}; }
   }
@@ -409,6 +552,7 @@
     ui.classList.add('xf-open');
     updateDiag();
     rePlace();
+    reportHit();
     clearTimeout(hideTimer);
     hideTimer = setTimeout(function () {
       // Neuždarom tik kol vyksta ranka paleistas matavimas; auto (tylūs) matavimai valdiklio nelaiko.
@@ -420,6 +564,7 @@
     clearTimeout(hideTimer);
     if (ui) ui.classList.remove('xf-open');
     rePlace();
+    reportHit();
   }
 
   function isOpen() { return !!ui && ui.classList.contains('xf-open'); }
@@ -1152,14 +1297,49 @@
       video.insertAdjacentElement('afterend', canvas);
     }
     if (!ui) buildUi();
+    ccAttach(parent);                   // prieš ⏱: subtitrai neturi atsidurti po juo
     // Viso ekrano režime ⏱ dedamas į fullscreen elementą: šalia video (html5-video-container, z=10) jį
     // uždengia YouTube valdiklių sluoksnis (player-controls-background), ir bakstelėjimą gauna YouTube.
     var fs = document.fullscreenElement;
-    var uiParent = (fs && fs !== video && fs.contains(video)) ? fs : parent;
-    if (ui.parentElement !== uiParent) { uiParent.appendChild(ui); geomKey = ''; }
-    ccAttach(parent);
-    geomAt = 0;                         // kitame draw() perskaičiuoti vietą
+    // Programos viso ekrano režimas (grįžus iš Maps ir pan.: html.fermata-yt-immersive) video ištraukia
+    // į fixed sluoksnį su didžiausiu z-index; grotuvo viduje likęs ⏱ atsiduria po juo. Tada ⏱ – body gale.
+    var imm = !fs && document.documentElement.classList.contains('fermata-yt-immersive') && document.body;
+    var uiParent = (fs && fs !== video && fs.contains(video)) ? fs : imm ? document.body : parent;
+    if (ui.parentElement !== uiParent) {
+      uiParent.appendChild(ui); geomKey = '';
+      var where = uiParent === fs ? 'fullscreen' : imm ? 'app fullscreen' : 'page';
+      if (where !== uiWhere) {
+        if (uiWhere) { logAuto('⏱ moved: ' + where); setTimeout(logBadge, 2000); }
+        uiWhere = where;
+      }
+    } else if (ui.nextElementSibling && !(drag && drag.on)) {
+      // Po ⏱ kažkas įdėta (pvz. YouTube grįžus iš Maps perkelia <video>, o paskui jį – ir juodas canvas,
+      // abu su tuo pačiu z-index): ⏱ vėl paskutinis, kad liktų viršuje.
+      if (++raisedN <= 3) logAuto('⏱ raised above ' + tagName(ui.nextElementSibling));
+      uiParent.appendChild(ui);
+    }
+    geomAt = 0;                        // kitame draw() perskaičiuoti vietą
     updateGeom(performance.now());
+  }
+
+  // Elemento trumpas vardas žurnalui (be adresų ir tekstų): video, div#movie_player, canvas#xf-delay-canvas.
+  function tagName(e) {
+    return e.tagName.toLowerCase() + (e.id ? '#' + e.id : e.classList[0] ? '.' + e.classList[0] : '');
+  }
+
+  // Diagnostika (programos žurnalas): kur ⏱, ar matomas ir kas viršuje jo vietoje.
+  function logBadge() {
+    if (!ui) return;
+    try {
+      var r = ui.getBoundingClientRect(), cs = getComputedStyle(ui), top = null;
+      if (r.width && r.height) top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      var name = tagName;
+      logAuto('⏱ check: ' + (uiWhere || 'page') + ' in ' + (ui.parentElement ? name(ui.parentElement) : 'nothing') +
+        ', at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+        ' of ' + innerWidth + 'x' + innerHeight + ', ' + cs.display + '/' + cs.visibility + '/' + cs.opacity +
+        ', on top: ' + (!top ? 'nothing' : ui.contains(top) ? 'the badge' : name(top)) +
+        (window.__xfBadge === false ? ', badge off in Settings' : ''));
+    } catch (e) {}
   }
 
   // Video vieta: Fermata immersive režime video yra fixed visame ekrane,
@@ -1217,6 +1397,25 @@
     ui.style.setProperty('position', g.pos, 'important');
     ui.style.left = Math.round(b.left + UI_M + badgePos.x * fw) + 'px';
     ui.style.top = Math.round(b.top + UI_M + badgePos.y * fh) + 'px';
+    reportHit();
+  }
+
+  // Per visą ekraną (YouTube) bakstelėjimus pasiima programos valdymo skydelis: programai pranešama,
+  // kur yra ⏱ (puslapio dalimis „l,t,r,b“, su atsarga pirštui), kad bakstelėjimai ten eitų ⏱.
+  var JS_XF_HIT = 55, hitStr = null;
+  function reportHit() {
+    var s = '';
+    try {
+      var W = window.innerWidth, H = window.innerHeight;
+      if (ui && ui.offsetWidth && W && H) {
+        var r = ui.getBoundingClientRect(), m = 12;
+        s = [(r.left - m) / W, (r.top - m) / H, (r.right + m) / W, (r.bottom + m) / H]
+          .map(function (v) { return Math.max(0, Math.min(1, v)).toFixed(4); }).join(',');
+      }
+    } catch (e) {}
+    if (s === hitStr) return;
+    hitStr = s;
+    try { if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_HIT, s); } catch (e) {}
   }
 
   // ⏱ plotis keičiasi (atidarius valdiklį, pasikeitus tekstui): dešinėje ar apačioje jis turi likti video viduje.
@@ -1233,6 +1432,7 @@
     lastVfcAt = performance.now();
     vfcId = video.requestVideoFrameCallback(onFrame);
     if (delayMs <= 0 || !video.videoWidth) return;
+    st.src++;
     var nowMs = performance.now();
     // Užstrigęs createImageBitmap (negrįžta) neturi amžinai blokuoti gaudymo
     if (pending >= MAX_PENDING && nowMs - pendingAt > 2000) { pending = 0; pgen++; }
@@ -1244,6 +1444,10 @@
     // Naujesnio Android Auto lange laikas gali būti klaidingas: kadras „iš ateities“ užkimšdavo eilę
     // ir visi vėlesni būdavo atmetami (t <= lastT), vaizdas sustingdavo iki prasukimo.
     if (!(t > nowMs - 1000 && t < nowMs + 1000)) t = nowMs;
+    // 60 fps video (720p60): automobilio ekranas rodo ~30 fps, o kiekvieno kadro kopija ir piešimas dvigubina
+    // darbą ir kaitina telefoną. Imamas kadras ne dažniau kaip kas CAP_MIN_MS (30 fps video – visi kadrai).
+    if (!testVid && t > capAt && t - capAt < CAP_MIN_MS) return;
+    capAt = t;
     var mt = meta ? meta.mediaTime : video.currentTime;
     var g0 = gen, t0 = nowMs, pg = pgen;
     if (pending === 0) pendingAt = nowMs;
@@ -1278,9 +1482,41 @@
       capFps: Math.round(st.cap / sec), drawFps: Math.round(st.drawn / sec), skip: st.skip,
       bmpMs: st.cap ? Math.round(st.bmpMs / st.cap) : 0
     };
-    st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0 };
+    perf.cap += st.cap; perf.drawn += st.drawn; perf.skip += st.skip; perf.bmpMs += st.bmpMs; perf.src += st.src;
+    st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 };
     statsAt = now;
     updateDiag();
+    logPerf(now);
+  }
+
+  // Kaitimo stebėjimui: kartą per minutę į programos žurnalą, kiek darbo daro vėlinimas (puslapis veikia
+  // atskirame WebView procese, todėl programos CPU eilutėje jo nėra).
+  // src – kiek kadrų davė pats video; dropped – kiek jų telefonas neiššifravo ar išmetė (video kokybės API).
+  var perf = { at: 0, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }, dropAt = -1, dropVid = null;
+  function droppedSince() {
+    try {
+      var q = video && video.getVideoPlaybackQuality && video.getVideoPlaybackQuality();
+      if (!q) return null;
+      var d = q.droppedVideoFrames || 0, r = (dropVid === video && dropAt >= 0 && d >= dropAt) ? d - dropAt : null;
+      dropAt = d; dropVid = video;
+      return r;
+    } catch (e) { return null; }
+  }
+  function logPerf(now) {
+    if (!perf.at) { perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }; droppedSince(); return; }
+    if (now - perf.at < 60000) return;
+    var sec = (now - perf.at) / 1000, p = perf;
+    perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 };
+    var dropped = droppedSince();
+    if (!video || !(p.cap + p.drawn)) return;
+    try {
+      if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_LOG, (CONN || '-') + ' perf: video ' +
+        video.videoWidth + 'x' + video.videoHeight + (video.paused ? ' paused' : '') + ' ' + Math.round(p.src / sec) +
+        ' fps' + (dropped != null ? ' (dropped ' + dropped + ')' : '') + ', copied ' +
+        Math.round(p.cap / sec) + ' fps (' + (p.cap ? Math.round(p.bmpMs / p.cap) : 0) + ' ms each), drawn ' +
+        Math.round(p.drawn / sec) + ' fps, skipped ' + p.skip + ', canvas ' + (canvas ? canvas.width + 'x' + canvas.height : '-') +
+        ', delay ' + delayMs + ' ms');
+    } catch (e) {}
   }
 
   function draw(now) {
@@ -1463,6 +1699,10 @@
     ccSet: function (i) { return ccSet(i); },
     auList: function (done) { auList(done); },
     auSet: function (i) { return auSet(i); },
+    chList: function (done) { chList(done); },
+    chPanel: chPanel,
+    chJump: function (dir) { chJump(dir); return true; },
+    chSeek: function (t, title) { chSeek(+t, title); return true; },
     playerState: function () { return playerState(); },
     setLoop: function (on) { try { ytp().setLoopVideo(!!on); return true; } catch (e) { return false; } },
     setDrc: function (on) { try { ytp().setDrcUserPreference(on ? 1 : 0); return true; } catch (e) { return false; } },
@@ -1535,7 +1775,14 @@
 
   // YouTube yra SPA: video elementas ir fullscreen konteineris keičiasi, todėl periodiškai tikrinam.
   api.attach();
-  setInterval(api.attach, 1000);
+  // ⏱ vieta tikrinama kas sekundę: jo plotis keičiasi su tekstu, jis paslepiamas, puslapis eina per visą ekraną.
+  setInterval(function () { api.attach(); reportHit(); }, 1000);
   window.addEventListener('resize', function () { geomAt = 0; });
   document.addEventListener('fullscreenchange', function () { setTimeout(api.attach, 50); });
+  // Automobilyje grįžus į programą (pvz. iš Maps): žurnale matosi, ar ⏱ liko matomas.
+  if (CONN && CONN !== 'phone') {
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) setTimeout(function () { api.attach(); logBadge(); }, 2000);
+    });
+  }
 })();

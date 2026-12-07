@@ -287,6 +287,29 @@ final class YoutubeSessionEngine implements MediaEngine {
 	}
 
 	@Override
+	public int xfTools() {
+		return (delegate == null) ? 0 : delegate.xfTools();
+	}
+
+	@Override
+	public FutureSupplier<Void> xfBuildToolMenu(int tool, OverlayMenu.Builder b) {
+		YoutubeMediaEngine d = delegate;
+		return (d == null) ? me.aap.utils.async.Completed.completedVoid() : d.xfBuildToolMenu(tool, b);
+	}
+
+	@Override
+	public FutureSupplier<String> xfChapterList() {
+		YoutubeMediaEngine d = delegate;
+		return (d == null) ? me.aap.utils.async.Completed.completed("") : d.xfChapterList();
+	}
+
+	@Override
+	public boolean xfChapterJump(int dir) {
+		YoutubeMediaEngine d = delegate;
+		return (d != null) && d.xfChapterJump(dir);
+	}
+
+	@Override
 	public boolean requestAudioFocus(@Nullable AudioManager audioManager,
 			@Nullable AudioFocusRequestCompat request) {
 		return (delegate == null) || delegate.requestAudioFocus(audioManager, request);

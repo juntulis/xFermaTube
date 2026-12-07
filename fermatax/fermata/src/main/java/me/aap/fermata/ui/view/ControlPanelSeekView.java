@@ -29,6 +29,12 @@ public class ControlPanelSeekView extends AppCompatSeekBar {
 	private ConstraintSet constraintsNoSeek;
 	private int defaultTransportPadding = -1;
 	private int defaultTransportTopMargin = -1;
+	/** xFermaTube: skyrių pradžios sekundėmis (žymės ant juostos); null – skyrių nėra. */
+	@Nullable
+	private double[] xfChapterStarts;
+	@Nullable
+	private Runnable xfProgressListener;
+	private android.graphics.Paint xfTickPaint;
 
 	public ControlPanelSeekView(@NonNull Context context, @Nullable AttributeSet attrs) {
 		super(context, attrs);
@@ -48,6 +54,53 @@ public class ControlPanelSeekView extends AppCompatSeekBar {
 		android.content.res.ColorStateList tint = getThumbTintList();
 		setThumb(thumb);
 		if (tint != null) setThumbTintList(tint);
+	}
+
+	void setXfChapters(@Nullable double[] starts) {
+		xfChapterStarts = starts;
+		invalidate();
+	}
+
+	void setXfProgressListener(@Nullable Runnable l) {
+		xfProgressListener = l;
+	}
+
+	@Override
+	public synchronized void setProgress(int progress) {
+		super.setProgress(progress);
+		Runnable l = xfProgressListener;
+		if (l != null) l.run();
+	}
+
+	@Override
+	public synchronized void setMax(int max) {
+		super.setMax(max);
+		invalidate();
+	}
+
+	@Override
+	protected synchronized void onDraw(android.graphics.Canvas canvas) {
+		super.onDraw(canvas);
+		double[] starts = xfChapterStarts;
+		int max = getMax();
+		if ((starts == null) || (max <= 0)) return;
+		float d = getResources().getDisplayMetrics().density;
+		if (xfTickPaint == null) {
+			xfTickPaint = new android.graphics.Paint();
+			xfTickPaint.setColor(0xE6101316);
+		}
+		// Žymė – tamsus tarpas per takelį (kaip YouTube), 3dp pločio.
+		int left = getPaddingLeft();
+		int width = getWidth() - left - getPaddingRight();
+		float cy = getHeight() / 2F;
+		float half = 1.5F * d, hh = 5F * d;
+		float thumbX = left + width * (float) getProgress() / max;
+		for (double t : starts) {
+			if ((t <= 0) || (t >= max)) continue;
+			float x = left + (float) (width * t / max);
+			if (Math.abs(x - thumbX) < 11F * d) continue; // ne per rankenėlę
+			canvas.drawRect(x - half, cy - hh, x + half, cy + hh, xfTickPaint);
+		}
 	}
 
 	@Override
