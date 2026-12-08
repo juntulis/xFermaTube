@@ -287,6 +287,16 @@ final class YoutubeSessionEngine implements MediaEngine {
 	}
 
 	@Override
+	public void contributeToMenuEnd(OverlayMenu.Builder builder) {
+		if (delegate != null) delegate.contributeToMenuEnd(builder);
+	}
+
+	@Override
+	public int xfSpeedMenuAnchor() {
+		return (delegate != null) ? delegate.xfSpeedMenuAnchor() : android.view.View.NO_ID;
+	}
+
+	@Override
 	public int xfTools() {
 		return (delegate == null) ? 0 : delegate.xfTools();
 	}

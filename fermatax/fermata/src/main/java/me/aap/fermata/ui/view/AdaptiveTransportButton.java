@@ -57,8 +57,22 @@ public class AdaptiveTransportButton extends me.aap.utils.ui.view.ImageButton {
 		super.onLayout(changed, left, top, right, bottom);
 		if (getId() != R.id.control_play_pause) return;
 		if (!(getParent() instanceof View parent)) return;
-		float offset = ControlPanelSizingPolicy.centerOffset(parent.getWidth(), left, right);
+		// xFermaTube: centras – tarp ⏮…⏭ ribų (ControlPanelView.xfFitTransport), ne ekrano vidurys:
+		// padidinus juostą grupė gali stovėti ne viduryje, ir ⏯ užlįsdavo ant ⏩
+		int pw = parent.getWidth();
+		float s = guide(parent, R.id.control_panel_transport_start);
+		float e = guide(parent, R.id.control_panel_transport_end);
+		if ((s >= 0F) && (e > s)) pw = Math.round(pw * (s + e));
+		float offset = ControlPanelSizingPolicy.centerOffset(pw, left, right);
 		if (getTranslationX() != offset) setTranslationX(offset);
+	}
+
+	private static float guide(View parent, int id) {
+		View g = parent.findViewById(id);
+		if ((g != null) &&
+				(g.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp))
+			return lp.guidePercent;
+		return -1F;
 	}
 
 	private void applyAdaptiveGeometry(int width, int height) {

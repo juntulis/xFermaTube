@@ -86,6 +86,11 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 		setXfCarStyle(accent, rootTitle, false);
 	}
 
+	/** Automobilio meniu akcento spalva; 0 – ne automobilio stilius. */
+	public int getXfCarAccent() {
+		return xfAccent;
+	}
+
 	/** @param left panelė kairėje ekrano pusėje (pvz. skyriai – jų mygtukas juostos kairėje) */
 	public void setXfCarStyle(@ColorInt int accent, @Nullable CharSequence rootTitle, boolean left) {
 		xfRootTitle = rootTitle;

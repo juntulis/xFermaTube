@@ -19,6 +19,11 @@ import me.aap.fermata.ui.activity.MainActivityPrefs;
 public final class XfCarScale {
 	private static final float REF_W = 944F;
 	private static final float REF_H = 576F;
+	/**
+	 * Juostos plotis (dp, kai dydis 100 %), kai matomos visos plytelės: Atgal + Skyriai (~162),
+	 * CC + Kokybė + Daugiau (~233), ⏮⏪⏯⏩⏭ (5 × 64 – kiek mažiau dar gerai atrodo) ir tarpai.
+	 */
+	private static final float BAR_W = 720F;
 
 	private XfCarScale() {
 	}
@@ -33,6 +38,8 @@ public final class XfCarScale {
 			int user = a.getPrefs().getIntPref(MainActivityPrefs.XF_CAR_CONTROLS_SIZE);
 			float auto = auto(c.screenWidthDp, c.screenHeightDp);
 			float s = clamp(auto * user / 100F, 0.6F, 2F);
+			// Didesnė juosta nebetelpa į plotį: ⏮⏪⏯⏩⏭ tada tik mažėdavo (plytelės atimdavo vietą)
+			if (c.screenWidthDp > 0) s = Math.min(s, Math.max(0.6F, c.screenWidthDp / BAR_W));
 			XfLog.i("xfCar", "player bar size: screen " + c.screenWidthDp + "x" + c.screenHeightDp +
 					"dp, auto " + Math.round(auto * 100) + "%, user " + user + "%, used " +
 					Math.round(s * 100) + "%");

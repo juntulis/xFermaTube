@@ -74,10 +74,14 @@ public class ControlPanelView extends ConstraintLayout
 	private long lastControlsShowTimestamp;
 	private boolean preparationControlsVisible;
 	private boolean textInputActive;
+	/** xFermaTube: kontekstas be juostos dydžio (iš jo kuriama nauja juosta pakeitus dydį). */
+	private final Context xfHostContext;
+	private boolean xfRestoreVideo;
 
 	public ControlPanelView(Context context, AttributeSet attrs) {
 		// xFermaTube: automobilyje juostos dydis pagal ekraną ir nustatymą (žr. XfCarScale)
 		super(me.aap.fermata.xf.XfCarScale.wrap(context), attrs, R.attr.appControlPanelStyle);
+		xfHostContext = context;
 		context = getContext();
 		gestureDetector = new GestureDetectorCompat(context, this);
 		inflate(context, R.layout.control_panel_view, this);
@@ -215,6 +219,21 @@ public class ControlPanelView extends ConstraintLayout
 			requestLayout();
 		}
 		xfUpdateChapterTitle();
+		// ⏮ šoka į ankstesnį skyrių: su skyriais rodomas, net jei ankstesnio video nėra
+		if (starts != null) findViewById(R.id.control_prev).setVisibility(VISIBLE);
+	}
+
+	/** xFermaTube: tik testams (XfTestHook) – parodo juostą kaip bakstelėjus į video. */
+	public void xfTestShowControls() {
+		MainActivityDelegate a = getActivity();
+		if (isVideoModeActive(a))
+			presentationCoordinator.showControls(getTouchDelay(), a.getMediaServiceBinder().isPlaying());
+		else setVisibility(VISIBLE);
+	}
+
+	/** xFermaTube: video turi skyrius (⏮ / ⏭ šoka per juos). */
+	public boolean xfHasChapters() {
+		return xfChStarts != null;
 	}
 
 	private void xfUpdateChapterTitle() {
@@ -277,6 +296,54 @@ public class ControlPanelView extends ConstraintLayout
 			mask = b.getByte("MASK");
 			if ((mask & MASK_VISIBLE) == 0) setPanelVisibility(GONE);
 		}
+	}
+
+	/**
+	 * xFermaTube: automobilyje pakeitus juostos dydį – nauja juosta nauju dydžiu toje pačioje vietoje
+	 * (Android Auto ekrano perkurti negalima, o išeiti iš programos dėl to nereikia). Grotuvas
+	 * nesustoja: nuo senos juostos atsijungia tik mygtukai ir įvykiai. Po to – bind() ir xfRestore().
+	 *
+	 * @return nauja juosta jau lange; null – senoji neturi tėvo (nieko nepakeista)
+	 */
+	@Nullable
+	public ControlPanelView xfRebuild() {
+		if (!(getParent() instanceof ViewGroup parent)) return null;
+		MainActivityDelegate a = getActivity();
+		FermataServiceUiBinder b = a.getMediaServiceBinder();
+		ControlPanelView cp = new ControlPanelView(xfHostContext, null);
+		ViewGroup.LayoutParams lp = getLayoutParams();
+		if (lp instanceof LayoutParams clp) lp = new LayoutParams(clp); // ribos lieka, valdiklis naujas
+		cp.mask = mask;
+		cp.textInputActive = textInputActive;
+		cp.xfRestoreVideo = isVideoModeActive(a);
+
+		// Senoji juosta nebeklauso įvykių ir atiduoda mygtukus
+		presentationCoordinator.cancel();
+		presentationView.release();
+		a.removeBroadcastListener(this);
+		a.getPrefs().removeBroadcastListener(this);
+		b.removeBroadcastListener(this);
+		b.unbind();
+
+		int idx = parent.indexOfChild(this);
+		parent.removeView(this);
+		cp.setId(getId());
+		cp.setTranslationZ(getTranslationZ());
+		cp.setPanelVisibility(GONE);
+		parent.addView(cp, idx, lp);
+		return cp;
+	}
+
+	/** xFermaTube: po xfRebuild() ir bind() – vėl rodo tai, ką rodė senoji juosta. */
+	public void xfRestore() {
+		MainActivityDelegate a = getActivity();
+		if (xfRestoreVideo) {
+			enableVideoMode(a.getBody().getVideoView());
+			presentationCoordinator.showControls(getTouchDelay(), a.getMediaServiceBinder().isPlaying());
+		} else if ((mask & MASK_VISIBLE) != 0) {
+			setVisibility(VISIBLE);
+		}
+		xfLoadChapters();
 	}
 
 	public void bind(FermataServiceUiBinder b) {
@@ -434,8 +501,20 @@ public class ControlPanelView extends ConstraintLayout
 		}
 		int inset = Math.max(leftEdge, w - rightEdge) + gap;
 		float p = Math.max(0.25F, Math.min(0.4F, inset / (float) w));
-		boolean c = xfSetGuide(R.id.control_panel_transport_start, p);
-		c |= xfSetGuide(R.id.control_panel_transport_end, 1F - p);
+		float start = p, end = 1F - p;
+		// Padidinus juostą simetriškai nebetelpa (dešinėje plytelių daugiau): grupė užima visą
+		// laisvą tarpą tarp plytelių, kitaip ⏮⏪⏯⏩⏭ didinant juostą net susitraukdavo
+		int def = getResources().getDimensionPixelSize(R.dimen.control_panel_transport_height);
+		if ((end - start) * w / 5F < def) {
+			float s2 = (leftEdge + gap) / (float) w;
+			float e2 = (rightEdge - gap) / (float) w;
+			if (e2 - s2 > end - start) {
+				start = s2;
+				end = e2;
+			}
+		}
+		boolean c = xfSetGuide(R.id.control_panel_transport_start, start);
+		c |= xfSetGuide(R.id.control_panel_transport_end, end);
 		if (c) {
 			ControlPanelSeekView seek = findViewById(R.id.seek_bar);
 			if (seek != null) post(seek::reflowTransportGeometry);
@@ -1244,13 +1323,20 @@ public class ControlPanelView extends ConstraintLayout
 			}
 
 			if (!stream) {
-				b.addItem(R.id.speed, R.drawable.speed, R.string.speed)
+				// Variklis gali nurodyti vietą (YouTube – Audio grupėje); nerado – sąrašo gale
+				b.addItem(R.id.speed, R.drawable.speed, R.string.speed, eng.xfSpeedMenuAnchor(), true)
 						.setSubmenu(s -> new PlaybackSpeedMenu(a).build(s, getItem()));
 			}
 
 			b.addItem(R.id.timer, R.drawable.timer, R.string.timer)
 					.setSubmenu(s -> new PlaybackTimerMenu(ControlPanelView.this.getMenu(a), a,
 							() -> playbackTimerController.refresh(a)).build(s));
+			// xFermaTube: juostos dydis automobilyje – keičiasi iškart (žr. xfRebuild)
+			if (BuildConfig.AUTO && a.isCarActivityNotMirror()) {
+				b.addItem(R.id.xf_controls_size, R.drawable.xf_ic_fullscreen, R.string.xf_controls_size)
+						.setSubmenu(s -> new XfControlsSizeMenu(a).build(s));
+			}
+			eng.contributeToMenuEnd(b);
 		}
 
 		private void buildRepeatMenu(OverlayMenu.Builder b) {

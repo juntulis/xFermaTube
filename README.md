@@ -51,7 +51,9 @@ Sync isn't instant. A new video can take up to a minute to settle, longer if it'
 
 The small **⏱ 480 ms** label in the corner of the video shows the current delay. Tap it for **−10 / +10** and **Auto**. If you nudge the delay right after a measurement, the app remembers the correction and keeps applying it. You can drag the label anywhere, or hide it in settings.
 
-The player bar sizes itself to the car screen. If the buttons still look too big or too small in your car, change it in Settings → Appearance → Player controls on the car screen, then reopen the app in the car.
+The player bar sizes itself to the car screen. If the buttons still look too big or too small in your car, change it in the player's **More → Controls size**; the bar changes at once.
+
+Playback speed (**More → Speed**) stays on the next YouTube videos too, unless you tick **Only this video**.
 
 If sync ever feels off, run the camera check again (Settings → Sync sound and picture) before fiddling by hand.
 

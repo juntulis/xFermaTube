@@ -297,6 +297,14 @@ public interface MediaEngine extends Closeable {
 
 	default void contributeToMenu(OverlayMenu.Builder b) {}
 
+	/** xFermaTube: punktai pačioje meniu apačioje (po Speed / Timer), pvz. sync blyksnio testas. */
+	default void contributeToMenuEnd(OverlayMenu.Builder b) {}
+
+	/** xFermaTube: meniu punkto id, po kurio dėti Speed (pvz. Audio grupėje); NO_ID – sąrašo gale. */
+	default int xfSpeedMenuAnchor() {
+		return android.view.View.NO_ID;
+	}
+
 	/** xFermaTube: grotuvo juostos įrankių plytelės (žr. xfTools). */
 	int XF_TOOL_CHAPTERS = 1;
 	int XF_TOOL_SUBTITLES = 2;

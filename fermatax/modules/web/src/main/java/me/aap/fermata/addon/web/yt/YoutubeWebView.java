@@ -1488,9 +1488,23 @@ public class YoutubeWebView extends FermataWebView {
 		return p;
 	}
 
+	// YouTube kiekvieną naują video (ir autoplay) paleidžia 1x – pasirinktas greitis dingdavo. Puslapis
+	// atsimena norimą greitį ir uždeda jį kiekvienam naujam video: įkeliant ir per 4 s po įkėlimo, jei
+	// YouTube jį vėl pakeičia. Vėliau pakeistas greitis (pvz. YouTube meniu telefone) tampa nauju norimu.
+	// Tiesioginėms transliacijoms (duration = Infinity) nepritaikoma.
+	private static final String SPEED_JS = "(function(r){window.__xfRate=r;" +
+			"if(!window.__xfRateHook){window.__xfRateHook=1;var t0=0;" +
+			"var fix=function(e){var v=e.target;if(!(v instanceof HTMLMediaElement))return;" +
+			"if(e.type==='loadstart')t0=Date.now();" +
+			"var w=window.__xfRate;if(!w||v.playbackRate===w||v.duration===Infinity)return;" +
+			"if(e.type==='ratechange'&&Date.now()-t0>4000){window.__xfRate=v.playbackRate;return;}" +
+			"v.playbackRate=w;};" +
+			"['loadstart','loadedmetadata','playing','ratechange'].forEach(function(n){document.addEventListener(n,fix,true);});}" +
+			"var v=(window.__fermataActiveVideo&&window.__fermataActiveVideo())||document.querySelector('video');" +
+			"if(v!=null)v.playbackRate=r;})(";
+
 	void setSpeed(float speed) {
-		evaluateJavascript("var v = (window.__fermataActiveVideo && window.__fermataActiveVideo()) || document.querySelector('video'); if (v != null) v.playbackRate = " +
-				speed + ";", null);
+		evaluateJavascript(SPEED_JS + speed + ");", null);
 	}
 
 	FutureSupplier<String> getVideoTitle() {

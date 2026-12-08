@@ -150,8 +150,10 @@ public class ControlPanelSeekView extends AppCompatSeekBar {
 		float endPercent = guidePercent(panel, R.id.control_panel_transport_end,
 				DEFAULT_TRANSPORT_END);
 		int defaultSize = getResources().getDimensionPixelSize(R.dimen.control_panel_transport_height);
-		int width = getWidth();
-		if (width <= 0) width = panel.getWidth();
+		// xFermaTube: gairės – juostos (panel) pločio dalys, ne laiko juostos (ji siauresnė, tad
+		// mygtukai gaudavo per mažą aukštį)
+		int width = panel.getWidth();
+		if (width <= 0) width = getWidth();
 		int buttonSize = ControlPanelGeometryPolicy.getTransportButtonSize(width,
 				startPercent, endPercent, defaultSize, TRANSPORT_COUNT);
 		int padding = ControlPanelGeometryPolicy.getTransportPadding(
@@ -165,7 +167,10 @@ public class ControlPanelSeekView extends AppCompatSeekBar {
 			params.height = buttonSize;
 			params.topMargin = topMargin;
 			button.setLayoutParams(params);
-			button.setPadding(padding, padding, padding, padding);
+			// xFermaTube: AdaptiveTransportButton paraštes skaičiuoja pats pagal savo dydį; čia jas
+			// perrašius ikonų dydis priklausydavo nuo to, kas suveikė paskutinis (110 % – mažos, 120 % – didelės)
+			if (!(button instanceof AdaptiveTransportButton))
+				button.setPadding(padding, padding, padding, padding);
 		}
 	}
 

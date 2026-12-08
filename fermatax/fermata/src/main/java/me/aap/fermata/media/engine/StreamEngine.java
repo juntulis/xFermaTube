@@ -467,6 +467,16 @@ public class StreamEngine implements MediaEngine, MediaEngine.Listener {
 	}
 
 	@Override
+	public void contributeToMenuEnd(OverlayMenu.Builder b) {
+		eng.contributeToMenuEnd(b);
+	}
+
+	@Override
+	public int xfSpeedMenuAnchor() {
+		return eng.xfSpeedMenuAnchor();
+	}
+
+	@Override
 	public void onEnginePrepared(MediaEngine engine) {
 		engine.start();
 	}

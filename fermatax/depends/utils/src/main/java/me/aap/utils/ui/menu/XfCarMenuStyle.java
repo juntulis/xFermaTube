@@ -20,7 +20,7 @@ import androidx.annotation.Nullable;
  */
 final class XfCarMenuStyle {
 	static final int BG = 0xEB101316;
-	static final int HEADER_BG = 0xF7101316;
+	static final int HEADER_BG = 0xFF101316; // nepermatoma: slenkami punktai neprasišviečia
 	static final int TEXT = 0xFFF2F4F6;
 	static final int MUTED = 0xFF9AA3AD;
 	static final int ICON = 0xFFFFFFFF;

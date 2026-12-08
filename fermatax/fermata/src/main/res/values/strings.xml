@@ -51,8 +51,10 @@ Android Auto cannot show this request on the car screen, so it is asked here.</s
     <string name="xf_appearance" translatable="false">Appearance and language</string>
     <string name="xf_appearance_sub" translatable="false">Day or night, side bar, player size, language</string>
     <string name="xf_car_controls_size" translatable="false">Player controls on the car screen</string>
-    <string name="xf_car_controls_size_sub" translatable="false">%s. Sized to the car screen on its own; change it if the buttons look too big or too small. Reopen the app in the car to see it.</string>
+    <string name="xf_car_controls_size_sub" translatable="false">%s. Sized to the car screen on its own; change it if the buttons look too big or too small.</string>
     <string name="xf_car_controls_size_auto" translatable="false">Auto</string>
+    <string name="xf_controls_size" translatable="false">Controls size</string>
+    <string name="xf_controls_size_hint" translatable="false">Auto fits the car screen. The bar changes at once.</string>
     <string name="xf_updates" translatable="false">Updates</string>
     <string name="xf_updates_sub_on" translatable="false">Checks GitHub once a day</string>
     <string name="xf_updates_sub_off" translatable="false">Automatic check is off</string>
@@ -334,6 +336,11 @@ Android Auto cannot show this request on the car screen, so it is asked here.</s
 
     <string name="current_track">Current track</string>
     <string name="current_folder">Current folder</string>
+    <string name="speed_only_video">Only this video</string>
+    <string name="speed_only_folder">Only this folder</string>
+    <string name="speed_scope_hint">Not ticked: this speed is used for all videos</string>
+    <string name="speed_reset">Reset speed</string>
+    <string name="speed_reset_hint">Normal speed (1x) for all videos</string>
 
     <string name="folders">Folders</string>
     <string name="favorites">Favorites</string>

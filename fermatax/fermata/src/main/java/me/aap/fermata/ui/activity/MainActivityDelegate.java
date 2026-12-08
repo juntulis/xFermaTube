@@ -156,6 +156,8 @@ public class MainActivityDelegate extends ActivityDelegate
 	private NavBarView navBar;
 	private BodyLayout body;
 	private ControlPanelView controlPanel;
+	@Nullable
+	private android.content.BroadcastReceiver xfTestHook; // tik debug: XfTestHook
 	private ContentLoadingProgressBar progressBar;
 	private PhoneBottomMenuController phoneBottomMenuController;
 	private PhonePlaybackCarHeaderController phonePlaybackCarHeaderController;
@@ -586,6 +588,8 @@ public class MainActivityDelegate extends ActivityDelegate
 
 	@Override
 	public void onActivityDestroy() {
+		me.aap.fermata.xf.XfTestHook.unregister(this, xfTestHook);
+		xfTestHook = null;
 		super.onActivityDestroy();
 		AsyncOperationController.DiagnosticsObserver.activity(
 				AsyncOperationController.DiagnosticsObserver.ActivityEvent.DESTROYED,
@@ -1421,6 +1425,7 @@ public class MainActivityDelegate extends ActivityDelegate
 			phoneSupportBannerController.start();
 		}
 		controlPanel.bind(getMediaServiceBinder());
+		if (BuildConfig.DEBUG && (xfTestHook == null)) xfTestHook = me.aap.fermata.xf.XfTestHook.register(this);
 		phoneBottomMenuController.refresh();
 		glassRailController.init(this);
 
@@ -1506,7 +1511,32 @@ public class MainActivityDelegate extends ActivityDelegate
 			if (AUTO && isCarActivityNotMirror()) refreshLocale();
 			else recreate();
 		} else if (AUTO && prefs.contains(MainActivityPrefs.XF_CAR_CONTROLS_SIZE) && isCarActivityNotMirror()) {
-			recreate(); // automobilyje – pasiūlo išeiti ir atidaryti iš naujo (juosta kuriama su nauju dydžiu)
+			// Ne iš karto: dabar einama per nustatymų klausytojus, o perkuriant juosta juos keičia
+			getHandler().post(this::xfRebuildControlPanel);
+		}
+	}
+
+	/**
+	 * xFermaTube: automobilyje pakeitus juostos dydį – nauja juosta vietoje senos, programa ir video
+	 * nesustoja. Nepavyko – kaip anksčiau: pasiūlo išeiti ir atidaryti iš naujo.
+	 */
+	private void xfRebuildControlPanel() {
+		if (getAppActivity().isDestroyed() || getAppActivity().isFinishing()) return;
+		ControlPanelView old = controlPanel;
+		ControlPanelView cp = null;
+		try {
+			if (old != null) cp = old.xfRebuild();
+			if (cp == null) {
+				recreate();
+				return;
+			}
+			controlPanel = cp;
+			cp.bind(getMediaServiceBinder());
+			cp.xfRestore();
+			me.aap.fermata.xf.XfLog.i("xfCar", "player bar rebuilt with the new size");
+		} catch (Throwable ex) {
+			me.aap.fermata.xf.XfLog.w("xfCar", "player bar rebuild failed: " + ex);
+			recreate();
 		}
 	}
 

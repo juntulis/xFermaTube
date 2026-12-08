@@ -1109,15 +1109,27 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 							r.getString(R.string.xf_stable_volume))
 					.setChecked(web.xfStableVolume(), false).setHandler(this);
 		}
-		// xFermaTube: testo video (blyksnis + pyptelėjimas) garso patikslinimui akimis arba telefono kamera.
-		b.addItem(R.id.xf_sync_test, icon(ctx, me.aap.fermata.R.drawable.xf_ic_flash),
-						r.getString(R.string.xf_sync_test))
-				.setChecked(web.xfSyncTestOn(), false).setHandler(this);
 		web.xfRefreshPlayerState();
 
 		b.addXfGroup(r.getString(R.string.xf_group_other));
 		b.addItem(R.id.xf_loop, icon(ctx, me.aap.fermata.R.drawable.repeat), r.getString(R.string.xf_loop))
 				.setChecked(web.xfLoop(), false).setHandler(this);
+	}
+
+	@Override
+	public int xfSpeedMenuAnchor() {
+		// Speed – Audio grupėje, po Stable volume (jei jo nėra – po Audio track)
+		return web.xfHasStableVolume() ? R.id.xf_stable_volume : R.id.xf_audio_track;
+	}
+
+	@Override
+	public void contributeToMenuEnd(OverlayMenu.Builder b) {
+		Context ctx = dynCtx(web.getContext());
+		// xFermaTube: testo video (blyksnis + pyptelėjimas) garso patikslinimui akimis arba telefono kamera.
+		// Pačioje apačioje (po Speed / Timer): naudojamas retai.
+		b.addItem(R.id.xf_sync_test, icon(ctx, me.aap.fermata.R.drawable.xf_ic_flash),
+						ctx.getResources().getString(R.string.xf_sync_test))
+				.setChecked(web.xfSyncTestOn(), false).setHandler(this);
 	}
 
 	private static android.graphics.drawable.Drawable icon(Context ctx, int res) {

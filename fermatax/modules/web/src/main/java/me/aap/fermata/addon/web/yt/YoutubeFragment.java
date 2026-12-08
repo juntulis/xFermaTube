@@ -583,6 +583,11 @@ public class YoutubeFragment extends WebBrowserFragment
 			previous.setVisibility(VISIBLE);
 			return;
 		}
+		// Su skyriais ⏮ šoka į ankstesnį skyrių – rodomas visada
+		if (activity.getControlPanel().xfHasChapters()) {
+			previous.setVisibility(VISIBLE);
+			return;
+		}
 		String expectedPage = web.getUrl();
 		previous.setVisibility(View.INVISIBLE);
 		YoutubeTransportCapabilities.hasPreviousVideo(web).main().onSuccess(available -> {
@@ -590,7 +595,8 @@ public class YoutubeFragment extends WebBrowserFragment
 					(activity.getActiveFragment() != this) ||
 					!web.getMediaEngine().isCurrentEngine() ||
 					!java.util.Objects.equals(expectedPage, web.getUrl())) return;
-			previous.setVisibility(Boolean.TRUE.equals(available) ? VISIBLE : View.INVISIBLE);
+			previous.setVisibility((Boolean.TRUE.equals(available) ||
+					activity.getControlPanel().xfHasChapters()) ? VISIBLE : View.INVISIBLE);
 		});
 	}
 
