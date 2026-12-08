@@ -20,6 +20,7 @@ import android.widget.CompoundButton;
 import android.widget.CompoundButton.OnCheckedChangeListener;
 
 import androidx.annotation.DrawableRes;
+import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
 import androidx.appcompat.content.res.AppCompatResources;
 import androidx.appcompat.widget.AppCompatTextView;
@@ -115,6 +116,8 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 
 		setBackground(XfCarMenuStyle.buttonBackground(ctx, true));
 		setGravity(android.view.Gravity.CENTER);
+		// Konstruktorius nustato TEXT_ALIGNMENT_VIEW_START, o jis užgožia gravity: turinys liktų kairėje
+		setTextAlignment(TEXT_ALIGNMENT_CENTER);
 		setMinHeight(0);
 		setPadding(XfCarMenuStyle.px(ctx, 6), 0, XfCarMenuStyle.px(ctx, 6), 0);
 		setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
@@ -127,24 +130,58 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 		int sp = t.indexOf(' ');
 		if (sp > 0) title = t.substring(0, sp);
 		setEllipsize(null);
+		// Viena eilutė be horizontalaus slinkimo: su setSingleLine tekstas su CENTER prilimpa kairėn
+		setSingleLine(false);
+		setMaxLines(1);
+		setHorizontallyScrolling(false);
 		if (xfIcon != null) {
 			Drawable i = XfCarMenuStyle.tinted(ctx, xfIcon, XfCarMenuStyle.TEXT, 22);
-			int align = (android.os.Build.VERSION.SDK_INT >= 29) ?
-					android.text.style.DynamicDrawableSpan.ALIGN_CENTER :
-					android.text.style.DynamicDrawableSpan.ALIGN_BASELINE;
 			android.text.SpannableStringBuilder s = new android.text.SpannableStringBuilder();
 			if (!next) {
-				s.append(" ", new android.text.style.ImageSpan(i, align), 0);
+				s.append(" ", new XfCapCenterSpan(i), 0);
 				s.append("  ").append(title);
 			} else {
 				s.append(title).append("  ");
-				s.append(" ", new android.text.style.ImageSpan(i, align), 0);
+				s.append(" ", new XfCapCenterSpan(i), 0);
 			}
 			setText(s);
 		} else {
 			setText(title);
 		}
 		return this;
+	}
+
+	/** Ikona per didžiųjų raidžių vidurį (ALIGN_CENTER centruoja pagal visą eilutę – ikona aukščiau). */
+	private static final class XfCapCenterSpan extends android.text.style.ImageSpan {
+		XfCapCenterSpan(Drawable d) {
+			super(d);
+		}
+
+		/** Material ikonos (skip_previous / skip_next) piešinys užima vidurinę 24 vienetų pusę: kraštai permatomi. */
+		private int inset() {
+			return getDrawable().getBounds().width() / 4;
+		}
+
+		// Eilutės aukščio nekeičiam (ImageSpan jį padidina, ir tekstas nusileidžia žemiau mygtuko vidurio),
+		// o plotis – tik matoma ikonos dalis, kad turinys būtų centruotas pagal tai, kas matosi
+		@Override
+		public int getSize(@NonNull android.graphics.Paint paint, CharSequence text, int start, int end,
+											 android.graphics.Paint.FontMetricsInt fm) {
+			return getDrawable().getBounds().width() - 2 * inset();
+		}
+
+		@Override
+		public void draw(@NonNull android.graphics.Canvas canvas, CharSequence text, int start, int end,
+										 float x, int top, int y, int bottom, @NonNull android.graphics.Paint paint) {
+			Drawable d = getDrawable();
+			android.graphics.Rect cap = new android.graphics.Rect();
+			paint.getTextBounds("H", 0, 1, cap);
+			float cy = y + cap.top / 2F; // cap.top < 0: virš bazinės linijos
+			canvas.save();
+			canvas.translate(x - inset(), cy - d.getBounds().height() / 2F);
+			d.draw(canvas);
+			canvas.restore();
+		}
 	}
 
 	@Override
