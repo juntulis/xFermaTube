@@ -83,8 +83,16 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 	 * @param rootTitle pagrindinio meniu antraštė (jei meniu pats jos nenustato)
 	 */
 	public void setXfCarStyle(@ColorInt int accent, @Nullable CharSequence rootTitle) {
+		setXfCarStyle(accent, rootTitle, false);
+	}
+
+	/** @param left panelė kairėje ekrano pusėje (pvz. skyriai – jų mygtukas juostos kairėje) */
+	public void setXfCarStyle(@ColorInt int accent, @Nullable CharSequence rootTitle, boolean left) {
 		xfRootTitle = rootTitle;
-		if (accent == xfAccent) return;
+		if (accent == xfAccent) {
+			if (accent != 0) xfSetSide(left);
+			return;
+		}
 		boolean wasCar = xfAccent != 0;
 		xfAccent = accent;
 		ViewGroup.LayoutParams lp = getLayoutParams();
@@ -95,14 +103,14 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 					xfOrigWidth = lp.width;
 					xfOrigHeight = lp.height;
 				}
+				if (lp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp) {
+					xfOrigSide = new int[]{clp.startToStart, clp.startToEnd, clp.endToEnd, clp.endToStart};
+				}
 			}
 			setBackground(XfCarMenuStyle.panelBackground(getContext()));
 			setFillViewport(true);
 			if (lp != null) {
-				View p = (View) getParent();
-				int w = XfCarMenuStyle.px(getContext(), 380);
-				if ((p != null) && (p.getWidth() > 0)) w = Math.min(w, (int) (p.getWidth() * 0.45F));
-				lp.width = w;
+				lp.width = xfWidth(left);
 				if (lp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp) {
 					// Per visą aukštį (iki juostos), net jei sąrašas trumpas.
 					xfOrigConstrained = clp.constrainedHeight;
@@ -114,6 +122,7 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 				}
 				setLayoutParams(lp);
 			}
+			xfSetSide(left);
 		} else {
 			setBackground(xfOrigBackground);
 			setFillViewport(false);
@@ -122,10 +131,45 @@ public class OverlayMenuView extends ScrollView implements OverlayMenu {
 				lp.height = xfOrigHeight;
 				if (lp instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp) {
 					clp.constrainedHeight = xfOrigConstrained;
+					xfApplySide(clp, false);
 					clp.validate();
 				}
 				setLayoutParams(lp);
 			}
+		}
+	}
+
+	private int[] xfOrigSide;
+
+	/** Panelės plotis: skyriams 20dp platesnė (ilgi pavadinimai), kitiems meniu – 380dp. */
+	private int xfWidth(boolean left) {
+		View p = (View) getParent();
+		int w = XfCarMenuStyle.px(getContext(), left ? 400 : 380);
+		if ((p != null) && (p.getWidth() > 0)) w = Math.min(w, (int) (p.getWidth() * (left ? 0.48F : 0.45F)));
+		return w;
+	}
+
+	private void xfSetSide(boolean left) {
+		if (!(getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp)) return;
+		clp.width = xfWidth(left);
+		xfApplySide(clp, left);
+		clp.validate();
+		setLayoutParams(clp);
+	}
+
+	private void xfApplySide(androidx.constraintlayout.widget.ConstraintLayout.LayoutParams clp, boolean left) {
+		int[] o = xfOrigSide;
+		if (o == null) return;
+		if (left) {
+			clp.startToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID;
+			clp.startToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
+			clp.endToEnd = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
+			clp.endToStart = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.UNSET;
+		} else {
+			clp.startToStart = o[0];
+			clp.startToEnd = o[1];
+			clp.endToEnd = o[2];
+			clp.endToStart = o[3];
 		}
 	}
 

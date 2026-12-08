@@ -62,6 +62,14 @@ public final class XfCarContext extends ContextWrapper {
 		}
 	}
 
+	/** The same wrapper around the given resources (the car player bar uses scaled ones). */
+	static Context withResources(Context host, Resources res) {
+		XfCarContext ctx = new XfCarContext(host, res);
+		ctx.getTheme();
+		ctx.inflater = LayoutInflater.from(host).cloneInContext(ctx);
+		return ctx;
+	}
+
 	@Override
 	public Resources getResources() {
 		return res;

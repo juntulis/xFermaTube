@@ -23,7 +23,7 @@ final class XfCarMenuStyle {
 	static final int HEADER_BG = 0xF7101316;
 	static final int TEXT = 0xFFF2F4F6;
 	static final int MUTED = 0xFF9AA3AD;
-	static final int ICON = 0xFFDFE5EA;
+	static final int ICON = 0xFFFFFFFF;
 	static final int LINE = 0x1FFFFFFF;
 	static final String GROUP_TAG = "xfMenuGroup";
 
@@ -67,22 +67,88 @@ final class XfCarMenuStyle {
 	/** Ikona kvadratėlyje (34dp, apvalinti kampai), pati ikona 22dp centre. */
 	static Drawable iconSquare(Context ctx, Drawable icon) {
 		Drawable i = icon.mutate();
-		i.setTint(ICON);
+		paint(i, ICON);
 		int box = px(ctx, 34), in = px(ctx, 6);
 		GradientDrawable bg = (GradientDrawable) rounded(ctx, 0x14FFFFFF, 8, 0);
 		bg.setSize(box, box);
-		LayerDrawable l = new LayerDrawable(new Drawable[]{bg, i});
+		LayerDrawable l = new LayerDrawable(new Drawable[]{bg, new Locked(i)});
 		l.setLayerInset(1, in, in, in, in);
 		l.setBounds(0, 0, box, box);
 		return l;
 	}
 
+	/** Vienoda spalva bet kuriai ikonai (kai kurios vektoriuose juodos, kai kurios – baltos). */
+	private static void paint(Drawable d, int color) {
+		d.setTintList(null);
+		d.setColorFilter(new android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN));
+	}
+
 	static Drawable tinted(Context ctx, Drawable d, int color, float sizeDp) {
 		Drawable t = d.mutate();
-		t.setTint(color);
+		paint(t, color);
+		Drawable l = new Locked(t);
 		int s = px(ctx, sizeDp);
-		t.setBounds(0, 0, s, s);
-		return t;
+		l.setBounds(0, 0, s, s);
+		return l;
+	}
+
+	/**
+	 * Apvalkalas, kuris nebeleidžia perdažyti ikonos: AppCompatTextView kiekvieną kartą, kai keičiamos
+	 * eilutės ikonos, kviečia clearColorFilter() (nes eilutės tint = null) ir nuima mūsų baltą filtrą.
+	 */
+	static final class Locked extends Drawable {
+		private final Drawable d;
+
+		Locked(Drawable d) {
+			this.d = d;
+		}
+
+		@Override
+		public void draw(@androidx.annotation.NonNull android.graphics.Canvas c) {
+			d.draw(c);
+		}
+
+		@Override
+		protected void onBoundsChange(@androidx.annotation.NonNull android.graphics.Rect b) {
+			d.setBounds(b);
+		}
+
+		@Override
+		public int getIntrinsicWidth() {
+			return d.getIntrinsicWidth();
+		}
+
+		@Override
+		public int getIntrinsicHeight() {
+			return d.getIntrinsicHeight();
+		}
+
+		@Override
+		public void setAlpha(int alpha) {
+			d.setAlpha(alpha);
+		}
+
+		@Override
+		public void setColorFilter(android.graphics.ColorFilter cf) {
+		}
+
+		@Override
+		public void setTintList(android.content.res.ColorStateList tint) {
+		}
+
+		@Override
+		public void setTintMode(android.graphics.PorterDuff.Mode mode) {
+		}
+
+		@Override
+		public void setTintBlendMode(android.graphics.BlendMode mode) {
+		}
+
+		@Override
+		@SuppressWarnings("deprecation")
+		public int getOpacity() {
+			return android.graphics.PixelFormat.TRANSLUCENT;
+		}
 	}
 
 	static Drawable toggle(Context ctx, boolean on, int accent) {

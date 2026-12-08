@@ -1505,6 +1505,8 @@ public class MainActivityDelegate extends ActivityDelegate
 		} else if (prefs.contains(LOCALE)) {
 			if (AUTO && isCarActivityNotMirror()) refreshLocale();
 			else recreate();
+		} else if (AUTO && prefs.contains(MainActivityPrefs.XF_CAR_CONTROLS_SIZE) && isCarActivityNotMirror()) {
+			recreate(); // automobilyje – pasiūlo išeiti ir atidaryti iš naujo (juosta kuriama su nauju dydžiu)
 		}
 	}
 

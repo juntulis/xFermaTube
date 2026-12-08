@@ -93,6 +93,21 @@ final class InterfacePrefsBuilder {
 			o.valuesMap = new int[]{NavBarView.POSITION_LEFT, NavBarView.POSITION_RIGHT};
 		});
 
+		if (xf && BuildConfig.AUTO) set.addListPref(o -> {
+			int[] pct = {70, 80, 90, 100, 110, 120, 130, 150};
+			o.store = store;
+			o.pref = MainActivityPrefs.XF_CAR_CONTROLS_SIZE;
+			o.title = R.string.xf_car_controls_size;
+			o.icon = R.drawable.xf_ic_fullscreen;
+			o.subtitle = R.string.xf_car_controls_size_sub;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			String auto = activity.getContext().getString(R.string.xf_car_controls_size_auto);
+			o.stringValues = new String[pct.length];
+			for (int i = 0; i < pct.length; i++) o.stringValues[i] = (pct[i] == 100) ? auto : (pct[i] + " %");
+			o.valuesMap = pct;
+		});
+
 		normalizeLocale(store);
 		set.addListPref(o -> {
 			o.store = store;

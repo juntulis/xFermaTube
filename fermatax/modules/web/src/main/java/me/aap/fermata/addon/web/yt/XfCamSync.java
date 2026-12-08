@@ -139,6 +139,28 @@ final class XfCamSync {
 		return "usb".equals(conn) ? "cable" : "wireless";
 	}
 
+	// Tamsus langas kaip nustatymai (numatytoji šviesi tema – baltas fonas, sunku skaityti)
+	private static final int BG = 0xFF1C2129, TEXT = 0xFFE8ECF1, MUTED = 0xFF9AA4B2, ACCENT = 0xFF5ED3E6;
+
+	private void styleDialog() {
+		android.view.Window w = dialog.getWindow();
+		if (w != null) {
+			android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+			bg.setColor(BG);
+			bg.setCornerRadius(dp(24));
+			w.setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(bg, dp(16)));
+		}
+		for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE,
+				AlertDialog.BUTTON_NEUTRAL}) {
+			Button btn = dialog.getButton(which);
+			if (btn == null) continue;
+			btn.setTextColor((which == AlertDialog.BUTTON_POSITIVE) ? new android.content.res.ColorStateList(
+					new int[][]{{-android.R.attr.state_enabled}, {}}, new int[]{0x66E8ECF1, ACCENT}) :
+					android.content.res.ColorStateList.valueOf(MUTED));
+			btn.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+		}
+	}
+
 	private void open() {
 		LinearLayout box = new LinearLayout(ctx);
 		box.setOrientation(LinearLayout.VERTICAL);
@@ -170,8 +192,21 @@ final class XfCamSync {
 		android.widget.ScrollView scroll = new android.widget.ScrollView(ctx);
 		scroll.addView(box);
 
+		info.setTextColor(TEXT);
+		info.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+		info.setLineSpacing(dp(2), 1f);
+		liveText.setTextColor(MUTED);
+		status.setTextColor(TEXT);
+		TextView title = new TextView(ctx);
+		title.setText("Sync sound and picture");
+		title.setTextColor(TEXT);
+		title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20);
+		title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",
+				android.graphics.Typeface.NORMAL));
+		title.setPadding(dp(20), dp(20), dp(20), dp(4));
+
 		AlertDialog.Builder b = new AlertDialog.Builder(ctx)
-				.setTitle("Sync sound and picture")
+				.setCustomTitle(title)
 				.setView(scroll)
 				.setPositiveButton("Start", null)
 				.setNegativeButton(offered ? "Later" : "Close", null);
@@ -179,6 +214,7 @@ final class XfCamSync {
 		dialog = b.create();
 		dialog.setCanceledOnTouchOutside(false);
 		dialog.setOnShowListener(d -> {
+			styleDialog();
 			dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> onPositive());
 			Button never = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
 			if (never != null) never.setOnClickListener(v -> {

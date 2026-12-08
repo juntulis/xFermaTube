@@ -105,6 +105,8 @@ public interface MainActivityPrefs
 	Pref<DoubleSupplier> CONTROL_PANEL_SIZE_AA = AUTO ? Pref.f("CONTROL_PANEL_SIZE_AA", 1f) : null;
 	Pref<DoubleSupplier> TEXT_ICON_SIZE_AA = AUTO ? Pref.f("TEXT_ICON_SIZE_AA", 1f) : null;
 	Pref<BooleanSupplier> GRID_VIEW_AA = AUTO ? Pref.b("GRID_VIEW_AA", false) : null;
+	/** xFermaTube: grotuvo juostos dydis automobilyje, % nuo dydžio, pritaikyto pagal ekraną (100 = auto). */
+	Pref<IntSupplier> XF_CAR_CONTROLS_SIZE = AUTO ? Pref.i("XF_CAR_CONTROLS_SIZE", 100) : null;
 
 	static MainActivityPrefs get() {
 		return MainActivityPreferenceStore.INSTANCE;

@@ -1314,21 +1314,36 @@ public class YoutubeWebView extends FermataWebView {
 	 * sąrašais (xfPlayerList). Eilutės „sekundės\tpavadinimas“, tuščia – skyrių nėra.
 	 */
 	FutureSupplier<String> xfPanelChapters() {
-		Promise<String> p = xfPanelChapterPromise;
-		if ((p != null) && !p.isDone()) return p;
+		// Kiekviena užklausa su savo numeriu: pasikeitus video, kol ankstesnio skyriai dar kraunami,
+		// senas atsakymas neturi tapti naujo video rezultatu (atsakymo pirma eilutė „#numeris“).
+		Promise<String> old = xfPanelChapterPromise;
+		int seq = ++xfPanelChapterSeq;
 		Promise<String> np = xfPanelChapterPromise = new Promise<>();
-		evaluateJavascript("(function(){var x=window.__xfDelay;if(x&&x.chPanel)x.chPanel();else " +
-				JS_EVENT + "(" + FermataJsInterface.JS_XF_CHAPTERS + ",'');})()", null);
+		if ((old != null) && !old.isDone()) old.complete("");
+		evaluateJavascript("(function(){var x=window.__xfDelay;if(x&&x.chPanel)x.chPanel(" + seq + ");else " +
+				JS_EVENT + "(" + FermataJsInterface.JS_XF_CHAPTERS + ",'#" + seq + "');})()", null);
 		return np;
 	}
 
 	void onXfPanelChapters(String data) {
+		if (data == null) data = "";
+		int seq = -1;
+		if (data.startsWith("#")) {
+			int nl = data.indexOf('\n');
+			try {
+				seq = Integer.parseInt(data.substring(1, (nl < 0) ? data.length() : nl));
+			} catch (NumberFormatException ignore) {
+			}
+			data = (nl < 0) ? "" : data.substring(nl + 1);
+		}
+		if (seq != xfPanelChapterSeq) return; // atsakymas į senesnę užklausą
 		Promise<String> p = xfPanelChapterPromise;
 		xfPanelChapterPromise = null;
-		if (p != null) p.complete((data == null) ? "" : data);
+		if (p != null) p.complete(data);
 	}
 
 	private Promise<String> xfPanelChapterPromise;
+	private int xfPanelChapterSeq;
 
 	/** dir: +1 – kitas skyrius, -1 – ankstesnis. */
 	void xfChapterJump(int dir) {

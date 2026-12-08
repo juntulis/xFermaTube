@@ -103,6 +103,11 @@ final class PlaybackPresentationCoordinator {
 		long generation = ++this.transitionGeneration;
 		host.postDelayed(() -> {
 			if (generation != this.transitionGeneration) return;
+			// xFermaTube: kol atidarytas meniu, juosta nesislepia (kitaip meniu liktų kaboti)
+			if (host.holdControls()) {
+				scheduleTimeout(delay);
+				return;
+			}
 			state = PlaybackPresentationReducer.timeout(state);
 			host.apply(state);
 		}, Math.max(0, delay));
@@ -123,6 +128,11 @@ final class PlaybackPresentationCoordinator {
 
 	interface Host {
 		void apply(State state);
+
+		/** xFermaTube: true – juostos dar neslėpti (pvz. atidarytas meniu). */
+		default boolean holdControls() {
+			return false;
+		}
 
 		void postDelayed(Runnable task, long delay);
 	}

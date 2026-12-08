@@ -306,6 +306,8 @@
   function chLoad(done) {
     var vid = chVideoId();
     if (!vid) { done([]); return; }
+    // Tiesioginėje transliacijoje laiko žymos apraše – ne skyriai (ten ⏭ turi likti „kitas video“).
+    try { var pv = ytp(), vd = pv && pv.getVideoData && pv.getVideoData(); if (vd && vd.isLive) { done([]); return; } } catch (e) {}
     if (vid === chVid && chItems) { done(chItems); return; }
     if (chWait && chWait.vid === vid) { chWait.cbs.push(done); return; }
     var w = chWait = { vid: vid, cbs: [done] }, ended = false, timer = 0;
@@ -360,9 +362,10 @@
 
   // Grotuvo juostai (skyriaus pavadinimas ir žymės): atsakymas per atskirą įvykį JS_XF_CHAPTERS.
   var JS_XF_CHAPTERS = 56;
-  function chPanel() {
+  // seq – Java užklausos numeris, grąžinamas pirmoje eilutėje „#seq“.
+  function chPanel(seq) {
     chLoad(function (l) {
-      var s = l.map(function (x) { return x.t + '\t' + x.title.replace(/[\t\n]/g, ' '); }).join('\n');
+      var s = '#' + seq + '\n' + l.map(function (x) { return x.t + '\t' + x.title.replace(/[\t\n]/g, ' '); }).join('\n');
       try { if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_CHAPTERS, s); } catch (e) {}
     });
   }

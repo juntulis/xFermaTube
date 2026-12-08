@@ -76,7 +76,9 @@ public class ControlPanelView extends ConstraintLayout
 	private boolean textInputActive;
 
 	public ControlPanelView(Context context, AttributeSet attrs) {
-		super(context, attrs, R.attr.appControlPanelStyle);
+		// xFermaTube: automobilyje juostos dydis pagal ekraną ir nustatymą (žr. XfCarScale)
+		super(me.aap.fermata.xf.XfCarScale.wrap(context), attrs, R.attr.appControlPanelStyle);
+		context = getContext();
 		gestureDetector = new GestureDetectorCompat(context, this);
 		inflate(context, R.layout.control_panel_view, this);
 
@@ -99,6 +101,11 @@ public class ControlPanelView extends ConstraintLayout
 					@Override
 					public void postDelayed(Runnable task, long delay) {
 						getActivity().postDelayed(task, delay);
+					}
+
+					@Override
+					public boolean holdControls() {
+						return xfMenuOpen(getActivity());
 					}
 				});
 		applyGlassStyling();
@@ -341,12 +348,17 @@ public class ControlPanelView extends ConstraintLayout
 		presentationCoordinator.refreshTimeout(getTouchDelay());
 		int title = (tool == MediaEngine.XF_TOOL_CHAPTERS) ? R.string.xf_tool_chapters
 				: (tool == MediaEngine.XF_TOOL_SUBTITLES) ? R.string.xf_tool_cc : R.string.xf_tool_quality;
-		xfStyleMenu(a, getContext().getString(title));
+		// Skyriai – kairėje (jų mygtukas juostos kairėje), kiti meniu – dešinėje
+		xfStyleMenu(a, getContext().getString(title), tool == MediaEngine.XF_TOOL_CHAPTERS);
 		getMenu(a).showFuture(b -> eng.xfBuildToolMenu(tool, b));
 	}
 
 	/** xFermaTube: automobilyje meniu – panelė dešinėje (dizainas „A“), kitur – įprastas. */
 	private void xfStyleMenu(MainActivityDelegate a, CharSequence rootTitle) {
+		xfStyleMenu(a, rootTitle, false);
+	}
+
+	private void xfStyleMenu(MainActivityDelegate a, CharSequence rootTitle, boolean left) {
 		OverlayMenu m = getMenu(a);
 		if (!(m instanceof me.aap.utils.ui.menu.OverlayMenuView v)) return;
 		if (!isAutoUi(a)) {
@@ -356,7 +368,7 @@ public class ControlPanelView extends ConstraintLayout
 		int accent = a.isGlassTheme()
 				? me.aap.fermata.ui.glass.theme.GlassThemeColors.get(getContext(),
 				a.isGlassNightMode()).getActionText() : 0xFF33E1E1;
-		v.setXfCarStyle(accent, rootTitle);
+		v.setXfCarStyle(accent, rootTitle, left);
 	}
 
 	/** xFermaTube: grotuvo juostos išvaizda automobilyje (dizainas „H“): Pauzė – žydras rėmelis, be užpildo. */
@@ -395,6 +407,49 @@ public class ControlPanelView extends ConstraintLayout
 	void computeSize() {
 		MainActivityDelegate a = getActivity();
 		setSize(a.getPrefs().getControlPanelSizePref(a));
+	}
+
+	@Override
+	protected void onLayout(boolean changed, int l, int t, int r, int b) {
+		super.onLayout(changed, l, t, r, b);
+		if (isAutoUi(getActivity())) xfFitTransport();
+	}
+
+	/**
+	 * xFermaTube: ⏮ ⏪ ⏯ ⏩ ⏭ stovi tarp 25 % ir 75 % pločio. Padidinus juostą (XfCarScale) ar siaurame
+	 * ekrane šoninės plytelės į tą tarpą įlįsdavo (CC ant ⏭) – tada grupė siaurinama, centre.
+	 */
+	private void xfFitTransport() {
+		int w = getWidth();
+		if (w <= 0) return;
+		int gap = toIntPx(getContext(), 8);
+		int leftEdge = 0, rightEdge = w;
+		for (int id : new int[]{R.id.show_hide_bars, R.id.xf_tools_left}) {
+			View v = findViewById(id);
+			if ((v != null) && isVisible(v)) leftEdge = Math.max(leftEdge, v.getRight());
+		}
+		for (int id : new int[]{R.id.xf_tools_right, R.id.control_menu_button}) {
+			View v = findViewById(id);
+			if ((v != null) && isVisible(v)) rightEdge = Math.min(rightEdge, v.getLeft());
+		}
+		int inset = Math.max(leftEdge, w - rightEdge) + gap;
+		float p = Math.max(0.25F, Math.min(0.4F, inset / (float) w));
+		boolean c = xfSetGuide(R.id.control_panel_transport_start, p);
+		c |= xfSetGuide(R.id.control_panel_transport_end, 1F - p);
+		if (c) {
+			ControlPanelSeekView seek = findViewById(R.id.seek_bar);
+			if (seek != null) post(seek::reflowTransportGeometry);
+		}
+	}
+
+	private boolean xfSetGuide(@IdRes int id, float p) {
+		View g = findViewById(id);
+		if (!(g.getLayoutParams() instanceof androidx.constraintlayout.widget.ConstraintLayout.LayoutParams lp))
+			return false;
+		if (Math.abs(lp.guidePercent - p) < 0.002F) return false;
+		lp.guidePercent = p;
+		g.setLayoutParams(lp);
+		return true;
 	}
 
 	private void setSize(float scale) {
@@ -935,7 +990,11 @@ public class ControlPanelView extends ConstraintLayout
 		int top = Math.max(0, back.getTop() - slop);
 		int bottom = Math.min(getHeight(), back.getBottom() + slop);
 
-		if (a.getNavBar().isRight()) {
+		if (tools != null) {
+			// xFermaTube H juosta: Atgal visada kairėje – zona tik iki kairiojo krašto, kitaip esant
+			// navigacijai dešinėje visa mygtukų eilė taptų „Atgal“
+			left = Math.min(left, 0);
+		} else if (a.getNavBar().isRight()) {
 			left = Math.min(left, getWidth() - edgeTouch);
 			right = Math.max(right, getWidth());
 		} else {
@@ -1005,8 +1064,20 @@ public class ControlPanelView extends ConstraintLayout
 		return presentationCoordinator.getState().videoMode();
 	}
 
+	/** xFermaTube: automobilyje atidarytas grotuvo meniu (Skyriai, Quality, More…). */
+	private boolean xfMenuOpen(MainActivityDelegate a) {
+		if ((a == null) || !isAutoUi(a)) return false;
+		OverlayMenu m = getMenu(a);
+		return (m instanceof View v) && (v.getVisibility() == VISIBLE);
+	}
+
 	private void setPanelVisibility(int visibility) {
 		boolean show = (visibility == VISIBLE) && (getVisibility() != VISIBLE);
+		// Juosta pasislėpė (pvz. bakstelėjimas į video) – meniu užsidaro kartu, nekabo vienas
+		if ((visibility != VISIBLE) && (getVisibility() == VISIBLE)) {
+			MainActivityDelegate a = getActivity();
+			if (xfMenuOpen(a)) getMenu(a).hide();
+		}
 		super.setVisibility(visibility);
 		// xFermaTube: kaskart parodžius juostą – skyriai (YouTube video gali pasikeisti tame pačiame puslapyje).
 		if (show) xfLoadChapters();
@@ -1023,6 +1094,8 @@ public class ControlPanelView extends ConstraintLayout
 	}
 
 	private void showTimerMenu(MainActivityDelegate activity) {
+		// Antraštė iš naujo: kitaip liktų paskutinio atidaryto meniu (pvz. „Quality“)
+		xfStyleMenu(activity, getContext().getString(R.string.timer));
 		OverlayMenu menu = getMenu(activity);
 		menu.show(builder -> new PlaybackTimerMenu(menu, activity,
 				() -> playbackTimerController.refresh(activity)).build(builder));

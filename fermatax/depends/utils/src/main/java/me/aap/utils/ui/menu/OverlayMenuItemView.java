@@ -120,7 +120,13 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 		setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
 		setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
 		setCompoundDrawables(null, null, null, null);
+		// Antraštėje jau parašyta „Chapters“: „Previous chapter“ → „Previous“ – kitaip netelpa
+		// į pusę panelės, nukerpamas ir atrodo necentruotas
 		CharSequence title = getText();
+		String t = title.toString().trim();
+		int sp = t.indexOf(' ');
+		if (sp > 0) title = t.substring(0, sp);
+		setEllipsize(null);
 		if (xfIcon != null) {
 			Drawable i = XfCarMenuStyle.tinted(ctx, xfIcon, XfCarMenuStyle.TEXT, 22);
 			int align = (android.os.Build.VERSION.SDK_INT >= 29) ?
@@ -135,6 +141,8 @@ public class OverlayMenuItemView extends AppCompatTextView implements OverlayMen
 				s.append(" ", new android.text.style.ImageSpan(i, align), 0);
 			}
 			setText(s);
+		} else {
+			setText(title);
 		}
 		return this;
 	}
