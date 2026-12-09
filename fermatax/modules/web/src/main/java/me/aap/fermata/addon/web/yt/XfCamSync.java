@@ -460,9 +460,11 @@ final class XfCamSync {
 		info.setText("Done! ✓");
 		status.setText((lastFix ? "Fixed the last " + Math.abs(ms) + " ms." :
 				"Sound and picture match (" + (ms >= 0 ? "+" : "") + ms + " ms).") +
-				"\n\nThat was a one-time thing for " + connName(conn) + " Android Auto. From now on auto sync " +
-				"keeps every video in sync by itself. If you also connect by " +
-				("usb".equals(conn) ? "wireless" : "cable") + ", it asks once more there.\n\n" +
+				"\n\nThat was a one-time thing for " +
+				("proj".equals(conn) ? "xFermaTube Projection" : connName(conn) + " Android Auto") +
+				". From now on auto sync keeps every video in sync by itself. If you also connect by " +
+				("proj".equals(conn) ? "Android Auto" : "usb".equals(conn) ? "wireless" : "cable") +
+				", it asks once more there.\n\n" +
 				"You can run it again any time from the YouTube settings: Sync sound and picture (camera).");
 		positive("Done", true);
 		dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setVisibility(android.view.View.GONE);

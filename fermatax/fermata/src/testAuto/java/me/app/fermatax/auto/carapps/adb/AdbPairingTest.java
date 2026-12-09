@@ -16,6 +16,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
 
 import org.junit.After;
@@ -44,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import me.aap.fermata.R;
 import me.aap.fermata.ui.carapps.CarAppsFeature;
+import me.aap.fermata.ui.carapps.RootProbe;
 import me.aap.utils.async.FutureSupplier;
 
 @RunWith(RobolectricTestRunner.class)
@@ -58,8 +60,12 @@ public class AdbPairingTest {
 	private final List<String> codes = new ArrayList<>();
 	private final List<Boolean> pairedWhenGrantRan = new ArrayList<>();
 	private final List<String> events = new ArrayList<>();
+	private final AtomicInteger windowLookups = new AtomicInteger();
+	private final me.aap.utils.async.Promise<Integer> window = new me.aap.utils.async.Promise<>();
 	private Context ctx;
 	private boolean pairResult = true;
+	private boolean serverAnswers = true;
+	private boolean wifi = true;
 	private Exception grantError;
 
 	@Before public void setUp() throws Exception {
@@ -76,6 +82,13 @@ public class AdbPairingTest {
 			events.add("server");
 			serverStarts.incrementAndGet();
 		};
+		AdbPairing.serverReady = c -> completed(serverAnswers);
+		AdbPairing.pairingWindow = c -> {
+			windowLookups.incrementAndGet();
+			return window;
+		};
+		AdbPairingSetup.wifiCheck = c -> wifi;
+		Settings.Global.putInt(ctx.getContentResolver(), AdbPairingSetup.ADB_WIFI, 0);
 		AdbRecoveryJob.usbDebuggingWriter = (c, v) -> events.add("usb=" + v);
 		shadowOf((android.app.Application) ctx).grantPermissions("android.permission.WRITE_SECURE_SETTINGS");
 		Settings.Global.putInt(ctx.getContentResolver(), "adb_enabled", 0);
@@ -86,6 +99,7 @@ public class AdbPairingTest {
 
 	@After public void tearDown() throws Exception {
 		AdbRecoveryJob.usbDebuggingWriter = AdbRecoveryJob::putAdbEnabled;
+		AdbPairingSetup.wifiCheck = AdbPairingSetup::wifiConnected;
 		me.aap.fermata.FermataApplication.get().getPreferenceStore().removePref(me.aap.fermata.ui.carapps.PhoneAppsGuide.PREF_MODE);
 		AdbPairing.resetForTesting();
 		CarAppsFeature.setAdbPaired(false);
@@ -348,19 +362,35 @@ public class AdbPairingTest {
 		assertEquals(AdbPairing.State.DONE, AdbPairing.state());
 	}
 
-	@Test public void notificationsOffNeverRequestsPermissionAndPostsNothing() {
+	/** F9: nothing is asked on opening; the button asks for notifications, and after a denial opens their page. */
+	@Test public void notificationsOffAsksOnlyOnTapThenOpensTheSettingsPage() {
+		ctx.getSharedPreferences("xf_settings_links", Context.MODE_PRIVATE).edit().clear().commit();
 		NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
 		shadowOf(nm).setNotificationsEnabled(false);
+		shadowOf((android.app.Application) ctx).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
 		Settings.Global.putInt(ctx.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
 
 		AdbSetupActivity activity = Robolectric.buildActivity(AdbSetupActivity.class).setup().get();
 
-		assertNull("No permission prompt of any kind", shadowOf(activity).getLastRequestedPermission());
+		assertNull("No permission prompt on opening", shadowOf(activity).getLastRequestedPermission());
 		assertEquals(AdbPairing.State.NOTIFICATIONS_OFF, AdbPairing.state());
 		assertEquals(0, notifications().length);
-		assertNotNull("Guidance with a way to the notification settings", findButton(activity.getWindow().getDecorView(),
-				activity.getString(R.string.car_apps_setup_open_notif)));
-		assertNull(shadowOf(activity).getLastRequestedPermission());
+		Button allow = findButton(activity.getWindow().getDecorView(), activity.getString(R.string.xf_link_allow_notif));
+		assertNotNull("The system dialog is offered first", allow);
+		allow.performClick();
+		assertEquals(android.Manifest.permission.POST_NOTIFICATIONS,
+				shadowOf(activity).getLastRequestedPermission().requestedPermissions[0]);
+
+		// Denied, and Android shows no rationale: the dialog would not come back, so the page is offered
+		activity.onRequestPermissionsResult(1, new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+				new int[]{android.content.pm.PackageManager.PERMISSION_DENIED});
+		Button open = findButton(activity.getWindow().getDecorView(), activity.getString(R.string.car_apps_setup_open_notif));
+		assertNotNull("Guidance with a way to the notification settings", open);
+		open.performClick();
+		android.content.Intent started = shadowOf(activity).getNextStartedActivity();
+		assertNotNull(started);
+		assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, started.getAction());
+		assertEquals(ctx.getPackageName(), started.getStringExtra(Settings.EXTRA_APP_PACKAGE));
 	}
 
 	@Test public void developerOptionsOffShowsGuideAndAdvancesWhenEnabled() {
@@ -418,6 +448,431 @@ public class AdbPairingTest {
 		assertTrue(textOf(activity.getWindow().getDecorView()).contains(activity.getString(R.string.car_apps_setup_done)));
 	}
 
+	// ---- I6: one-tap pairing ----
+
+	@Test public void outcomeFollowsTheGrantFirstThenTheServer() {
+		assertEquals(AdbPairing.Outcome.READY, AdbPairing.outcome(true, true));
+		assertEquals(AdbPairing.Outcome.NOT_STARTED, AdbPairing.outcome(true, false));
+		assertEquals(AdbPairing.Outcome.NO_GRANT, AdbPairing.outcome(false, true));
+		assertEquals(AdbPairing.Outcome.NO_GRANT, AdbPairing.outcome(false, false));
+		assertEquals(R.string.car_apps_setup_done, AdbPairing.doneText(AdbPairing.Outcome.READY));
+		assertEquals(R.string.car_apps_setup_done_no_grant, AdbPairing.doneText(AdbPairing.Outcome.NO_GRANT));
+		assertEquals(R.string.car_apps_setup_done_not_started, AdbPairing.doneText(AdbPairing.Outcome.NOT_STARTED));
+	}
+
+	/** (a) Android keeps a channel's importance: a new high-importance channel replaces the old low one. */
+	@Test public void theCodeChannelIsHighImportanceAndTheOldLowChannelIsGone() {
+		NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+		nm.createNotificationChannel(new android.app.NotificationChannel(AdbPairing.OLD_CHANNEL, "old",
+				NotificationManager.IMPORTANCE_LOW));
+		AdbPairing.start(ctx);
+		assertEquals(NotificationManager.IMPORTANCE_HIGH, nm.getNotificationChannel(AdbPairing.CHANNEL).getImportance());
+		assertNull(nm.getNotificationChannel(AdbPairing.OLD_CHANNEL));
+		assertEquals(AdbPairing.CHANNEL, notifications()[0].getChannelId());
+	}
+
+	/** (a) The pairing window appears: the code notification pops up again over it, with the reply field. */
+	@Test public void thePairingWindowMakesTheNotificationPopUpAgain() {
+		AdbPairing.start(ctx);
+		assertTrue("the first post does not alert again on updates",
+				(notifications()[0].flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0);
+		window.complete(37000);
+		Notification n = notifications()[0];
+		assertTrue(hasReplyField(n));
+		assertEquals(0, n.flags & Notification.FLAG_ONLY_ALERT_ONCE);
+		assertEquals(ctx.getString(R.string.car_apps_setup_notif_found), n.extras.getString(Notification.EXTRA_TEXT));
+	}
+
+	/** (a) One lookup serves the install fix and Phone Apps; each watcher runs once. */
+	@Test public void oneWindowLookupServesEveryWatcherOnce() {
+		AtomicInteger a = new AtomicInteger();
+		AtomicInteger b = new AtomicInteger();
+		java.util.function.Consumer<Context> wa = c -> a.incrementAndGet();
+		java.util.function.Consumer<Context> wb = c -> b.incrementAndGet();
+		AdbPairing.watchPairingWindow(ctx, wa);
+		AdbPairing.watchPairingWindow(ctx, wa);
+		AdbPairing.watchPairingWindow(ctx, wb);
+		assertEquals(1, windowLookups.get());
+		window.complete(37000);
+		assertEquals(1, a.get());
+		assertEquals(1, b.get());
+	}
+
+	@Test public void aWindowThatNeverShowsRunsNoWatcher() {
+		AtomicInteger a = new AtomicInteger();
+		AdbPairing.watchPairingWindow(ctx, c -> a.incrementAndGet());
+		window.completeExceptionally(new TimeoutException());
+		assertEquals(0, a.get());
+	}
+
+	/** (b) A key the phone accepts (paired for the install fix) sets up car sound without a code. */
+	@Test public void anAcceptedKeyIsUsedWithoutACode() throws Exception {
+		submit("123456"); // creates and pairs the shared key
+		codes.clear();
+		shell.clear();
+		RootProbe.recordAdbPaired(ctx, false);
+		AdbPairing.resetStateForTesting();
+		Settings.Global.putInt(ctx.getContentResolver(), AdbPairingSetup.ADB_WIFI, 1);
+		((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).cancelAll();
+
+		AdbPairing.start(ctx, true);
+		awaitState(AdbPairing.State.DONE);
+		assertTrue("no code asked", codes.isEmpty());
+		assertEquals(1, shell.size());
+		assertTrue(CarAppsFeature.isAdbPaired());
+		assertEquals(AdbPairing.Outcome.READY, AdbPairing.outcome());
+		assertFalse("no reply field", hasReplyField(notifications()[0]));
+	}
+
+	@Test public void aKeyThePhoneRejectsFallsBackToTheCode() throws Exception {
+		submit("123456");
+		RootProbe.recordAdbPaired(ctx, false);
+		AdbPairing.resetStateForTesting();
+		Settings.Global.putInt(ctx.getContentResolver(), AdbPairingSetup.ADB_WIFI, 1);
+		grantError = new io.github.muntashirakon.adb.AdbPairingRequiredException("revoked");
+
+		AdbPairing.start(ctx, true);
+		awaitState(AdbPairing.State.WAITING);
+		assertFalse(CarAppsFeature.isAdbPaired());
+		assertTrue(hasReplyField(notifications()[0]));
+
+		// Back on the screen: the code is still asked and the rejected key is not tried again
+		shell.clear();
+		AdbPairing.start(ctx, true);
+		assertEquals(AdbPairing.State.WAITING, AdbPairing.state());
+		assertTrue(shell.isEmpty());
+	}
+
+	@Test public void withWirelessDebuggingOffTheKeyIsNotTriedAndTheCodeIsAsked() throws Exception {
+		submit("123456");
+		shell.clear();
+		RootProbe.recordAdbPaired(ctx, false);
+		AdbPairing.resetStateForTesting();
+		AdbPairing.start(ctx, true);
+		assertEquals(AdbPairing.State.WAITING, AdbPairing.state());
+		assertTrue(shell.isEmpty());
+	}
+
+	/** (d) Done waits for the server; a server that does not answer is said so. */
+	@Test public void aServerThatDoesNotAnswerIsNotDone() throws Exception {
+		serverAnswers = false;
+		submit("123456");
+		assertEquals(AdbPairing.State.DONE, AdbPairing.state());
+		assertEquals(AdbPairing.Outcome.NOT_STARTED, AdbPairing.outcome());
+		assertEquals(ctx.getString(R.string.car_apps_setup_done_not_started),
+				notifications()[0].extras.getString(Notification.EXTRA_TEXT));
+	}
+
+	@Test public void theSetupStaysOnStartingUntilTheServerAnswers() throws Exception {
+		me.aap.utils.async.Promise<Boolean> ready = new me.aap.utils.async.Promise<>();
+		AdbPairing.serverReady = c -> ready;
+		FutureSupplier<Void> f = AdbPairing.submit(ctx, "123456");
+		awaitState(AdbPairing.State.STARTING);
+		assertTrue(AdbPairing.busy());
+		ready.complete(true);
+		f.get(5, TimeUnit.SECONDS);
+		assertEquals(AdbPairing.State.DONE, AdbPairing.state());
+		assertEquals(AdbPairing.Outcome.READY, AdbPairing.outcome());
+	}
+
+	/** (d) A failed grant: paired, but the user is told to turn on Wireless debugging before Start now. */
+	@Test public void aFailedGrantSaysSoOnThePhoneAndOffersDeveloperOptions() throws Exception {
+		shadowOf((android.app.Application) ctx).denyPermissions("android.permission.WRITE_SECURE_SETTINGS");
+		submit("123456");
+		assertEquals(AdbPairing.Outcome.NO_GRANT, AdbPairing.outcome());
+		assertEquals(ctx.getString(R.string.car_apps_setup_done_no_grant),
+				notifications()[0].extras.getString(Notification.EXTRA_TEXT));
+		Settings.Global.putInt(ctx.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
+		AdbSetupActivity a = Robolectric.buildActivity(AdbSetupActivity.class).setup().get();
+		View root = a.getWindow().getDecorView();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_done_no_grant)));
+		Button dev = findButton(root, a.getString(R.string.car_apps_setup_open_dev));
+		assertNotNull(dev);
+		dev.performClick();
+		assertEquals(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, shadowOf(a).getNextStartedActivity().getAction());
+	}
+
+	@Test public void whileStartingTheScreenSaysStartingNotDone() {
+		me.aap.utils.async.Promise<Boolean> ready = new me.aap.utils.async.Promise<>();
+		AdbPairing.serverReady = c -> ready;
+		AdbPairing.submit(ctx, "123456");
+		for (int i = 0; i < 100 && AdbPairing.state() != AdbPairing.State.STARTING; i++) {
+			try { Thread.sleep(50); } catch (InterruptedException e) { throw new AssertionError(e); }
+		}
+		Settings.Global.putInt(ctx.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
+		AdbSetupActivity a = Robolectric.buildActivity(AdbSetupActivity.class).setup().get();
+		String text = textOf(a.getWindow().getDecorView());
+		assertTrue(text.contains(a.getString(R.string.car_apps_setup_starting)));
+		assertFalse(text.contains(a.getString(R.string.car_apps_setup_done)));
+		ready.complete(true);
+	}
+
+	/** (c) Off Wi-Fi: Wi-Fi first, with the Wi-Fi panel; no code notification yet. */
+	@Test public void offWifiTheSetupAsksForWifiFirst() {
+		wifi = false;
+		Settings.Global.putInt(ctx.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
+		org.robolectric.android.controller.ActivityController<AdbSetupActivity> c =
+				Robolectric.buildActivity(AdbSetupActivity.class).setup();
+		AdbSetupActivity a = c.get();
+		View root = a.getWindow().getDecorView();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_wifi_first)));
+		assertEquals(0, notifications().length);
+		assertEquals(AdbPairing.State.IDLE, AdbPairing.state());
+		Button open = findButton(root, a.getString(R.string.car_apps_setup_open_wifi));
+		assertNotNull(open);
+		android.content.pm.ResolveInfo panel = new android.content.pm.ResolveInfo();
+		panel.activityInfo = new android.content.pm.ActivityInfo();
+		panel.activityInfo.packageName = "com.android.settings";
+		panel.activityInfo.name = "WifiPanel";
+		shadowOf(a.getPackageManager()).addResolveInfoForIntent(
+				new android.content.Intent(Settings.Panel.ACTION_WIFI), panel);
+		open.performClick();
+		assertEquals(Settings.Panel.ACTION_WIFI, shadowOf(a).getNextStartedActivity().getAction());
+
+		wifi = true;
+		c.pause().resume();
+		assertNotNull(findButton(root, a.getString(R.string.car_apps_setup_open_dev)));
+		assertEquals(1, notifications().length);
+	}
+
+	@Test public void wifiLinksGoFromThePanelToTheSettingsPage() {
+		List<android.content.Intent> q = AdbPairingSetup.wifiIntents(29);
+		assertEquals(Settings.Panel.ACTION_WIFI, q.get(0).getAction());
+		assertEquals(Settings.ACTION_WIFI_SETTINGS, q.get(1).getAction());
+		assertEquals(Settings.ACTION_WIFI_SETTINGS, AdbPairingSetup.wifiIntents(28).get(0).getAction());
+	}
+
+	@Test public void wirelessDebuggingOnCountsAsWifi() {
+		wifi = false;
+		assertFalse(AdbPairingSetup.onWifi(ctx));
+		Settings.Global.putInt(ctx.getContentResolver(), AdbPairingSetup.ADB_WIFI, 1);
+		assertTrue(AdbPairingSetup.onWifi(ctx));
+	}
+
+	/** (e) The root question only when root is seen; otherwise behind Advanced. */
+	@Test public void simpleChoiceOnlyWithoutRootOnAnAndroidThatRunsWithoutRoot() {
+		assertTrue(AdbPairingSetup.simpleChoice(me.aap.fermata.ui.carapps.RootState.ABSENT, 33));
+		assertFalse(AdbPairingSetup.simpleChoice(me.aap.fermata.ui.carapps.RootState.AVAILABLE, 33));
+		assertFalse(AdbPairingSetup.simpleChoice(me.aap.fermata.ui.carapps.RootState.GRANTED, 33));
+		assertFalse("Android 11-12 runs only with root", AdbPairingSetup.simpleChoice(me.aap.fermata.ui.carapps.RootState.ABSENT, 31));
+		assertFalse(AdbPairingSetup.simpleChoice(null, 33));
+	}
+
+	// ---- The code field in the setup screen, Wireless debugging beside it, submitCode for the screen reader ----
+
+	private AdbSetupActivity openSetupWaiting() {
+		Settings.Global.putInt(ctx.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
+		return Robolectric.buildActivity(AdbSetupActivity.class).setup().get();
+	}
+
+	private static void idleMain() {
+		shadowOf(android.os.Looper.getMainLooper()).idle();
+	}
+
+	@Test public void sixDigitsTypedInTheSetupPairOnce() throws Exception {
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		assertEquals(AdbPairing.State.WAITING, AdbPairing.state());
+		EditText field = findField(root);
+		assertNotNull(field);
+		assertTrue("the field is on the code step", shown(field));
+		Button pair = findButton(root, a.getString(R.string.car_apps_setup_pair));
+		assertNotNull(pair);
+		assertFalse("Pair waits for all 6 digits", pair.isEnabled());
+		assertTrue("the notification stays as the fallback", hasReplyField(notifications()[0]));
+
+		field.setText("12345");
+		assertTrue(codes.isEmpty());
+		assertFalse(pair.isEnabled());
+		field.setText("123456"); // the 6th digit submits by itself
+		awaitState(AdbPairing.State.DONE);
+		idleMain();
+		assertEquals("paired once, not again by the field and the button", List.of("123456"), codes);
+		assertTrue(CarAppsFeature.isAdbPaired());
+		assertFalse("the code step is over", shown(field));
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_done)));
+	}
+
+	@Test public void aWrongCodeTypedInTheSetupSaysSoAndEmptiesTheFieldForTheNextOne() throws Exception {
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		EditText field = findField(root);
+		pairResult = false;
+		field.setText("000000");
+		awaitState(AdbPairing.State.WRONG_CODE);
+		idleMain();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_wrong_code)));
+		assertEquals("", field.getText().toString());
+		assertTrue(field.isEnabled());
+		assertFalse(CarAppsFeature.isAdbPaired());
+
+		pairResult = true;
+		field.setText("111111");
+		awaitState(AdbPairing.State.DONE);
+		assertEquals(List.of("000000", "111111"), codes);
+	}
+
+	@Test public void whilePairingTheFieldAndPairAreOffAndTheScreenSaysPairing() {
+		me.aap.utils.async.Promise<Integer> port = new me.aap.utils.async.Promise<>();
+		AdbPairing.pairingPort = c -> port;
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		EditText field = findField(root);
+		field.setText("123456");
+		assertEquals(AdbPairing.State.WORKING, AdbPairing.state());
+		assertFalse(field.isEnabled());
+		assertFalse(findButtonAnyState(root, a.getString(R.string.car_apps_setup_pair)).isEnabled());
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_working)));
+		assertNull("nothing to press twice", findButton(root, a.getString(R.string.car_apps_setup_open_dev)));
+		port.completeExceptionally(new TimeoutException());
+	}
+
+	/** The pairing window was gone: the same code can be sent again with Pair. */
+	@Test public void afterAFailureThePairButtonSendsTheCodeAgain() throws Exception {
+		AdbPairing.pairingPort = c -> failed(new TimeoutException());
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		findField(root).setText("123456");
+		awaitState(AdbPairing.State.FAILED);
+		idleMain();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_failed)));
+		Button pair = findButton(root, a.getString(R.string.car_apps_setup_pair));
+		assertTrue(pair.isEnabled());
+		AdbPairing.pairingPort = c -> completed(40369);
+		pair.performClick();
+		awaitState(AdbPairing.State.DONE);
+		assertEquals(List.of("123456"), codes);
+	}
+
+	@Test public void withNotificationsOffTheCodeIsStillTypedInTheSetup() throws Exception {
+		NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+		shadowOf(nm).setNotificationsEnabled(false);
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		assertEquals(AdbPairing.State.NOTIFICATIONS_OFF, AdbPairing.state());
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_notif_off)));
+		assertNotNull("the way to Wireless debugging is still offered", findButton(root, a.getString(R.string.car_apps_setup_open_dev)));
+		findField(root).setText("123456");
+		awaitState(AdbPairing.State.DONE);
+		assertEquals(List.of("123456"), codes);
+	}
+
+	@Test public void theCodeStepTellsToAlwaysAllowThisNetwork() {
+		AdbSetupActivity a = openSetupWaiting();
+		String text = textOf(a.getWindow().getDecorView());
+		assertTrue(text.contains(a.getString(R.string.car_apps_setup_allow_network)));
+		assertTrue(a.getString(R.string.car_apps_step_wireless_debugging).contains("Always allow on this network"));
+		assertTrue(a.getString(R.string.car_apps_setup_allow_network).contains("Always allow on this network"));
+	}
+
+	@Test public void besideOnlyInSplitScreenOrOnALargeScreen() {
+		assertFalse(AdbPairingSetup.beside(false, 411));
+		assertTrue("already split", AdbPairingSetup.beside(true, 411));
+		assertTrue("a Fold's inner screen or a tablet", AdbPairingSetup.beside(false, 600));
+		assertFalse(AdbPairingSetup.beside(false, 599));
+	}
+
+	@Test @Config(qualifiers = "sw673dp")
+	public void onALargeScreenWirelessDebuggingOpensNextToTheSetup() {
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_code_hint_beside)));
+		findButton(root, a.getString(R.string.car_apps_setup_open_dev)).performClick();
+		android.content.Intent i = shadowOf(a).getNextStartedActivity();
+		assertEquals(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, i.getAction());
+		assertTrue((i.getFlags() & android.content.Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
+		assertTrue((i.getFlags() & android.content.Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+		assertEquals("toggle_adb_wireless", i.getStringExtra(":settings:fragment_args_key"));
+	}
+
+	@Test public void onAPhoneScreenWirelessDebuggingOpensOnTopAsBefore() {
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_code_hint)));
+		findButton(root, a.getString(R.string.car_apps_setup_open_dev)).performClick();
+		android.content.Intent i = shadowOf(a).getNextStartedActivity();
+		assertEquals(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, i.getAction());
+		assertEquals(0, i.getFlags() & android.content.Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+	}
+
+	@Test public void submitCodeOnlyWhileACodeIsAskedAndShowsItInTheSetup() throws Exception {
+		assertFalse("no setup in progress", AdbPairing.submitCode(ctx, "123456"));
+		assertFalse(AdbPairing.submitCode(null, "123456"));
+		assertTrue(codes.isEmpty());
+		me.aap.utils.async.Promise<Integer> port = new me.aap.utils.async.Promise<>();
+		AdbPairing.pairingPort = c -> port;
+		AdbSetupActivity a = openSetupWaiting();
+		assertFalse("not 6 digits", AdbPairing.submitCode(ctx, "12a456"));
+		assertEquals(AdbPairing.State.WAITING, AdbPairing.state());
+
+		assertTrue(AdbPairing.submitCode(ctx, "123456"));
+		assertEquals(AdbPairing.State.WORKING, AdbPairing.state());
+		idleMain();
+		assertEquals("the screen shows the code it pairs with", "123456", findField(a.getWindow().getDecorView()).getText().toString());
+		assertFalse("a pairing runs", AdbPairing.submitCode(ctx, "654321"));
+		port.complete(40369);
+		awaitState(AdbPairing.State.DONE);
+		assertEquals("filling the field did not pair a second time", List.of("123456"), codes);
+		assertFalse("done", AdbPairing.submitCode(ctx, "111111"));
+	}
+
+	@Test public void aCodeReadAgainIsNotPairedTwiceButANewOneIs() throws Exception {
+		AdbPairing.start(ctx);
+		pairResult = false;
+		assertTrue(AdbPairing.submitCode(ctx, "000000"));
+		awaitState(AdbPairing.State.WRONG_CODE);
+		assertFalse(AdbPairing.submitCode(ctx, "000000"));
+		pairResult = true;
+		assertTrue(AdbPairing.submitCode(ctx, "111111"));
+		awaitState(AdbPairing.State.DONE);
+		assertEquals(List.of("000000", "111111"), codes);
+	}
+
+	@Test public void submitCodeWorksFromAnyThreadAndNeverJournalsTheCode() throws Exception {
+		me.app.fermatax.auto.carapps.PhoneAppsJournal j = me.app.fermatax.auto.carapps.JournalAssert.install();
+		try {
+			AdbPairing.start(ctx);
+			java.util.concurrent.FutureTask<Boolean> task = new java.util.concurrent.FutureTask<>(
+					() -> AdbPairing.submitCode(ctx, "975310"));
+			new Thread(task).start();
+			assertTrue(task.get(5, TimeUnit.SECONDS));
+			awaitState(AdbPairing.State.DONE);
+			assertEquals(List.of("975310"), codes);
+			assertFalse(String.join("\n", j.lines()).contains("975310"));
+		} finally {
+			me.app.fermatax.auto.carapps.JournalAssert.uninstall();
+		}
+	}
+
+	private static EditText findField(View v) {
+		if (v instanceof EditText e) return e;
+		if (v instanceof ViewGroup g) {
+			for (int i = 0; i < g.getChildCount(); i++) {
+				EditText e = findField(g.getChildAt(i));
+				if (e != null) return e;
+			}
+		}
+		return null;
+	}
+
+	private static boolean shown(View v) {
+		for (; v != null; v = (v.getParent() instanceof View p) ? p : null) {
+			if (v.getVisibility() != View.VISIBLE) return false;
+		}
+		return true;
+	}
+
+	private static Button findButtonAnyState(View v, String text) {
+		if ((v instanceof Button b) && text.contentEquals(b.getText())) return b;
+		if (v instanceof ViewGroup g) {
+			for (int i = 0; i < g.getChildCount(); i++) {
+				Button b = findButtonAnyState(g.getChildAt(i), text);
+				if (b != null) return b;
+			}
+		}
+		return null;
+	}
+
 	private static Button findButton(View v, String text) {
 		if ((v instanceof Button b) && text.contentEquals(b.getText()) && (b.getVisibility() == View.VISIBLE)) return b;
 		if (v instanceof ViewGroup g) {
@@ -437,5 +892,20 @@ public class AdbPairingTest {
 			for (int i = 0; i < g.getChildCount(); i++) sb.append(textOf(g.getChildAt(i)));
 		}
 		return sb.toString();
+	}
+
+	/** Settings' Start now row repeats how the setup ended only when it did not end well. */
+	@Test
+	public void outcomeNoticeOnlyAfterASetupThatDidNotEndWell() {
+		assertEquals(0, AdbPairing.outcomeNotice(AdbPairing.State.DONE, AdbPairing.Outcome.READY));
+		assertEquals(R.string.car_apps_setup_done_no_grant,
+				AdbPairing.outcomeNotice(AdbPairing.State.DONE, AdbPairing.Outcome.NO_GRANT));
+		assertEquals(R.string.car_apps_setup_done_not_started,
+				AdbPairing.outcomeNotice(AdbPairing.State.DONE, AdbPairing.Outcome.NOT_STARTED));
+		for (AdbPairing.State s : AdbPairing.State.values()) {
+			if (s != AdbPairing.State.DONE) {
+				assertEquals(s.name(), 0, AdbPairing.outcomeNotice(s, AdbPairing.Outcome.NO_GRANT));
+			}
+		}
 	}
 }

@@ -29,9 +29,23 @@ final class YoutubeFullscreenHostAdapter implements YoutubeFullscreenCoordinator
 	}
 
 	private boolean canEnterFullscreen(MainActivityDelegate activity) {
-		return activity.isHostResumed() && engine.isCurrentEngine() &&
-				engine.isYoutubeActive(activity);
+		boolean resumed = activity.isHostResumed();
+		boolean current = engine.isCurrentEngine();
+		boolean active = engine.isYoutubeActive(activity);
+		if (resumed && current && active) return true;
+		// To the app's log: why fullscreen did nothing. The same reason not more often than every 5 min.
+		String why = "resumed=" + resumed + " player=" + current + " shown=" + active;
+		long now = android.os.SystemClock.uptimeMillis();
+		if (!why.equals(xfRefusedWhy) || (now - xfRefusedTime > 300_000L)) {
+			xfRefusedWhy = why;
+			xfRefusedTime = now;
+			me.aap.fermata.xf.XfLog.i("xfYt", "fullscreen refused, " + why);
+		}
+		return false;
 	}
+
+	private String xfRefusedWhy;
+	private long xfRefusedTime;
 
 	@Override
 	public boolean canEnterFullscreen() {

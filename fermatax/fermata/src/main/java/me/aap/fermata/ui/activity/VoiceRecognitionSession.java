@@ -55,6 +55,8 @@ final class VoiceRecognitionSession implements RecognitionListener,
 	private MediaEngine pausedEngine;
 	private PlayableItem pausedItem;
 	private boolean destroyed;
+	/** The listening card was asked to show (onReadyForSpeech). */
+	private boolean menuShown;
 
 	VoiceRecognitionSession(MainActivityDelegate activity, Promise<List<String>> promise,
 			boolean textInput, boolean adaptiveAllowed, boolean selectionMode) {
@@ -112,6 +114,14 @@ final class VoiceRecognitionSession implements RecognitionListener,
 		activity.clearVoiceRecognitionSession(this);
 	}
 
+	/** Stopped by its caller: the microphone off, the promise cancelled, its listening card (if shown) closed. */
+	void stop() {
+		if (destroyed) return;
+		boolean shown = menuShown;
+		destroy();
+		if (shown) activity.hideActiveMenu();
+	}
+
 	void applyCommandOutcome(VoiceCommandOutcome outcome) {
 		if ((outcome != null) && outcome.shouldKeepPaused()) clearPausedPlayback();
 	}
@@ -131,6 +141,7 @@ final class VoiceRecognitionSession implements RecognitionListener,
 	public void onReadyForSpeech(Bundle params) {
 		if (!isCurrent()) return;
 		controller.onReadyForSpeech(generation);
+		menuShown = true;
 		activity.getContextMenu().show(builder -> {
 			if (!isCurrent()) return;
 			Context context = activity.getContext();

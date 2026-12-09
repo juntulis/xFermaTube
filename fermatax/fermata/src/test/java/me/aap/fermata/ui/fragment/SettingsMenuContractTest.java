@@ -69,9 +69,6 @@ public class SettingsMenuContractTest {
 		String source = source("PlaybackPrefsBuilder.java");
 		assertFalse(source.contains("R.string.subtitles"));
 		assertFalse(source.contains("addSubtitlePrefs"));
-
-		String settings = source("SettingsFragment.java");
-		assertTrue(settings.contains("PlaybackPrefsBuilder.add(a, set, mediaPrefs"));
 	}
 
 	@Test
@@ -80,11 +77,11 @@ public class SettingsMenuContractTest {
 		String backup = source("SettingsBackupManager.java");
 		String stateStore = mainSource("me/aap/fermata/backup/AndroidBackupStateStore.java");
 
+		// xFermaTube: Help & diagnostics has the app log, the reports and detailed diagnostics
 		assertTrue(settings.contains("R.string.detailed_diagnostics"));
-		assertTrue(settings.contains("R.string.vehicle_key_test"));
-		assertTrue(settings.contains("KeyBindingPrefsBuilder.add(set);"));
-		assertTrue(settings.contains("R.string.export_diagnostic_report"));
-		assertTrue(settings.contains("R.string.clear_diagnostic_data"));
+		assertTrue(settings.contains("XfLog.show(a)"));
+		assertTrue(settings.contains("XfSetupPage.copyReport(ctx)"));
+		assertTrue(settings.contains("phoneAppsPrefsBuilder.addHelpRows(help)"));
 		assertFalse(settings.contains("VoicePrefsBuilder.add"));
 		assertFalse(settings.contains("DashboardPrefsBuilder.add"));
 		assertFalse(settings.contains("R.string.other"));
@@ -95,16 +92,27 @@ public class SettingsMenuContractTest {
 	}
 
 	@Test
-	public void singleLargePageStructureWithSectionHeaders() throws Exception {
+	public void phoneSettingsGroupsInDemoOrder() throws Exception {
 		String settings = source("SettingsFragment.java");
-		assertTrue(settings.contains("addSectionHeader(set, ctx, R.string.interface_prefs);"));
-		assertTrue(settings.contains("addSectionHeader(set, ctx, R.string.playback_settings);"));
-		assertTrue(settings.contains("addSectionHeader(set, ctx, R.string.addons);"));
-		assertTrue(settings.contains("addSectionHeader(set, ctx, R.string.readiness_title);"));
-		assertTrue(settings.contains("addSectionHeader(set, ctx, R.string.diagnostics);"));
-		assertTrue(settings.contains("addSectionHeader(set, ctx, R.string.backup_restore);"));
-		assertFalse(settings.contains("set.subSet(o -> o.title = R.string.interface_prefs)"));
-		assertFalse(settings.contains("set.subSet(o -> o.title = R.string.playback_settings)"));
+		String[] groups = {"R.string.xf_set_sec_sound, XfSettingsMarks.ORANGE",
+				"R.string.xf_set_sec_youtube, XfSettingsMarks.RED", "R.string.xf_set_sec_car_screen, XfSettingsMarks.BLUE",
+				"R.string.xf_set_sec_features, XfSettingsMarks.VIOLET",
+				"R.string.xf_set_sec_connection, XfSettingsMarks.TEAL", "R.string.xf_set_sec_app, XfSettingsMarks.GRAY"};
+		int phone = settings.indexOf("private void addXfPhoneSettings(");
+		int last = phone;
+		for (String g : groups) {
+			int at = settings.indexOf("addSectionHeader(set, ctx, " + g + ");", last);
+			assertTrue(g, at > last);
+			last = at;
+		}
+		// The status card comes before every group; the old flat Fermata sections are gone
+		assertTrue(settings.contains("set.subSet(page::statusCard)"));
+		assertFalse(settings.contains("R.string.interface_prefs"));
+		assertFalse(settings.contains("R.string.playback_settings"));
+		assertFalse(settings.contains("ReadinessPrefsBuilder"));
+		// One side setting: the car menu's edge, mirrored to the phone's nav bar in Android Auto
+		assertFalse(settings.contains("R.string.nav_bar_pos"));
+		assertTrue(settings.contains("MainActivityPrefs.NAV_BAR_POS_AA"));
 	}
 
 	@Test

@@ -93,36 +93,9 @@ final class InterfacePrefsBuilder {
 			o.valuesMap = new int[]{NavBarView.POSITION_LEFT, NavBarView.POSITION_RIGHT};
 		});
 
-		if (xf && BuildConfig.AUTO) set.addListPref(o -> {
-			int[] pct = {70, 80, 90, 100, 110, 120, 130, 150};
-			o.store = store;
-			o.pref = MainActivityPrefs.XF_CAR_CONTROLS_SIZE;
-			o.title = R.string.xf_car_controls_size;
-			o.icon = R.drawable.xf_ic_fullscreen;
-			o.subtitle = R.string.xf_car_controls_size_sub;
-			o.formatSubtitle = true;
-			o.removeDefault = false;
-			String auto = activity.getContext().getString(R.string.xf_car_controls_size_auto);
-			o.stringValues = new String[pct.length];
-			for (int i = 0; i < pct.length; i++) o.stringValues[i] = (pct[i] == 100) ? auto : (pct[i] + " %");
-			o.valuesMap = pct;
-		});
+		if (xf && BuildConfig.AUTO) addXfControlsSize(activity, set);
 
-		normalizeLocale(store);
-		set.addListPref(o -> {
-			o.store = store;
-			o.pref = MainActivityPrefs.LOCALE;
-			o.title = R.string.lang;
-			if (xf) o.icon = R.drawable.xf_ic_language;
-			o.subtitle = R.string.string_format;
-			o.formatSubtitle = true;
-			o.removeDefault = false;
-			o.cmp = String::compareTo;
-			var langs = MainActivityPrefs.Lang.getValues();
-			o.stringValues = CollectionUtils.mapToArray(langs,
-					v -> v.locale.getDisplayName(), String[]::new);
-			o.valuesMap = langs.stream().mapToInt(Enum::ordinal).toArray();
-		});
+		addLanguage(activity, set);
 
 		if (!xf && !activity.isCarActivityNotMirror()) {
 			set.addButton(o -> {
@@ -147,6 +120,90 @@ final class InterfacePrefsBuilder {
 						});
 			});
 		}
+	}
+
+	/**
+	 * xFermaTube Settings → Car screen → Look: day or night colours, the player controls' size and (with the car
+	 * screen's own settings) reduced motion. The nav bar side is not here: the car's Menu edge sets it
+	 * (XfCarPrefsStore).
+	 */
+	static void addXfLook(MainActivityDelegate activity, PreferenceSet set,
+			@androidx.annotation.Nullable me.aap.fermata.xf.XfCarPrefsStore car) {
+		PreferenceStore store = activity.getPrefs();
+		normalizeGlassAppearance(store);
+		set.addListPref(o -> {
+			o.store = store;
+			o.pref = MainActivityPrefs.GLASS_APPEARANCE;
+			o.title = R.string.xf_set_colours;
+			o.icon = R.drawable.xf_ic_dark;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.values = new int[]{R.string.glass_appearance_day, R.string.glass_appearance_night};
+			o.valuesMap = new int[]{MainActivityPrefs.GLASS_APPEARANCE_DAY, MainActivityPrefs.GLASS_APPEARANCE_NIGHT};
+		});
+		if (BuildConfig.AUTO) addXfControlsSize(activity, set);
+		if (car != null) set.addBooleanPref(o -> {
+			o.store = car;
+			o.pref = me.aap.fermata.xf.XfCarPrefsStore.MOTION;
+			o.title = R.string.xf_set_motion;
+			o.subtitle = R.string.xf_set_motion_sub;
+			o.icon = R.drawable.speed;
+		});
+	}
+
+	/** The Look row's summary: "Night · player controls 100 % · full motion". */
+	static String xfLookSummary(MainActivityDelegate activity, @androidx.annotation.Nullable me.aap.fermata.xf.XfCarPrefsStore car) {
+		Context ctx = activity.getContext();
+		PreferenceStore store = activity.getPrefs();
+		String colours = ctx.getString((store.getIntPref(MainActivityPrefs.GLASS_APPEARANCE) ==
+				MainActivityPrefs.GLASS_APPEARANCE_DAY) ? R.string.glass_appearance_day : R.string.glass_appearance_night);
+		String size = BuildConfig.AUTO ? controlsSizeText(ctx, store.getIntPref(MainActivityPrefs.XF_CAR_CONTROLS_SIZE)) :
+				ctx.getString(R.string.xf_car_controls_size_auto);
+		String motion = ctx.getString(((car != null) && car.getBooleanPref(me.aap.fermata.xf.XfCarPrefsStore.MOTION)) ?
+				R.string.xf_set_motion_reduced : R.string.xf_set_motion_full);
+		return ctx.getString(R.string.xf_set_look_sum, colours, size, motion);
+	}
+
+	private static String controlsSizeText(Context ctx, int pct) {
+		return (pct == 100) ? ctx.getString(R.string.xf_car_controls_size_auto) : (pct + " %");
+	}
+
+	private static void addXfControlsSize(MainActivityDelegate activity, PreferenceSet set) {
+		PreferenceStore store = activity.getPrefs();
+		set.addListPref(o -> {
+			int[] pct = {70, 80, 90, 100, 110, 120, 130, 150};
+			o.store = store;
+			o.pref = MainActivityPrefs.XF_CAR_CONTROLS_SIZE;
+			o.title = R.string.xf_car_controls_size;
+			o.icon = R.drawable.xf_ic_fullscreen;
+			o.subtitle = R.string.xf_car_controls_size_sub;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.stringValues = new String[pct.length];
+			for (int i = 0; i < pct.length; i++) o.stringValues[i] = controlsSizeText(activity.getContext(), pct[i]);
+			o.valuesMap = pct;
+		});
+	}
+
+	/** The language list (xFermaTube: Settings → App → Language). */
+	static void addLanguage(MainActivityDelegate activity, PreferenceSet set) {
+		PreferenceStore store = activity.getPrefs();
+		boolean xf = me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY;
+		normalizeLocale(store);
+		set.addListPref(o -> {
+			o.store = store;
+			o.pref = MainActivityPrefs.LOCALE;
+			o.title = R.string.lang;
+			if (xf) o.icon = R.drawable.xf_ic_language;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.cmp = String::compareTo;
+			var langs = MainActivityPrefs.Lang.getValues();
+			o.stringValues = CollectionUtils.mapToArray(langs,
+					v -> v.locale.getDisplayName(), String[]::new);
+			o.valuesMap = langs.stream().mapToInt(Enum::ordinal).toArray();
+		});
 	}
 
 	static void manageLocationAccess(MainActivityDelegate activity, Runnable onChanged) {

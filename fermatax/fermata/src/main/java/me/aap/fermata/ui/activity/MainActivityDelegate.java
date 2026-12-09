@@ -288,11 +288,14 @@ public class MainActivityDelegate extends ActivityDelegate
 		init();
 
 		AddonManager.get().onActivityCreate(this);
-		// One question per start: the install source first,
-		// then the microphone, then updates
-		if (!me.aap.fermata.xf.XfInstallFix.checkAtStartup(this) &&
-				!xfAskMicrophoneOnPhone()) {
-			me.aap.fermata.xf.XfUpdate.checkAtStartup(this);
+		// One question per start: the install source first, then the guided car setup (first launch, or a
+		// required item turned red), then updates. The microphone, weather and calls are setup rows now.
+		// When the guided setup is due it has the install row too: the plain "Fix now" question is then
+		// left out (a reinstall's result is still shown first), so the setup opens in this same launch.
+		boolean setupDue = xfSetupDue();
+		if (!me.aap.fermata.xf.XfInstallFix.checkAtStartup(this, setupDue)) {
+			if (setupDue) xfOpenSetup();
+			else me.aap.fermata.xf.XfUpdate.checkAtStartup(this);
 		}
 
 		// Permissions are requested by the feature that needs them. In particular, an Android
@@ -406,33 +409,140 @@ public class MainActivityDelegate extends ActivityDelegate
 		}
 	}
 
+	// An XF_OPEN target (e.g. the car sound notification) was opened: the startup setup must not cover it.
+	private boolean xfOpenRequested;
+
 	/**
-	 * xFermaTube: auto sync measures the audio delay with the phone microphone. Android Auto cannot
-	 * show a runtime-permission dialog, so the permission is explained and requested once when the
-	 * app is opened on the phone. Never runs on the car screen.
+	 * xFermaTube: the guided car setup (Settings → Car setup) opens on the phone at the first launch and
+	 * whenever a required item turned red since it was last shown. It replaces the old startup dialogs
+	 * (microphone, weather and calls), which are rows of the setup now. Never runs on the car screen.
 	 */
-	private boolean xfAskMicrophoneOnPhone() {
-		if (!me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY || isCarActivity()) return false;
-		if (getPrefs().getBooleanPref(MainActivityPrefs.XF_MIC_ASKED)) return false;
-		if (androidx.core.content.ContextCompat.checkSelfPermission(getContext(), permission.RECORD_AUDIO) ==
-				PERMISSION_GRANTED) return false;
+	private boolean xfSetupDue() {
+		if (!me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY || !me.aap.fermata.xf.XfSetupProbe.offered(isCarActivity())) {
+			return false;
+		}
+		try {
+			return me.aap.fermata.xf.XfSetupProbe.dueAtStart(getContext());
+		} catch (RuntimeException ex) {
+			Log.e(ex, "Car setup check failed");
+			return false;
+		}
+	}
+
+	private void xfOpenSetup() {
+		// After the root page is shown (onActivityCreate shows it below)
+		getHandler().post(() -> {
+			if (xfOpenRequested) return;
+			xfOpenSettings(me.aap.fermata.xf.XfSetupPage.OPEN_GUIDED);
+		});
+	}
+
+	/**
+	 * Opens Settings at a page: {@link me.aap.fermata.xf.XfSetupPage#OPEN_CHECK},
+	 * {@link me.aap.fermata.xf.XfSetupPage#OPEN_GUIDED} or {@link me.aap.fermata.xf.XfSetupPage#OPEN_CAR_SOUND}.
+	 */
+	/** xFermata car UI: where Back from Settings' root page returns (set when the car UI opens Settings). */
+	@Nullable
+	private java.util.function.BooleanSupplier xfSettingsReturn;
+
+	public void xfSetSettingsReturn(@Nullable java.util.function.BooleanSupplier r) {
+		xfSettingsReturn = r;
+	}
+
+	/** Back at Settings' root: returns to the screen Settings was opened from; false if there is none. */
+	public boolean xfReturnFromSettings() {
+		java.util.function.BooleanSupplier r = xfSettingsReturn;
+		xfSettingsReturn = null;
+		return (r != null) && r.getAsBoolean();
+	}
+
+	public void xfOpenSettings(String target) {
+		if ((target == null) || isCarActivity()) return;
+		if (!me.aap.fermata.xf.XfSetupPage.OPEN_GUIDED.equals(target)) xfOpenRequested = true;
+		// Posted: during start-up the root page is shown first, and this target lands on top of it
 		getHandler().post(() -> {
 			try {
-				createDialogBuilder()
-						.setTitle(R.string.xf_mic_title)
-						.setMessage(R.string.xf_mic_message)
-						.setNegativeButton(R.string.xf_mic_later, (d, w) ->
-								getPrefs().applyBooleanPref(MainActivityPrefs.XF_MIC_ASKED, true))
-						.setPositiveButton(R.string.xf_mic_allow, (d, w) -> {
-							getPrefs().applyBooleanPref(MainActivityPrefs.XF_MIC_ASKED, true);
-							getAppActivity().checkPermissions(permission.RECORD_AUDIO).onFailure(err ->
-									Log.e(err, "Failed to request RECORD_AUDIO permission"));
-						}).show();
+				hideActiveMenu();
+				BodyLayout body = getBody();
+				if (!body.isFrameMode()) body.setMode(BodyLayout.Mode.FRAME);
+				setActiveNavItemId(R.id.settings_fragment);
+				showFragment(R.id.settings_fragment, target);
 			} catch (RuntimeException ex) {
-				Log.e(ex, "Failed to show the microphone dialog");
+				Log.e(ex, "Failed to open Settings at ", target);
 			}
 		});
-		return true;
+	}
+
+	/**
+	 * Weather that follows the car (XfWeatherSetup: chosen instead of a typed city), one step at a time: the
+	 * approximate location (system dialog), then "Allow all the time" (Android 11+ answers that request with the
+	 * app's location page). Once Android no longer shows its dialog, App info opens with the path to tap instead of
+	 * failing silently. Asked only here: a driver who types a city is never asked for location.
+	 *
+	 * @param next runs when this is done or declined (main thread); not after the driver is sent to App info
+	 */
+	public void xfSetUpWeather(Runnable next) {
+		Context ctx = getContext();
+		var app = getAppActivity();
+		if (app == null) return;
+		String coarse = permission.ACCESS_COARSE_LOCATION;
+		if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, coarse) != PERMISSION_GRANTED) {
+			if (!me.aap.fermata.xf.XfSettingsLinks.canAsk(ctx, coarse)) {
+				me.aap.fermata.xf.XfSettingsLinks.openLocationPage(ctx);
+				return;
+			}
+			me.aap.fermata.xf.XfSettingsLinks.markAsked(ctx, coarse);
+			app.checkPermissions(coarse).onCompletion((r, e) -> getHandler().post(() -> {
+				if (xfRequestGone(e)) return;
+				if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, coarse) == PERMISSION_GRANTED) {
+					xfSetUpWeather(next);
+				} else {
+					next.run();
+				}
+			}));
+		} else if (!xfHasWeatherLocation(ctx)) {
+			String background = permission.ACCESS_BACKGROUND_LOCATION;
+			if (!me.aap.fermata.xf.XfSettingsLinks.canAsk(ctx, background)) {
+				me.aap.fermata.xf.XfSettingsLinks.openLocationPage(ctx);
+				return;
+			}
+			me.aap.fermata.xf.XfSettingsLinks.markAsked(ctx, background);
+			// Android 11+ answers this request with the app's location page ("Allow all the time").
+			app.checkPermissions(background).onCompletion((r, e) -> getHandler().post(() -> {
+				if (xfRequestGone(e)) return;
+				if (!xfHasWeatherLocation(ctx)) {
+					android.widget.Toast.makeText(ctx, R.string.xf_link_background_missing,
+							android.widget.Toast.LENGTH_LONG).show();
+				}
+				next.run();
+			}));
+		} else {
+			next.run();
+		}
+	}
+
+	/**
+	 * The request was cancelled (rotation, another request) or this screen is gone: the walk stops here, so an
+	 * old screen never shows a dialog or opens a settings page.
+	 */
+	private boolean xfRequestGone(Throwable err) {
+		if (err != null) return true;
+		var app = getAppActivity();
+		return (app == null) || (app.getContext() instanceof android.app.Activity act &&
+				(act.isFinishing() || act.isDestroyed()));
+	}
+
+	public static boolean xfHasWeatherLocation(Context ctx) {
+		return androidx.core.content.ContextCompat.checkSelfPermission(ctx, permission.ACCESS_COARSE_LOCATION) ==
+				// A build without the background permission (-PNO_BACKGROUND_LOCATION) can't ask for more.
+				PERMISSION_GRANTED && (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
+				!me.aap.fermata.BuildConfig.TRIP_BACKGROUND_SUPPORTED ||
+				androidx.core.content.ContextCompat.checkSelfPermission(ctx, permission.ACCESS_BACKGROUND_LOCATION) ==
+						PERMISSION_GRANTED);
+	}
+
+	public static boolean xfHasNotificationAccess(Context ctx) {
+		return me.aap.fermata.ui.control.PhoneReadiness.hasNotificationListenerCheck(ctx);
 	}
 
 	public void showPrimaryRoot() {
@@ -964,6 +1074,7 @@ public class MainActivityDelegate extends ActivityDelegate
 	@Nullable
 	@Override
 	public ActivityFragment showFragment(int id, Object input) {
+		if (id != R.id.settings_fragment) xfSettingsReturn = null; // Settings left some other way
 		int fromId = ID_NULL;
 		try {
 			fromId = getActiveFragmentId();
@@ -1211,6 +1322,11 @@ public class MainActivityDelegate extends ActivityDelegate
 
 	public FutureSupplier<List<String>> startSpeechRecognizer(String locale, boolean textInput) {
 		return voiceInteraction.startSpeechRecognizer(locale, textInput);
+	}
+
+	/** Stops a dictation started with startSpeechRecognizer: the microphone off, its result dropped. */
+	public void stopSpeechRecognizer() {
+		voiceInteraction.stopSpeechRecognizer();
 	}
 
 	boolean isCurrentVoiceRecognitionSession(VoiceRecognitionSession session) {

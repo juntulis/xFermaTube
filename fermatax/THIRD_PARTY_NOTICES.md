@@ -39,6 +39,26 @@ release must supply its complete corresponding app/dependency source and require
 installation information; these notices do not claim that future distribution is
 already compliant.
 
+## Android Projection engine: AARE `aap`
+
+- Source: prototux/AARE, https://github.com/prototux/AARE, commit
+  `04030d190b28b90d130eeb1f62296289e3654ca1` (2026-11-25), license GPL-3.0.
+- Copied: the `aap` module (pure Kotlin/JVM phone-side Android Auto protocol engine: framing,
+  channels, service discovery, protocol buffer definitions, tests and head-unit simulator) into
+  `aap/`, package `net.prototux.aare.aap` kept unchanged. Local change: build script adapted to
+  this project's Gradle setup.
+- Credits: AARE authors and contributors.
+- Ported from AARE's Android layer (`app`, same commit) into `projection/`, package
+  `me.aap.fermata.projection`:
+  - `car/ProjectionLayout.kt` → `ProjectionLayout.kt` (unchanged);
+  - `car/TouchMapper.kt` → `TouchMapper.kt` (per-car touch calibration left out);
+  - `transport/LocalSocketTransport.kt`, `transport/UsbAccessoryTransport.kt` (unchanged apart from package);
+  - `video/VideoEncoder.kt` (Android `Log` instead of the session log);
+  - `video/ProjectionDisplay.kt` (plain Android Views instead of Compose);
+  - the adb part of `transport/TcpServer.kt` → `transport/AdbHeadUnitServer.kt`;
+  - `car/CarSession.kt` → `ProjectionSession.kt`: a reduced rewrite (video and touch only) that
+    keeps AARE's service selection, video configuration choice and encoder wiring.
+
 ## Xtream References
 
 ### zGrav/xtream-iptv-player

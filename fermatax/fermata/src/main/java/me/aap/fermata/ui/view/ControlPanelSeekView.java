@@ -156,6 +156,8 @@ public class ControlPanelSeekView extends AppCompatSeekBar {
 		if (width <= 0) width = getWidth();
 		int buttonSize = ControlPanelGeometryPolicy.getTransportButtonSize(width,
 				startPercent, endPercent, defaultSize, TRANSPORT_COUNT);
+		// xFermaTube: siauroje juostoje ⏮⏪⏯⏩⏭ savo eilėje – pilno aukščio, nesitraukia
+		if (panel.xfTransportOwnRow()) buttonSize = panel.xfTransportOwnRowHeight();
 		int padding = ControlPanelGeometryPolicy.getTransportPadding(
 				buttonSize, defaultTransportPadding);
 		int topMargin = ControlPanelGeometryPolicy.getTransportTopMargin(

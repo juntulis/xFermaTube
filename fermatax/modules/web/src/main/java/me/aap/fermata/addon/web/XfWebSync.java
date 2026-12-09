@@ -31,7 +31,8 @@ import me.aap.utils.log.Log;
  * every Web page as its starting value.
  */
 public final class XfWebSync {
-	private static final String PREFS = "xf_sync";
+	private static final String PREFS = me.aap.fermata.xf.XfSyncPrefs.PREFS;
+	private static final String PROJ = me.aap.fermata.xf.XfSyncPrefs.PROJ;
 	private static final int MAX_ARG = 32;      // "wifi;3000;-500" and "11.5;ask" are much shorter
 	private static final int MAX_LOG = 400;
 	private static final long STATE_GAP_MS = 500;
@@ -39,6 +40,9 @@ public final class XfWebSync {
 	private static String selectScript;
 	private static String shiftScript;
 	private static long stateAt;
+	/** Every web view made (YouTube's too), main thread: see {@link #track(FermataWebView)}. */
+	private static final java.util.WeakHashMap<FermataWebView, Boolean> views = new java.util.WeakHashMap<>();
+	private static boolean listening;
 
 	private XfWebSync() {
 	}
@@ -167,10 +171,15 @@ public final class XfWebSync {
 		return b.toString();
 	}
 
-	/** "phone": not on the car screen; "usb": Android Auto over the cable; "wifi": wireless. */
+	/**
+	 * "phone": not on the car screen; "usb": Android Auto over the cable; "wifi": wireless;
+	 * "proj": xFermaTube Projection (the app sends picture and sound itself: its own delays, and
+	 * there the sound can wait, see XfSoundDelay).
+	 */
 	public static String connection(Context context) {
 		try {
 			if (!MainActivityDelegate.get(context).isCarActivity()) return "phone";
+			if (me.aap.fermata.auto.AutomotiveConnectionState.get().isOwnProjection()) return PROJ;
 			Context ctx = context.getApplicationContext();
 			android.hardware.usb.UsbManager usb =
 					(android.hardware.usb.UsbManager) ctx.getSystemService(Context.USB_SERVICE);
@@ -220,7 +229,7 @@ public final class XfWebSync {
 		if (selectScript == null) selectScript = asset(v.getContext(), "xf-select.js");
 		if (selectScript != null) v.evaluateJavascript(selectScript, null);
 		String conn = connection(v.getContext());
-		if (!"usb".equals(conn) && !"wifi".equals(conn)) return;
+		if (!"usb".equals(conn) && !"wifi".equals(conn) && !PROJ.equals(conn)) return;
 		String js = script(v.getContext());
 		if (js == null) return;
 		v.evaluateJavascript("window.__xfWeb=true;window.__xfConn='" + conn + "';window.__xfBadge=" +
@@ -255,7 +264,7 @@ public final class XfWebSync {
 	static int shiftMs(FermataWebView v) {
 		if (!isBrowser(v) || !onCar(v)) return -1;
 		String conn = connection(v.getContext());
-		if (!"usb".equals(conn) && !"wifi".equals(conn)) return -1;
+		if (!"usb".equals(conn) && !"wifi".equals(conn) && !PROJ.equals(conn)) return -1;
 		SharedPreferences p = prefs();
 		if (!p.contains("d_" + conn)) return -1;
 		return Math.max(0, Math.min(3000, p.getInt("d_" + conn, 0)));
@@ -321,6 +330,11 @@ public final class XfWebSync {
 	 * constant (k: the page's sound reaches the microphone this much later than the app's own sync
 	 * signal; it belongs to the phone, so another connection's value is used until this one has its own).
 	 */
+	/** For YouTube's page on the projection: "window.__xfSeed=…;" (its delay may have changed off the page). */
+	public static String projectionSeedJs(String conn) {
+		return PROJ.equals(conn) ? "window.__xfSeed=" + seed(conn) + ";" : "";
+	}
+
 	private static String seed(String conn) {
 		SharedPreferences p = prefs();
 		Integer k = p.contains("k_" + conn) ? Integer.valueOf(p.getInt("k_" + conn, 0)) : null;
@@ -343,26 +357,67 @@ public final class XfWebSync {
 	 */
 	public static void saveState(String data, String conn) {
 		if ((data == null) || (data.length() > MAX_ARG) || (conn == null)) return;
-		if (!"usb".equals(conn) && !"wifi".equals(conn) && !"phone".equals(conn)) return;
-		long now = SystemClock.elapsedRealtime();
-		if (now - stateAt < STATE_GAP_MS) return;
+		boolean proj = PROJ.equals(conn);
+		if (!"usb".equals(conn) && !"wifi".equals(conn) && !"phone".equals(conn) && !proj) return;
 		String[] s = data.split(";", 5);
 		if (((s.length != 3) && (s.length != 4)) || !conn.equals(s[0])) return;
+		int min = proj ? -me.aap.fermata.xf.XfSoundDelay.MAX_MS : 0;
+		// Projection: below zero the sound waits instead of the picture. At once (the user is
+		// tuning by ear); only the saving below is limited in rate.
+		if (proj) {
+			try {
+				int d = Integer.parseInt(s[1]);
+				if ((d < min) || (d > 3000)) return;
+				me.aap.fermata.xf.XfSoundDelay.set(FermataApplication.get(), Math.max(0, -d));
+			} catch (NumberFormatException ignore) {
+				return;
+			}
+		}
+		long now = SystemClock.elapsedRealtime();
+		if (!proj && (now - stateAt < STATE_GAP_MS)) return;
 		try {
 			int d = Integer.parseInt(s[1]);
 			int o = Integer.parseInt(s[2]);
-			if ((d < 0) || (d > 3000) || (o < -500) || (o > 500)) return;
+			if ((d < min) || (d > 3000) || (o < -500) || (o > 500)) return;
 			Integer c = (s.length == 4) ? Integer.valueOf(Integer.parseInt(s[3])) : null;
 			if ((c != null) && ((c < -500) || (c > 500))) return;
 			SharedPreferences p = prefs();
 			if (p.contains("d_" + conn) && (p.getInt("d_" + conn, 0) == d) && (p.getInt("o_" + conn, 0) == o) &&
 					((c == null) || (p.contains("k_" + conn) && (p.getInt("k_" + conn, 0) == c))))
 				return;
-			stateAt = now;
+			if (!proj) stateAt = now;
 			SharedPreferences.Editor e = p.edit().putInt("d_" + conn, d).putInt("o_" + conn, o);
 			if (c != null) e.putInt("k_" + conn, c);
 			e.apply();
 		} catch (NumberFormatException ignore) {
+		}
+	}
+
+	/**
+	 * A web view was made (main thread). A projection delay set on the car screen (XfSyncPrefs, the
+	 * dashboard's −/+) then reaches its page at once, as if set with ⏱ there: the page applies it,
+	 * keeps it and reports it back (saveState).
+	 */
+	static void track(FermataWebView v) {
+		views.put(v, Boolean.TRUE);
+		if (listening) return;
+		listening = true;
+		me.aap.fermata.xf.XfSyncPrefs.addProjectionListener(XfWebSync::projectionDelayChanged);
+	}
+
+	private static void projectionDelayChanged(int ms) {
+		for (FermataWebView v : new java.util.ArrayList<>(views.keySet())) {
+			if ((v == null) || !onCar(v)) continue;
+			try {
+				// Only a page whose sync runs for the projection (its range goes below zero there). The page on
+				// screen takes it as set by hand with ⏱ (stops auto's steps, keeps a site's own delay); others
+				// just start from it.
+				String call = v.isShown() ? "x.manual?x.manual(" + ms + "):x.set(" + ms + ")" : "x.set(" + ms + ")";
+				v.evaluateJavascript("(function(){var x=window.__xfDelay;if(window.__xfConn==='" + PROJ +
+						"'&&x)" + call + ";})()", null);
+			} catch (RuntimeException ex) {
+				Log.d(ex, "xF projection delay");
+			}
 		}
 	}
 

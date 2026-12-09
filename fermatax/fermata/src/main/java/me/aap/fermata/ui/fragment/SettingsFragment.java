@@ -3,15 +3,23 @@ package me.aap.fermata.ui.fragment;
 import static me.aap.fermata.media.pref.MediaPrefs.SUB_LANG;
 import static me.aap.fermata.media.pref.MediaPrefs.SUB_SIZE;
 import static me.aap.utils.ui.UiUtils.ID_NULL;
-import me.aap.utils.ui.UiUtils;
+
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -22,9 +30,13 @@ import androidx.core.graphics.ColorUtils;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.ArrayList;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.function.BooleanSupplier;
 
 import me.aap.fermata.BuildConfig;
@@ -33,19 +45,23 @@ import me.aap.fermata.R;
 import me.aap.fermata.addon.AddonInfo;
 import me.aap.fermata.addon.AddonManager;
 import me.aap.fermata.addon.AddonRegistry;
-import me.aap.fermata.media.audio.AudioEffectsDraft;
-import me.aap.fermata.media.audio.AudioEffectsProfile;
-import me.aap.fermata.media.audio.AudioEffectsProfileRepository;
+import me.aap.fermata.addon.FermataAddon;
 import me.aap.fermata.media.lib.MediaLib;
-import me.aap.fermata.media.pref.BrowsableItemPrefs;
 import me.aap.fermata.media.pref.MediaLibPrefs;
-import me.aap.fermata.media.pref.MediaPrefs;
 import me.aap.fermata.pref.DiagnosticsPreferences;
 import me.aap.fermata.ui.activity.MainActivityDelegate;
 import me.aap.fermata.ui.activity.MainActivityListener;
 import me.aap.fermata.ui.activity.MainActivityPrefs;
 import me.aap.fermata.ui.carapps.CarAppsFeature;
 import me.aap.fermata.util.Utils;
+import me.aap.fermata.xf.XfCarPrefKeys;
+import me.aap.fermata.xf.XfCarPrefsStore;
+import me.aap.fermata.xf.XfConfig;
+import me.aap.fermata.xf.XfSettingsMarks;
+import me.aap.fermata.xf.XfSetupPage;
+import me.aap.fermata.xf.XfSyncPrefs;
+import me.aap.fermata.xf.XfSyncSettings;
+import me.aap.utils.function.Consumer;
 import me.aap.utils.function.IntSupplier;
 import me.aap.utils.misc.ChangeableCondition;
 import me.aap.utils.pref.PrefCondition;
@@ -53,8 +69,15 @@ import me.aap.utils.pref.PreferenceSet;
 import me.aap.utils.pref.PreferenceStore;
 import me.aap.utils.pref.PreferenceStore.Pref;
 import me.aap.utils.pref.PreferenceViewAdapter;
+import me.aap.utils.ui.UiUtils;
+import me.aap.utils.ui.view.DialogBuilder;
+import me.aap.utils.ui.view.NavBarView;
 
 /**
+ * xFermaTube Settings (docs/proto/settings-regroup.html): the car setup status card on top, then the groups Sound &amp;
+ * picture, YouTube, Car screen, Car features, Connection and App, each a few rows that open their own page. In the car
+ * (Android Auto's "App settings") only what can be changed there is shown.
+ *
  * @author Andrey Pavlenko
  */
 public class SettingsFragment extends MainActivityFragment
@@ -64,15 +87,23 @@ public class SettingsFragment extends MainActivityFragment
 	private MainActivityDelegate activityDelegate;
 	private boolean viewActive;
 	private long viewGeneration;
-	private DiagnosticsPreferences diagnosticsPreferences;
-	private AudioEffectsDraft audioEffectsDraft;
-	private AudioEffectsProfileRepository audioEffectsProfiles;
-	@Nullable
-	private ReadinessPrefsBuilder readinessPrefsBuilder;
 	@Nullable
 	private PhoneAppsPrefsBuilder phoneAppsPrefsBuilder;
 	@Nullable
 	private PreferenceSet phoneAppsSet;
+	/** Settings → Car setup (and the guided setup, the same page): the status card on top of the phone settings. */
+	@Nullable
+	private XfSetupPage xfSetup;
+	@Nullable
+	private PreferenceSet xfSetupSet;
+	/** A page to open once the list is built (XfSetupPage.OPEN_*), from an intent or the startup check. */
+	@Nullable
+	private String xfPendingOpen;
+	/** The car screen's settings (xf_projection): held here, the store keeps its listeners weakly. */
+	@Nullable
+	private XfCarPrefsStore xfCarStore;
+	/** Pages built again each time they are shown, so they show what was changed elsewhere (a system page, the car). */
+	private final Map<PreferenceSet, Consumer<PreferenceSet>> xfPages = new WeakHashMap<>();
 
 	@Override
 	public int getFragmentId() {
@@ -85,7 +116,7 @@ public class SettingsFragment extends MainActivityFragment
 			var set = adapter.getPreferenceSet();
 			if (set.getParent() != null) {
 				var o = set.get();
-				return (o.ctitle != null) ? o.ctitle : getResources().getString(o.title);
+				return (o.ctitle != null) ? o.ctitle.toString() : getResources().getString(o.title);
 			}
 		}
 		return getResources().getString(R.string.settings);
@@ -101,9 +132,6 @@ public class SettingsFragment extends MainActivityFragment
 	@Override
 	public void onSaveInstanceState(@NonNull Bundle outState) {
 		if (adapter != null) outState.putInt("id", adapter.getPreferenceSet().getId());
-		if (audioEffectsDraft != null) {
-			outState.putBundle("audio_effects_draft", audioEffectsState(audioEffectsDraft.snapshot()));
-		}
 	}
 
 	@Override
@@ -116,7 +144,6 @@ public class SettingsFragment extends MainActivityFragment
 					(getView() != view)) return;
 			activityDelegate = a;
 			adapter = createAdapter(a);
-			restoreAudioEffectsDraft(state);
 			a.addBroadcastListener(this);
 			a.getPrefs().addBroadcastListener(this);
 
@@ -134,7 +161,42 @@ public class SettingsFragment extends MainActivityFragment
 				PreferenceSet p = adapter.getPreferenceSet().find(state.getInt("id", ID_NULL));
 				if (p != null) adapter.setPreferenceSet(p);
 			}
+			xfApplyPendingOpen();
 		});
+	}
+
+	/**
+	 * xFermaTube: opens a page by name (XfSetupPage.OPEN_*): Check car setup, the guided setup, or Car sound and
+	 * Waze. Kept until the list is built when the fragment is still starting.
+	 */
+	@Override
+	public void setInput(Object input) {
+		if (!(input instanceof String target)) return;
+		xfPendingOpen = target;
+		if (adapter != null) xfApplyPendingOpen();
+	}
+
+	private void xfApplyPendingOpen() {
+		String target = xfPendingOpen;
+		PreferenceViewAdapter ad = adapter;
+		// Not ready: kept, the list being built applies it (onViewCreated)
+		if ((target == null) || (ad == null) || !viewActive) return;
+		xfPendingOpen = null;
+		XfSetupPage page = xfSetup;
+		PreferenceSet setup = xfSetupSet;
+		PreferenceSet open;
+		if (XfSetupPage.OPEN_CAR_SOUND.equals(target)) {
+			open = (phoneAppsSet != null) ? phoneAppsSet : setup;
+			if ((open == setup) && (page != null)) page.setGuided(false);
+		} else if (XfSetupPage.OPEN_GUIDED.equals(target) || XfSetupPage.OPEN_CHECK.equals(target)) {
+			open = setup;
+			if (page != null) page.setGuided(XfSetupPage.OPEN_GUIDED.equals(target));
+		} else {
+			return;
+		}
+		if (open == null) return;
+		discardSelection();
+		ad.setPreferenceSet(open); // the setup page rebuilds itself from the live state as it comes on screen
 	}
 
 	@Override
@@ -170,27 +232,26 @@ public class SettingsFragment extends MainActivityFragment
 		activityDelegate = null;
 		for (AddonPrefsBuilder builder : addonPrefsBuilders) builder.close();
 		addonPrefsBuilders.clear();
-		if (audioEffectsDraft != null) {
-			audioEffectsDraft.discard();
-			audioEffectsDraft.close();
-		}
-		audioEffectsDraft = null;
-		audioEffectsProfiles = null;
 		if (adapter != null) adapter.onDestroy();
 		adapter = null;
-		diagnosticsPreferences = null;
-		if (readinessPrefsBuilder != null) readinessPrefsBuilder.close();
-		readinessPrefsBuilder = null;
 		if (phoneAppsPrefsBuilder != null) phoneAppsPrefsBuilder.close();
 		phoneAppsPrefsBuilder = null;
 		phoneAppsSet = null;
+		xfCarStore = null;
+		xfPages.clear();
+		xfCloseSetup();
+	}
+
+	private void xfCloseSetup() {
+		if (xfSetup != null) xfSetup.close();
+		xfSetup = null;
+		xfSetupSet = null;
 	}
 
 	@Override
 	public void onResume() {
 		super.onResume();
-		if (readinessPrefsBuilder != null) readinessPrefsBuilder.refresh();
-		xfRefreshAccount();
+		xfRefreshShown();
 		refreshAppearance();
 	}
 
@@ -198,29 +259,31 @@ public class SettingsFragment extends MainActivityFragment
 	public void onHiddenChanged(boolean hidden) {
 		super.onHiddenChanged(hidden);
 		if (!hidden) {
-			if (readinessPrefsBuilder != null) readinessPrefsBuilder.refresh();
-			xfRefreshAccount();
+			xfRefreshShown();
 			refreshAppearance();
 		}
 	}
 
-	// xFermaTube: after signing in or out on the phone the account rows must change
-	private boolean xfSignedIn;
+	/**
+	 * Back from a system page, the sign-in or a dialog: the page shown is built again (or, for the main page, its
+	 * summaries read again), so each row shows the new state.
+	 */
+	private void xfRefreshShown() {
+		PreferenceViewAdapter ad = adapter;
+		if ((ad == null) || !viewActive) return;
+		PreferenceSet shown = ad.getPreferenceSet();
+		if ((shown == xfSetupSet) && (xfSetup != null)) {
+			xfSetup.refresh();
+			return;
+		}
+		Consumer<PreferenceSet> builder = xfPages.get(shown);
+		if (builder != null) shown.configure(builder);
+		else ad.notifyDataSetChanged();
+	}
 
-	private void xfRefreshAccount() {
-		MainActivityDelegate a = activityDelegate;
-		View view = getView();
-		if (!me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY || (a == null) || a.isCarActivity() ||
-				(view == null) || (adapter == null) || !isRootPage()) return;
-		if (me.aap.fermata.xf.XfAccount.signedIn() == xfSignedIn) return;
-		RecyclerView listView = view.findViewById(me.aap.utils.R.id.prefs_list_view);
-		if (listView == null) return;
-		for (AddonPrefsBuilder builder : addonPrefsBuilders) builder.close();
-		addonPrefsBuilders.clear();
-		PreferenceViewAdapter old = adapter;
-		adapter = createAdapter(a);
-		listView.setAdapter(adapter);
-		old.onDestroy();
+	/** {@link #xfRefreshShown} later, on the main thread (after a dialog or a system call returns). */
+	private Runnable xfRefreshLater(MainActivityDelegate a) {
+		return () -> a.getHandler().post(this::xfRefreshShown);
 	}
 
 	@Override
@@ -250,11 +313,6 @@ public class SettingsFragment extends MainActivityFragment
 		discardSelection();
 		adapter.setPreferenceSet(p);
 		return true;
-	}
-
-	@Override
-	public void discardSelection() {
-		if (audioEffectsDraft != null) audioEffectsDraft.discard();
 	}
 
 	public static void addDelayPrefs(PreferenceSet set, PreferenceStore store,
@@ -341,291 +399,834 @@ public class SettingsFragment extends MainActivityFragment
 	}
 
 	private PreferenceViewAdapter createAdapter(MainActivityDelegate a) {
-		MediaLibPrefs mediaPrefs = a.getMediaServiceBinder().getLib().getPrefs();
 		PreferenceSet set = new PreferenceSet();
 		Context ctx = a.getContext();
+		boolean phone = !a.isCarActivity();
+		xfPages.clear();
 
-		// xFermaTube: telefone video nerodomi, todėl YouTube čia tik prisijungimui (slapukai bendri su automobiliu)
-		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY && !a.isCarActivity()) {
-			addSectionHeader(set, ctx, R.string.xf_account_section);
-			boolean signedIn = me.aap.fermata.xf.XfAccount.signedIn();
-			xfSignedIn = signedIn;
-			set.addButton(o -> {
-				o.title = signedIn ? R.string.xf_account_switch : R.string.xf_account_sign_in;
-				o.subtitle = signedIn ? R.string.xf_account_signed_in : R.string.xf_account_signed_out;
-				o.icon = R.drawable.xf_ic_account;
-				o.onClick = () -> me.aap.fermata.xf.XfAccount.signIn(a);
-			});
-			if (signedIn) set.addButton(o -> {
-				o.title = R.string.xf_account_sign_out;
-				o.subtitle = R.string.xf_account_sign_out_sub;
-				o.icon = R.drawable.xf_ic_logout;
-				o.onClick = () -> me.aap.fermata.xf.XfAccount.signOut(a);
-			});
-		}
+		// Car setup first, so a problem is seen before anything else
+		if (xfSetupOffered(a)) addXfSetup(a, set, ctx, phone);
 
-		// xFermaTube: garso ir vaizdo sinchronizacija pirma, kad kameros testą būtų lengva rasti
-		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY && (FermataApplication.get().getAddonManager()
-				.getAddon(me.aap.fermata.xf.XfConfig.YOUTUBE_ADDON_CLASS) instanceof
-				me.aap.fermata.xf.XfSyncSettings sync)) {
-			addSectionHeader(set, ctx, R.string.xf_sync_section);
-			sync.xfContributeSyncSettings(ctx, set, a);
-		}
+		FermataAddon yt = FermataApplication.get().getAddonManager().getAddon(XfConfig.YOUTUBE_ADDON_CLASS);
+		XfSyncSettings sync = (yt instanceof XfSyncSettings s) ? s : null;
 
-		// xFermata: YouTube-only – YouTube nustatymai, „Programa“ grupė su submeniu ir versija
-		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY) {
-			addXfYoutubeOnly(a, set, ctx);
-			return new PreferenceViewAdapter(set) {
-				@Override
-				public void setPreferenceSet(PreferenceSet set) {
-					super.setPreferenceSet(set);
-					a.fireBroadcastEvent(FRAGMENT_CONTENT_CHANGED);
-				}
-			};
-		}
-
-		addSectionHeader(set, ctx, R.string.interface_prefs);
-		InterfacePrefsBuilder.add(a, set);
-
-		addSectionHeader(set, ctx, R.string.playback_settings);
-		audioEffectsProfiles = new AudioEffectsProfileRepository(
-				FermataApplication.get().getPreferenceStore());
-		audioEffectsDraft = new AudioEffectsDraft(audioEffectsProfiles);
-		PlaybackPrefsBuilder.add(a, set, mediaPrefs, audioEffectsProfiles, audioEffectsDraft);
-
-		long generation = viewGeneration;
-		BooleanSupplier pageUiActive = () -> viewActive && !isHidden() &&
-				(viewGeneration == generation) && (activityDelegate == a) && isAdded();
-
-		addSectionHeader(set, ctx, R.string.addons);
-		addAddons(a, set, pageUiActive);
-
-		if (ReadinessPrefsBuilder.shouldAdd(a.getRuntimeHostMode())) {
-			addSectionHeader(set, ctx, R.string.readiness_title);
-			readinessPrefsBuilder = new ReadinessPrefsBuilder(a, pageUiActive, this::openPhoneApps);
-			readinessPrefsBuilder.addTo(set);
-		}
-
-		diagnosticsPreferences = new DiagnosticsPreferences(a.getContext());
-		diagnosticsPreferences.disableIfExpired(System.currentTimeMillis());
-		addSectionHeader(set, ctx, R.string.diagnostics);
-		long diagnosticsGeneration = viewGeneration;
-		BooleanSupplier diagnosticsUiActive = () -> viewActive &&
-				(viewGeneration == diagnosticsGeneration) && (activityDelegate == a) && isAdded();
-		set.addBooleanPref(o -> {
-			o.store = diagnosticsPreferences.getStore();
-			o.pref = DiagnosticsPreferences.DETAILED_ENABLED;
-			o.title = R.string.detailed_diagnostics;
-			long remaining = diagnosticsPreferences.getRemainingMillis(System.currentTimeMillis());
-			if (remaining > 0L) {
-				long hours = Math.max(1L, (remaining + 3_599_999L) / 3_600_000L);
-				o.csubtitle = getString(R.string.detailed_diagnostics_sub) + " " +
-						hours + " " + getString(R.string.hours);
-			} else {
-				o.subtitle = R.string.detailed_diagnostics_sub;
-			}
-		});
-		set.addButton(o -> {
-			o.title = R.string.vehicle_key_test;
-			o.subtitle = R.string.vehicle_key_test_sub;
-			o.onClick = () -> SettingsDiagnosticsManager.testVehicleKeys(a, diagnosticsUiActive);
-		});
-		KeyBindingPrefsBuilder.add(set);
-		set.addButton(o -> {
-			o.title = R.string.export_diagnostic_report;
-			o.subtitle = R.string.export_diagnostic_report_sub;
-			o.onClick = () -> SettingsDiagnosticsManager.exportReport(a, diagnosticsUiActive);
-		});
-		if (PhoneAppsPrefsBuilder.shouldAddReport(BuildConfig.AUTO, CarAppsFeature.isSupported(),
-				CarAppsFeature.backend() != null, a.getRuntimeHostMode())) {
-			set.addButton(o -> {
-				o.title = R.string.car_apps_share_report;
-				o.subtitle = R.string.car_apps_share_report_sub;
-				o.onClick = () -> SettingsDiagnosticsManager.sharePhoneAppsReport(a, diagnosticsUiActive);
-			});
-		}
-		set.addButton(o -> {
-			o.title = R.string.clear_diagnostic_data;
-			o.subtitle = R.string.clear_diagnostic_data_sub;
-			o.onClick = () -> SettingsDiagnosticsManager.clear(a, diagnosticsUiActive);
-		});
-
-		if (!a.isCarActivityNotMirror()) {
-			addSectionHeader(set, ctx, R.string.backup_restore);
-			set.addButton(o -> {
-				o.title = R.string.backup_all_data;
-				o.subtitle = R.string.backup_all_data_sub;
-				o.onClick = () -> SettingsBackupManager.backupAllData(a);
-			});
-			set.addButton(o -> {
-				o.title = R.string.restore_backup;
-				o.subtitle = R.string.restore_backup_sub;
-				o.onClick = () -> SettingsBackupManager.restoreBackup(a);
-			});
-
-			addSectionHeader(set, ctx, R.string.about_support);
-			set.addButton(o -> {
-				o.title = R.string.app_version;
-				o.csubtitle = "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")";
-			});
-			set.addButton(o -> {
-				o.title = R.string.support_kofi_title;
-				o.subtitle = R.string.support_kofi_sub;
-				o.icon = R.drawable.coffee;
-				o.onClick = () -> Utils.openUrl(ctx, "https://ko-fi.com/namele55");
-			});
+		if (phone) {
+			addXfPhoneSettings(a, set, ctx, sync);
+		} else {
+			addXfCarSettings(a, set, ctx, sync);
 		}
 
 		return new PreferenceViewAdapter(set) {
 			@Override
-			public void setPreferenceSet(PreferenceSet set) {
-				super.setPreferenceSet(set);
+			public void setPreferenceSet(PreferenceSet s) {
+				// A page built from the live state is built again as it comes on screen (not while it is shown:
+				// configure() itself shows it again)
+				Consumer<PreferenceSet> builder = xfPages.get(s);
+				if ((builder != null) && (getPreferenceSet() != s)) s.configure(builder);
+				super.setPreferenceSet(s);
+				XfSetupPage page = xfSetup;
+				if ((page != null) && (xfSetupSet != null)) page.setOnScreen(s == xfSetupSet);
 				a.fireBroadcastEvent(FRAGMENT_CONTENT_CHANGED);
 			}
 		};
 	}
 
-	private void restoreAudioEffectsDraft(Bundle state) {
-		if ((state == null) || (audioEffectsDraft == null)) return;
-		Bundle saved = state.getBundle("audio_effects_draft");
-		if (saved == null) return;
-		int[] curve = saved.getIntArray("curve");
-		if ((curve == null) || (curve.length != AudioEffectsProfile.CANONICAL_FREQ_HZ.length)) return;
-		audioEffectsDraft.restore(new AudioEffectsProfile(AudioEffectsProfile.SCHEMA_VERSION,
-			saved.getBoolean("enabled"), saved.getBoolean("equalizer_enabled"), curve,
-			saved.getInt("preamp"), saved.getBoolean("bass_enabled"), saved.getInt("bass_strength"),
-			saved.getBoolean("loudness_enabled"), saved.getInt("loudness_gain"),
-			saved.getBoolean("virtualizer_enabled"), saved.getInt("virtualizer_strength"),
-			saved.getInt("virtualizer_mode")));
+	private static boolean xfSetupOffered(MainActivityDelegate a) {
+		return XfConfig.YOUTUBE_ONLY && me.aap.fermata.xf.XfSetupProbe.offered(a.isCarActivity());
 	}
 
-	private static Bundle audioEffectsState(AudioEffectsProfile profile) {
-		Bundle state = new Bundle();
-		state.putBoolean("enabled", profile.enabled());
-		state.putBoolean("equalizer_enabled", profile.equalizerEnabled());
-		state.putIntArray("curve", profile.canonicalCurveDb());
-		state.putInt("preamp", profile.preampDb());
-		state.putBoolean("bass_enabled", profile.bassBoostEnabled());
-		state.putInt("bass_strength", profile.bassBoostStrength());
-		state.putBoolean("loudness_enabled", profile.loudnessEnabled());
-		state.putInt("loudness_gain", profile.loudnessGain());
-		state.putBoolean("virtualizer_enabled", profile.virtualizerEnabled());
-		state.putInt("virtualizer_strength", profile.virtualizerStrength());
-		state.putInt("virtualizer_mode", profile.virtualizerMode());
-		return state;
+	/** A page built now and again each time it is shown. */
+	private PreferenceSet xfPage(PreferenceSet parent, int accent, Consumer<me.aap.utils.pref.PreferenceView.Opts> row,
+			Consumer<PreferenceSet> builder) {
+		PreferenceSet page = parent.subSet(row);
+		XfSettingsMarks.setAccent(page, accent);
+		page.configure(builder);
+		xfPages.put(page, builder);
+		return page;
 	}
 
-	private void addAddons(MainActivityDelegate a, PreferenceSet set, BooleanSupplier uiActive) {
-		AddonManager amgr = FermataApplication.get().getAddonManager();
-		PreferenceSet sub = set.subSet(o -> o.title = R.string.addons);
-		PreferenceStore store = FermataApplication.get().getPreferenceStore();
-
-		for (AddonInfo addon : AddonRegistry.get().getAll()) {
-			if (!addon.hasSettings) continue;
-			AddonPrefsBuilder b = new AddonPrefsBuilder(amgr, addon, store, this::getContext);
-			addonPrefsBuilders.add(b);
-			PreferenceSet sub1 = sub.subSet(b);
-			sub1.configure(b::configure);
-		}
-
-		// Phone Apps is built in, not a registry addon: its page sits with the addons, on the phone where supported
-		if (PhoneAppsPrefsBuilder.shouldAdd(BuildConfig.AUTO, CarAppsFeature.isSupported(), a.getRuntimeHostMode())) {
-			phoneAppsPrefsBuilder = new PhoneAppsPrefsBuilder(a, store, uiActive);
-			phoneAppsSet = sub.subSet(phoneAppsPrefsBuilder);
-			phoneAppsSet.configure(phoneAppsPrefsBuilder::configure);
-		}
+	/** A page built once (its rows are preferences that show their own value). */
+	private static PreferenceSet xfStaticPage(PreferenceSet parent, int accent,
+			Consumer<me.aap.utils.pref.PreferenceView.Opts> row, Consumer<PreferenceSet> builder) {
+		PreferenceSet page = parent.subSet(row);
+		XfSettingsMarks.setAccent(page, accent);
+		page.configure(builder);
+		return page;
 	}
 
-	/** xFermata: YouTube priedo nustatymai (atskiras puslapis) ir programos versija. */
-	private void addXfYoutubeOnly(MainActivityDelegate a, PreferenceSet set, Context ctx) {
-		AddonManager amgr = FermataApplication.get().getAddonManager();
-		PreferenceStore store = FermataApplication.get().getPreferenceStore();
-		for (AddonInfo addon : AddonRegistry.get().getAll()) {
-			if (!addon.hasSettings || !me.aap.fermata.xf.XfConfig.YOUTUBE_ADDON_CLASS.equals(addon.className))
-				continue;
-			addSectionHeader(set, ctx, addon.addonName);
-			me.aap.fermata.addon.FermataAddon yt = amgr.getAddon(addon.className);
-			if (yt != null) {
-				// Tiesiai pagrindiniame puslapyje, be atskiro „YouTube“ puslapio: „Back“ iš nustatymų
-				// grįžta į YouTube vienu paspaudimu.
-				yt.contributeSettings(ctx, store, set, PrefCondition.create(store, addon.enabledPref));
-				continue;
-			}
-			// Priedas dar neužkrautas (neturėtų nutikti, YouTube atsidaro pirmas): senas atskiras puslapis.
-			AddonPrefsBuilder b = new AddonPrefsBuilder(amgr, addon, store, this::getContext);
-			addonPrefsBuilders.add(b);
-			PreferenceSet sub = set.subSet(b);
-			sub.configure(b::configure);
+	// ---------------------------------------------------------------------------------------------------------------
+	// The phone
+
+	private void addXfPhoneSettings(MainActivityDelegate a, PreferenceSet set, Context ctx,
+			@Nullable XfSyncSettings sync) {
+		boolean carScreen = XfConfig.YOUTUBE_ONLY && me.aap.fermata.xf.XfCarMode.available(ctx);
+		long generation = viewGeneration;
+		BooleanSupplier active = () -> viewActive && !isHidden() &&
+				(viewGeneration == generation) && (activityDelegate == a) && isAdded();
+
+		// Sound & picture
+		addSectionHeader(set, ctx, R.string.xf_set_sec_sound, XfSettingsMarks.ORANGE);
+		if (sync != null) set.addButton(o -> {
+			o.title = R.string.xf_set_sync;
+			o.subtitle = R.string.xf_set_sync_sub;
+			o.icon = R.drawable.ic_camera;
+			o.onClick = () -> sync.xfOpenCamSync(a);
+		});
+		xfPage(set, XfSettingsMarks.ORANGE, o -> {
+			o.title = R.string.xf_set_delay;
+			o.icon = R.drawable.timer;
+			o.csubtitle = delaySummary(ctx, carScreen);
+		}, p -> addDelayPage(a, p, sync, carScreen));
+
+		// YouTube
+		addSectionHeader(set, ctx, R.string.xf_set_sec_youtube, XfSettingsMarks.RED);
+		xfPage(set, XfSettingsMarks.RED, o -> {
+			o.title = R.string.xf_set_account;
+			o.icon = R.drawable.xf_ic_account;
+			o.subtitle = me.aap.fermata.xf.XfAccount.signedIn() ? R.string.xf_account_signed_in :
+					R.string.xf_account_signed_out;
+		}, p -> addAccountPage(a, p));
+		if (sync != null) {
+			xfStaticPage(set, XfSettingsMarks.RED, o -> {
+				o.title = R.string.xf_set_quality;
+				o.icon = R.drawable.xf_ic_hd;
+				o.csubtitle = sync.xfQualitySummary(ctx);
+			}, p -> {
+				sync.xfContributeQualitySettings(ctx, p);
+				p.addButton(o -> {
+					o.subtitle = R.string.xf_set_quality_note;
+					o.hideChevron = true;
+				});
+			});
+			xfStaticPage(set, XfSettingsMarks.RED, o -> {
+				o.title = R.string.xf_set_yt_page;
+				o.icon = R.drawable.xf_ic_block;
+			}, p -> sync.xfContributePageSettings(ctx, p));
+		} else {
+			addYoutubeAddonPage(set);
 		}
-		// Programa: retai keičiami dalykai sudėti į submeniu, kad pagrindinis puslapis būtų trumpas
-		addSectionHeader(set, ctx, R.string.xf_app_section);
-		boolean phone = !a.isCarActivity();
-		// Diegimo pataisymas rodomas tik kai jo reikia – tada jis svarbus, todėl pagrindiniame puslapyje
-		if (phone && me.aap.fermata.xf.XfInstallFix.offered(a.getContext()) &&
-				me.aap.fermata.xf.XfInstallFix.available(a.getContext())) {
+
+		// Car screen: the car's own settings (xf_projection), set here instead of on the car screen
+		XfCarPrefsStore car = null;
+		if (carScreen) {
+			car = xfCarStore = XfCarPrefsStore.create(ctx, edge -> {
+				// One setting for the side: the phone's nav bar in Android Auto follows the car menu's edge
+				if (BuildConfig.AUTO && (MainActivityPrefs.NAV_BAR_POS_AA != null)) {
+					a.getPrefs().applyIntPref(MainActivityPrefs.NAV_BAR_POS_AA,
+							(edge == 1) ? NavBarView.POSITION_RIGHT : NavBarView.POSITION_LEFT);
+				}
+			});
+			XfCarPrefsStore store = car;
+			addSectionHeader(set, ctx, R.string.xf_set_sec_car_screen, XfSettingsMarks.BLUE);
+			xfPage(set, XfSettingsMarks.BLUE, o -> {
+				o.title = R.string.xf_set_dash;
+				o.icon = R.drawable.vertical_split;
+				o.csubtitle = dashSummary(ctx, store);
+			}, p -> addDashPage(a, p, store));
+			xfStaticPage(set, XfSettingsMarks.BLUE, o -> {
+				o.title = R.string.xf_set_rail;
+				o.icon = R.drawable.xf_ic_side;
+				o.csubtitle = railSummary(ctx, store);
+			}, p -> addRailPage(ctx, p, store));
+			xfStaticPage(set, XfSettingsMarks.BLUE, o -> {
+				o.title = R.string.xf_set_look;
+				o.icon = R.drawable.xf_ic_palette;
+				o.csubtitle = InterfacePrefsBuilder.xfLookSummary(a, store);
+			}, p -> InterfacePrefsBuilder.addXfLook(a, p, store));
+		}
+
+		// Car features
+		PreferenceStore appStore = FermataApplication.get().getPreferenceStore();
+		boolean helper = PhoneAppsPrefsBuilder.shouldAdd(BuildConfig.AUTO, CarAppsFeature.isSupported(),
+				a.getRuntimeHostMode());
+		if (carScreen || helper) {
+			addSectionHeader(set, ctx, R.string.xf_set_sec_features, XfSettingsMarks.VIOLET);
+		}
+		if (carScreen) {
+			XfCarPrefsStore store = car;
+			xfStaticPage(set, XfSettingsMarks.VIOLET, o -> {
+				o.title = R.string.xf_set_voice;
+				o.icon = R.drawable.voice_microphone;
+				o.csubtitle = voiceSummary(ctx, store);
+			}, p -> addVoicePage(ctx, p, store));
+			set.addButton(o -> {
+				// The call card reads the dialer's call notification (who is calling, Answer / Hang up).
+				boolean calls = MainActivityDelegate.xfHasNotificationAccess(ctx);
+				// Back from the listener page and still off: a sideloaded app may be blocked there on Android 13+
+				boolean restricted = me.aap.fermata.xf.XfSettingsLinks.restrictedSettingsHintDue(ctx) && !calls;
+				o.title = R.string.xf_set_calls;
+				o.icon = R.drawable.notification;
+				o.subtitle = calls ? R.string.xf_link_calls_on : restricted ? R.string.xf_link_calls_restricted :
+						R.string.xf_link_calls_off;
+				o.onClick = () -> {
+					if (restricted) me.aap.fermata.xf.XfSettingsLinks.openRestrictedSettings(ctx);
+					else me.aap.fermata.xf.XfSettingsLinks.openNotificationAccess(ctx);
+				};
+			});
+			// The dashboard's weather: a typed city (no location permission), or following the car, which needs the
+			// approximate location "all the time" because the car screen runs while the phone shows something else.
+			set.addButton(o -> {
+				o.title = R.string.xf_set_weather;
+				o.icon = R.drawable.ic_glass_weather;
+				o.csubtitle = me.aap.fermata.xf.XfWeatherSetup.summary(ctx);
+				o.onClick = () -> me.aap.fermata.xf.XfWeatherSetup.choose(a, xfRefreshLater(a));
+			});
+		}
+		// The phone's sound in the car and the split screen's Waze both come from the Phone Apps helper, which only
+		// starts after its one-time setup on the phone.
+		if (helper) {
+			PhoneAppsPrefsBuilder b = phoneAppsPrefsBuilder = new PhoneAppsPrefsBuilder(a, appStore, active);
+			phoneAppsSet = set.subSet(o -> {
+				b.accept(o);
+				o.title = R.string.xf_set_helper;
+			});
+			XfSettingsMarks.setAccent(phoneAppsSet, XfSettingsMarks.VIOLET);
+			phoneAppsSet.configure(b::configure);
+		}
+
+		// Connection: Android Auto or our own Projection, also the way back to the working setup after a car test
+		if (carScreen) {
+			addSectionHeader(set, ctx, R.string.xf_set_sec_connection, XfSettingsMarks.TEAL);
+			xfPage(set, XfSettingsMarks.TEAL, o -> {
+				o.title = R.string.xf_set_conn;
+				o.subtitle = xfCarModeText(ctx);
+				o.icon = R.drawable.ic_car_apps;
+			}, p -> addConnectionPage(a, p));
+		}
+
+		// App
+		addSectionHeader(set, ctx, R.string.xf_set_sec_app, XfSettingsMarks.GRAY);
+		// The install fix is a row of Car setup; without that card it is shown here, only when needed
+		if ((xfSetupSet == null) && me.aap.fermata.xf.XfInstallFix.offered(ctx) &&
+				me.aap.fermata.xf.XfInstallFix.available(ctx)) {
 			set.addButton(o -> {
 				o.title = R.string.xf_fix_title;
 				o.subtitle = R.string.xf_fix_sub;
 				o.icon = R.drawable.xf_ic_verified;
-				o.onClick = () -> me.aap.fermata.xf.XfInstallFix.open(a.getContext());
+				o.onClick = () -> me.aap.fermata.xf.XfInstallFix.open(ctx);
 			});
 		}
-		PreferenceSet look = set.subSet(o -> {
-			o.title = R.string.xf_appearance;
-			o.subtitle = R.string.xf_appearance_sub;
-			o.icon = R.drawable.xf_ic_palette;
-		});
-		InterfacePrefsBuilder.add(a, look);
-		// Tik telefone: atnaujinti ir diegimą taisyti galima tik telefone, ataskaitą reikia nukopijuoti
-		if (phone) {
-			PreferenceSet upd = set.subSet(o -> {
-				o.title = R.string.xf_updates;
-				o.subtitle = a.getPrefs().getBooleanPref(MainActivityPrefs.XF_UPDATE_CHECK) ?
-						R.string.xf_updates_sub_on : R.string.xf_updates_sub_off;
-				o.icon = R.drawable.xf_ic_update;
-			});
-			upd.addBooleanPref(o -> {
+		InterfacePrefsBuilder.addLanguage(a, set);
+		xfStaticPage(set, XfSettingsMarks.GRAY, o -> {
+			o.title = R.string.xf_updates;
+			o.subtitle = a.getPrefs().getBooleanPref(MainActivityPrefs.XF_UPDATE_CHECK) ?
+					R.string.xf_updates_sub_on : R.string.xf_updates_sub_off;
+			o.icon = R.drawable.xf_ic_update;
+		}, p -> {
+			p.addBooleanPref(o -> {
 				o.store = a.getPrefs();
 				o.pref = MainActivityPrefs.XF_UPDATE_CHECK;
 				o.title = R.string.xf_update_check;
 				o.subtitle = R.string.xf_update_check_sub;
 				o.icon = R.drawable.xf_ic_update;
 			});
-			upd.addButton(o -> {
+			p.addButton(o -> {
 				o.title = R.string.xf_update_check_now;
 				o.subtitle = R.string.xf_update_check_now_sub;
 				o.icon = R.drawable.refresh;
 				o.onClick = () -> me.aap.fermata.xf.XfUpdate.checkNow(a);
 			});
-			PreferenceSet help = set.subSet(o -> {
-				o.title = R.string.xf_help;
-				o.subtitle = R.string.xf_help_sub;
-				o.icon = R.drawable.xf_ic_build;
+		});
+		xfPage(set, XfSettingsMarks.GRAY, o -> {
+			o.title = R.string.xf_set_help;
+			o.subtitle = R.string.xf_set_help_sub;
+			o.icon = R.drawable.xf_ic_build;
+		}, p -> addHelpPage(a, p));
+		xfStaticPage(set, XfSettingsMarks.GRAY, o -> {
+			o.title = R.string.xf_set_about;
+			o.csubtitle = ctx.getString(R.string.xf_set_about_sub, XfConfig.RELEASE);
+			o.icon = R.drawable.xf_ic_info;
+		}, p -> addAbout(p, ctx));
+	}
+
+	/** Car setup: the status card (phone) or the older row (car); the page is XfSetupPage. */
+	private void addXfSetup(MainActivityDelegate a, PreferenceSet set, Context ctx, boolean phone) {
+		xfCloseSetup();
+		long generation = viewGeneration;
+		BooleanSupplier active = () -> viewActive && !isHidden() &&
+				(viewGeneration == generation) && (activityDelegate == a) && isAdded();
+		XfSetupPage page = new XfSetupPage(a, active, () -> {
+			PreferenceViewAdapter ad = adapter;
+			if ((ad != null) && (xfSetupSet != null) && (ad.getPreferenceSet() == xfSetupSet)) onBackPressed();
+		});
+		PreferenceSet sub;
+		if (phone) {
+			sub = set.subSet(page::statusCard);
+		} else {
+			addSectionHeader(set, ctx, R.string.xf_setup_title_guided);
+			sub = set.subSet(page::entry);
+		}
+		sub.configure(page::configure);
+		xfSetup = page;
+		xfSetupSet = sub;
+	}
+
+	// Sound & picture → Delay
+
+	/** "USB 120 ms · Wi-Fi 180 ms · Projection 90 ms": only the saved ones; none saved, what the page has. */
+	private static CharSequence delaySummary(Context ctx, boolean projection) {
+		SharedPreferences p = XfSyncPrefs.prefs(ctx);
+		List<String> parts = new ArrayList<>();
+		if (p.contains("d_usb")) parts.add("USB " + ms(ctx, p.getInt("d_usb", 0)));
+		if (p.contains("d_wifi")) parts.add("Wi-Fi " + ms(ctx, p.getInt("d_wifi", 0)));
+		if (projection && XfSyncPrefs.hasProjectionDelay(ctx)) {
+			parts.add(ctx.getString(R.string.xf_set_delay_proj) + ' ' + ms(ctx, XfSyncPrefs.projectionDelayMs(ctx)));
+		}
+		return parts.isEmpty() ? ctx.getString(R.string.xf_set_delay_none) : String.join(" · ", parts);
+	}
+
+	private static String ms(Context ctx, int ms) {
+		return ctx.getString(R.string.xf_set_delay_ms, ms);
+	}
+
+	private void addDelayPage(MainActivityDelegate a, PreferenceSet p, @Nullable XfSyncSettings sync,
+			boolean projection) {
+		Context ctx = a.getContext();
+		SharedPreferences sp = XfSyncPrefs.prefs(ctx);
+		addSectionHeader(p, ctx, R.string.xf_set_delay_header, XfSettingsMarks.ORANGE);
+		// Android Auto: the YouTube page keeps these (its own storage, d_* is its copy), so they are shown, not set
+		boolean any = false;
+		for (String conn : new String[]{"usb", "wifi"}) {
+			if (!sp.contains("d_" + conn)) continue;
+			int value = sp.getInt("d_" + conn, 0);
+			boolean usb = "usb".equals(conn);
+			p.addButton(o -> {
+				o.title = usb ? R.string.xf_set_delay_usb : R.string.xf_set_delay_wifi;
+				o.icon = R.drawable.timer;
+				o.csubtitle = ms(ctx, value) + " · " + ctx.getString(R.string.xf_set_delay_aa_sub);
+				o.hideChevron = true;
 			});
-			help.addButton(o -> {
-				o.title = R.string.xf_log;
-				o.subtitle = R.string.xf_log_sub;
-				o.icon = R.drawable.xf_ic_log;
-				o.onClick = () -> me.aap.fermata.xf.XfLog.show(a);
+			any = true;
+		}
+		if (!any) p.addButton(o -> {
+			o.subtitle = R.string.xf_set_delay_missing;
+			o.hideChevron = true;
+		});
+		// Projection: set here with − / + (the same as the car screen's ⏱ chip)
+		if (projection) p.addView(o -> {
+			o.ctitle = XfSettingsMarks.row(ctx.getString(R.string.xf_set_delay_proj));
+			o.view = () -> delayStepper(ctx);
+		});
+		if (sync != null) {
+			p.addButton(o -> {
+				o.title = R.string.xf_set_measure;
+				o.subtitle = R.string.xf_set_measure_sub;
+				o.icon = R.drawable.ic_camera;
+				o.onClick = () -> sync.xfOpenCamSync(a);
 			});
-			help.addButton(o -> {
-				o.title = R.string.xf_aa_check;
-				o.subtitle = R.string.xf_aa_check_sub;
-				o.icon = R.drawable.xf_ic_verified;
-				o.onClick = () -> me.aap.fermata.xf.XfInstallReport.show(a);
-			});
-			if (me.aap.fermata.xf.XfKeepDrawing.needed()) help.addButton(o -> {
-				boolean on = me.aap.fermata.xf.XfKeepDrawing.allowed(ctx);
-				o.title = R.string.xf_overlay_pref;
-				o.subtitle = on ? R.string.xf_overlay_pref_on : R.string.xf_overlay_pref_off;
-				o.icon = R.drawable.xf_ic_overlay;
-				o.onClick = () -> me.aap.fermata.xf.XfKeepDrawing.open(ctx);
+			addSectionHeader(p, ctx, R.string.xf_set_on_video, XfSettingsMarks.ORANGE);
+			sync.xfContributeBadgeSettings(ctx, p);
+		}
+	}
+
+	/** The Projection delay row: icon, title and summary, then − value +, 10 ms a tap. */
+	private static View delayStepper(Context ctx) {
+		LinearLayout row = new LinearLayout(ctx);
+		row.setOrientation(LinearLayout.HORIZONTAL);
+		row.setGravity(Gravity.CENTER_VERTICAL);
+
+		ImageView icon = new ImageView(ctx);
+		icon.setId(me.aap.utils.R.id.pref_icon);
+		icon.setImageResource(R.drawable.ic_car_apps);
+		int box = px(ctx, 36);
+		row.addView(icon, new LinearLayout.LayoutParams(box, box));
+
+		LinearLayout texts = new LinearLayout(ctx);
+		texts.setOrientation(LinearLayout.VERTICAL);
+		TextView title = new TextView(ctx);
+		title.setId(me.aap.utils.R.id.pref_title);
+		title.setText(R.string.xf_set_delay_proj);
+		title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5F);
+		TextView sub = new TextView(ctx);
+		sub.setId(me.aap.utils.R.id.pref_subtitle);
+		sub.setText(R.string.xf_set_delay_proj_sub);
+		sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5F);
+		texts.addView(title);
+		texts.addView(sub);
+		LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1F);
+		tlp.setMarginStart(px(ctx, 14));
+		tlp.setMarginEnd(px(ctx, 8));
+		row.addView(texts, tlp);
+
+		TextView value = new TextView(ctx);
+		value.setText(ms(ctx, XfSyncPrefs.projectionDelayMs(ctx)));
+		value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15F);
+		value.setTypeface(Typeface.DEFAULT_BOLD);
+		value.setGravity(Gravity.CENTER);
+		value.setMinWidth(px(ctx, 72));
+		TextView less = stepButton(ctx, "−", R.string.xf_set_delay_less);
+		TextView more = stepButton(ctx, "+", R.string.xf_set_delay_more);
+		less.setOnClickListener(v -> value.setText(ms(ctx, XfSyncPrefs.adjustProjectionDelay(ctx, -10))));
+		more.setOnClickListener(v -> value.setText(ms(ctx, XfSyncPrefs.adjustProjectionDelay(ctx, 10))));
+		int b = px(ctx, 40);
+		row.addView(less, new LinearLayout.LayoutParams(b, b));
+		row.addView(value, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+				ViewGroup.LayoutParams.WRAP_CONTENT));
+		row.addView(more, new LinearLayout.LayoutParams(b, b));
+		return row;
+	}
+
+	private static TextView stepButton(Context ctx, String text, @StringRes int description) {
+		TextView t = new TextView(ctx);
+		t.setText(text);
+		t.setContentDescription(ctx.getString(description));
+		t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20F);
+		t.setTypeface(Typeface.DEFAULT_BOLD);
+		t.setGravity(Gravity.CENTER);
+		t.setClickable(true);
+		t.setFocusable(true);
+		GradientDrawable bg = new GradientDrawable();
+		bg.setShape(GradientDrawable.OVAL);
+		bg.setColor(ColorUtils.setAlphaComponent(XfSettingsMarks.ORANGE, 0x26));
+		bg.setStroke(px(ctx, 1), ColorUtils.setAlphaComponent(XfSettingsMarks.ORANGE, 0x80));
+		t.setBackground(bg);
+		return t;
+	}
+
+	private static int px(Context ctx, float dp) {
+		return Math.round(dp * ctx.getResources().getDisplayMetrics().density);
+	}
+
+	// YouTube
+
+	private void addAccountPage(MainActivityDelegate a, PreferenceSet p) {
+		// Cookies are shared with the car: signing in here signs in YouTube on the car screen
+		boolean signedIn = me.aap.fermata.xf.XfAccount.signedIn();
+		p.addButton(o -> {
+			o.title = signedIn ? R.string.xf_account_switch : R.string.xf_account_sign_in;
+			o.subtitle = signedIn ? R.string.xf_account_signed_in : R.string.xf_account_signed_out;
+			o.icon = R.drawable.xf_ic_account;
+			o.onClick = () -> me.aap.fermata.xf.XfAccount.signIn(a);
+		});
+		if (signedIn) p.addButton(o -> {
+			o.title = R.string.xf_account_sign_out;
+			o.subtitle = R.string.xf_account_sign_out_sub;
+			o.icon = R.drawable.xf_ic_logout;
+			o.onClick = () -> {
+				me.aap.fermata.xf.XfAccount.signOut(a);
+				xfRefreshLater(a).run();
+			};
+		});
+	}
+
+	/** The YouTube addon is not loaded yet (should not happen, YouTube opens first): its own settings page. */
+	private void addYoutubeAddonPage(PreferenceSet set) {
+		AddonManager amgr = FermataApplication.get().getAddonManager();
+		PreferenceStore store = FermataApplication.get().getPreferenceStore();
+		for (AddonInfo addon : AddonRegistry.get().getAll()) {
+			if (!addon.hasSettings || !XfConfig.YOUTUBE_ADDON_CLASS.equals(addon.className)) continue;
+			AddonPrefsBuilder b = new AddonPrefsBuilder(amgr, addon, store, this::getContext);
+			addonPrefsBuilders.add(b);
+			PreferenceSet sub = set.subSet(b);
+			XfSettingsMarks.setAccent(sub, XfSettingsMarks.RED);
+			sub.configure(b::configure);
+		}
+	}
+
+	// Car screen
+
+	private static String dashSummary(Context ctx, XfCarPrefsStore store) {
+		String start = ctx.getString((store.getIntPref(XfCarPrefsStore.START) == 1) ? R.string.xf_set_start_split :
+				R.string.xf_set_start_dashboard);
+		return ctx.getString(R.string.xf_set_dash_sum, start, appLabel(ctx, store.sideApp()),
+				store.getIntPref(XfCarPrefsStore.SPLIT));
+	}
+
+	/** The app's name, or its package when it is not installed. */
+	private static String appLabel(Context ctx, String pkg) {
+		try {
+			PackageManager pm = ctx.getPackageManager();
+			return String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
+		} catch (PackageManager.NameNotFoundException | RuntimeException ex) {
+			return pkg;
+		}
+	}
+
+	private static boolean installed(Context ctx, String pkg) {
+		try {
+			ctx.getPackageManager().getApplicationInfo(pkg, 0);
+			return true;
+		} catch (PackageManager.NameNotFoundException | RuntimeException ex) {
+			return false;
+		}
+	}
+
+	private void addDashPage(MainActivityDelegate a, PreferenceSet p, XfCarPrefsStore store) {
+		Context ctx = a.getContext();
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.START;
+			o.title = R.string.xf_set_start;
+			o.icon = R.drawable.home;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.values = new int[]{R.string.xf_set_start_dashboard, R.string.xf_set_start_split};
+		});
+		p.addButton(o -> {
+			String pkg = store.sideApp();
+			o.title = R.string.xf_set_side_app;
+			o.icon = R.drawable.ic_car_apps;
+			o.csubtitle = installed(ctx, pkg) ? appLabel(ctx, pkg) :
+					pkg + " · " + ctx.getString(R.string.xf_set_side_app_missing);
+			o.onClick = () -> pickSideApp(a, store);
+		});
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.SPLIT;
+			o.title = R.string.xf_set_split_width;
+			o.icon = R.drawable.vertical_split;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			int[] pct = XfCarPrefKeys.SPLIT_PERCENTS;
+			o.stringValues = new String[pct.length];
+			for (int i = 0; i < pct.length; i++) o.stringValues[i] = pct[i] + " %";
+			o.valuesMap = pct;
+		});
+		p.addButton(o -> {
+			o.subtitle = R.string.xf_set_dash_tiles_note;
+			o.hideChevron = true;
+		});
+	}
+
+	/** The side app: the phone's launcher apps (as the car's own list, without the car's built-in apps). */
+	private void pickSideApp(MainActivityDelegate a, XfCarPrefsStore store) {
+		Context ctx = a.getContext();
+		PackageManager pm = ctx.getPackageManager();
+		List<String[]> apps = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		seen.add(ctx.getPackageName());
+		Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+		for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
+			if (r.activityInfo == null) continue;
+			String pkg = r.activityInfo.packageName;
+			if (pkg.startsWith("com.google.android.apps.automotive.") || !seen.add(pkg)) continue;
+			apps.add(new String[]{pkg, String.valueOf(r.loadLabel(pm))});
+		}
+		if (apps.isEmpty()) return;
+		apps.sort((x, y) -> x[1].compareToIgnoreCase(y[1]));
+		CharSequence[] labels = new CharSequence[apps.size()];
+		int current = -1;
+		String cur = store.sideApp();
+		for (int i = 0; i < labels.length; i++) {
+			labels[i] = apps.get(i)[1];
+			if (apps.get(i)[0].equals(cur)) current = i;
+		}
+		DialogBuilder d = a.createDialogBuilder(ctx);
+		d.setTitle(null, ctx.getString(R.string.xf_set_side_app));
+		d.setSingleChoiceItems(labels, current, (dlg, which) -> {
+			if (dlg != null) dlg.dismiss();
+			if ((which < 0) || (which >= apps.size())) return;
+			store.setSideApp(apps.get(which)[0]);
+			xfRefreshLater(a).run();
+		});
+		d.setNegativeButton(android.R.string.cancel, null);
+		d.show();
+	}
+
+	private static final int[] SIZE_NAMES = {R.string.xf_set_size_small, R.string.xf_set_size_medium,
+			R.string.xf_set_size_large, R.string.xf_set_size_xlarge};
+	private static final int[] PLACE_NAMES = {R.string.xf_set_place_top, R.string.xf_set_place_middle,
+			R.string.xf_set_place_bottom};
+
+	private static String idleText(Context ctx, int alpha) {
+		return (alpha >= 100) ? ctx.getString(R.string.xf_set_idle_solid) : (alpha + " %");
+	}
+
+	/** "Left · Middle · Medium · 25 % idle". */
+	private static String railSummary(Context ctx, XfCarPrefsStore store) {
+		String edge = ctx.getString((store.getIntPref(XfCarPrefsStore.EDGE) == 1) ? R.string.xf_set_edge_right :
+				R.string.xf_set_edge_left);
+		int place = Math.max(0, Math.min(2, store.getIntPref(XfCarPrefsStore.PLACE)));
+		int size = XfCarPrefKeys.nearest(XfCarPrefKeys.RAIL_SIZES, store.getIntPref(XfCarPrefsStore.SIZE));
+		return ctx.getString(R.string.xf_set_rail_sum, edge, ctx.getString(PLACE_NAMES[place]),
+				ctx.getString(SIZE_NAMES[size]), idleText(ctx, store.getIntPref(XfCarPrefsStore.IDLE)));
+	}
+
+	private static void addRailPage(Context ctx, PreferenceSet p, XfCarPrefsStore store) {
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.EDGE;
+			o.title = R.string.xf_set_edge;
+			o.icon = R.drawable.xf_ic_side;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.values = new int[]{R.string.xf_set_edge_left, R.string.xf_set_edge_right};
+		});
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.PLACE;
+			o.title = R.string.xf_set_place;
+			o.icon = R.drawable.xf_ic_move;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.values = PLACE_NAMES;
+		});
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.SIZE;
+			o.title = R.string.xf_set_size;
+			o.icon = R.drawable.xf_ic_fullscreen;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.values = SIZE_NAMES;
+			o.valuesMap = XfCarPrefKeys.RAIL_SIZES;
+		});
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.IDLE;
+			o.title = R.string.xf_set_idle;
+			o.icon = R.drawable.xf_ic_overlay;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			int[] alphas = XfCarPrefKeys.RAIL_ALPHAS;
+			o.stringValues = new String[alphas.length];
+			for (int i = 0; i < alphas.length; i++) o.stringValues[i] = idleText(ctx, alphas[i]);
+			o.valuesMap = alphas;
+		});
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.TIMEOUT;
+			o.title = R.string.xf_set_timeout;
+			o.icon = R.drawable.timer;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			int[] secs = XfCarPrefKeys.MENU_TIMEOUTS;
+			o.stringValues = new String[secs.length];
+			for (int i = 0; i < secs.length; i++) o.stringValues[i] = ctx.getString(R.string.xf_set_seconds, secs[i]);
+			o.valuesMap = secs;
+		});
+		PreferenceSet items = p.subSet(o -> {
+			o.title = R.string.xf_set_menu_items;
+			o.subtitle = R.string.xf_set_menu_back_always;
+			o.icon = R.drawable.view_grid;
+		});
+		XfSettingsMarks.setAccent(items, XfSettingsMarks.BLUE);
+		items.configure(s -> addMenuItems(s, store));
+	}
+
+	/** The car menu's items, each a switch; Back is always there and the sync chip has its own place. */
+	private static void addMenuItems(PreferenceSet s, XfCarPrefsStore store) {
+		s.addButton(o -> {
+			o.subtitle = R.string.xf_set_menu_back_always;
+			o.hideChevron = true;
+		});
+		String[] ids = {"dashboard", "youtube", "web", "history", "bookmarks", "phone", "recent", "settings"};
+		int[] names = {R.string.xf_set_item_dashboard, R.string.xf_set_item_youtube, R.string.xf_set_item_web,
+				R.string.xf_set_item_history, R.string.xf_set_item_bookmarks, R.string.xf_set_item_phone,
+				R.string.xf_set_item_recent, R.string.xf_set_item_settings};
+		for (int i = 0; i < ids.length; i++) {
+			Pref<me.aap.utils.function.BooleanSupplier> pref = XfCarPrefsStore.menuItem(ids[i]);
+			int name = names[i];
+			s.addBooleanPref(o -> {
+				o.store = store;
+				o.pref = pref;
+				o.title = name;
+				o.removeDefault = false;
 			});
 		}
-		addSectionHeader(set, ctx, R.string.about_support);
+	}
+
+	// Car features
+
+	private static String voiceSummary(Context ctx, XfCarPrefsStore store) {
+		int i = store.getIntPref(XfCarPrefsStore.ASSISTANT_PREF);
+		String name = assistantNames(ctx)[Math.max(0, Math.min(XfCarPrefKeys.ASSISTANTS.length - 1, i))];
+		if (i != 0) return name;
+		String nav = ctx.getString((store.getIntPref(XfCarPrefsStore.GEMINI_NAV) == 1) ? R.string.xf_set_nav_waze :
+				R.string.xf_set_nav_maps);
+		return name + " · " + ctx.getString(R.string.xf_set_voice_nav, nav);
+	}
+
+	private static String[] assistantNames(Context ctx) {
+		return new String[]{"Gemini", "Claude", ctx.getString(R.string.xf_set_assistant_system),
+				ctx.getString(R.string.xf_set_assistant_off)};
+	}
+
+	private static void addVoicePage(Context ctx, PreferenceSet p, XfCarPrefsStore store) {
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.ASSISTANT_PREF;
+			o.title = R.string.xf_set_assistant;
+			o.icon = R.drawable.voice_microphone;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.stringValues = assistantNames(ctx);
+		});
+		// Only Gemini opens navigation by itself
+		p.addListPref(o -> {
+			o.store = store;
+			o.pref = XfCarPrefsStore.GEMINI_NAV;
+			o.title = R.string.xf_set_gemini_nav;
+			o.icon = R.drawable.ic_car_apps;
+			o.subtitle = R.string.string_format;
+			o.formatSubtitle = true;
+			o.removeDefault = false;
+			o.values = new int[]{R.string.xf_set_nav_maps, R.string.xf_set_nav_waze};
+			o.visibility = new PrefCondition<>(store, XfCarPrefsStore.ASSISTANT_PREF,
+					pref -> store.getIntPref(pref) == 0);
+		});
+	}
+
+	// Connection
+
+	@StringRes
+	private static int xfCarModeText(Context ctx) {
+		if (!me.aap.fermata.xf.XfCarMode.isProjection(ctx)) return R.string.xf_car_mode_aa;
+		return me.aap.fermata.xf.XfCarMode.isWireless(ctx) ? R.string.xf_car_mode_proj_wireless :
+				R.string.xf_car_mode_proj;
+	}
+
+	private void addConnectionPage(MainActivityDelegate a, PreferenceSet s) {
+		Context ctx = a.getContext();
+		boolean projection = me.aap.fermata.xf.XfCarMode.isProjection(ctx);
+		Runnable refresh = xfRefreshLater(a);
+		s.addButton(o -> {
+			o.title = xfCarModeText(ctx);
+			o.icon = R.drawable.ic_car_apps;
+			o.hideChevron = true;
+		});
+		s.addButton(o -> {
+			o.title = R.string.xf_car_mode_use_aa;
+			o.subtitle = R.string.xf_car_mode_use_aa_sub;
+			o.onClick = () -> me.aap.fermata.xf.XfCarMode.set(a, false, false, refresh);
+		});
+		// Cable or wireless: only wireless asks for Bluetooth and Nearby devices
+		s.addButton(o -> {
+			o.title = R.string.xf_car_mode_use_proj;
+			o.subtitle = R.string.xf_car_mode_use_proj_sub;
+			o.onClick = () -> me.aap.fermata.xf.XfCarMode.choose(a, false, refresh);
+		});
+		if (projection && me.aap.fermata.xf.XfCarMode.isWireless(ctx) &&
+				!me.aap.fermata.xf.XfCarMode.missingWirelessPermissions(ctx).isEmpty()) {
+			s.addButton(o -> {
+				o.title = R.string.xf_setup_wireless_title;
+				o.subtitle = R.string.xf_setup_wireless_off;
+				o.onClick = () -> me.aap.fermata.xf.XfCarMode.askWirelessPermissions(a, refresh);
+			});
+		}
+		Boolean aa = me.aap.fermata.xf.XfCarMode.isAndroidAutoOn(ctx);
+		s.addButton(o -> {
+			o.title = R.string.xf_car_mode_aa_app;
+			o.subtitle = (aa == null) ? R.string.xf_car_mode_aa_app_missing :
+					aa ? R.string.xf_car_mode_aa_app_on : R.string.xf_car_mode_aa_app_off;
+			o.onClick = () -> me.aap.fermata.xf.XfCarMode.openAndroidAuto(ctx);
+		});
+		xfPage(s, XfSettingsMarks.TEAL, o -> {
+			o.title = R.string.xf_set_advanced;
+			o.subtitle = R.string.xf_set_advanced_sub;
+			o.icon = R.drawable.xf_ic_build;
+		}, p -> addAdvancedPage(a, p));
+	}
+
+	/** Touch calibration (Projection) and the phone certificate. */
+	private void addAdvancedPage(MainActivityDelegate a, PreferenceSet s) {
+		Context ctx = a.getContext();
+		Runnable refresh = xfRefreshLater(a);
+		if (me.aap.fermata.xf.XfCarMode.isProjection(ctx)) {
+			s.addButton(o -> {
+				o.title = R.string.xf_touch_cal;
+				o.subtitle = R.string.xf_touch_cal_sub;
+				o.onClick = () -> android.widget.Toast.makeText(ctx,
+						me.aap.fermata.xf.XfCarMode.calibrateTouch(ctx) ? R.string.xf_touch_cal_started :
+								R.string.xf_touch_cal_no_car, android.widget.Toast.LENGTH_LONG).show();
+			});
+			if (me.aap.fermata.xf.XfCarMode.hasTouchCalibration(ctx)) {
+				s.addButton(o -> {
+					o.title = R.string.xf_touch_cal_clear;
+					o.onClick = () -> {
+						me.aap.fermata.xf.XfCarMode.clearTouchCalibration(ctx);
+						refresh.run();
+					};
+				});
+			}
+		}
+		// Phone certificate: strict head units only accept one they trust; ours is self-signed.
+		List<String> certs = me.aap.fermata.xf.XfCarCert.entries(ctx);
+		s.addButton(o -> {
+			o.title = R.string.xf_cert_title;
+			o.ctitle = ctx.getString(R.string.xf_cert_title);
+			o.csubtitle = certs.isEmpty() ? ctx.getString(R.string.xf_cert_none)
+					: ctx.getString(R.string.xf_cert_current, certs.get(0));
+			o.hideChevron = true;
+		});
+		s.addButton(o -> {
+			o.title = R.string.xf_cert_import;
+			o.subtitle = R.string.xf_cert_import_sub;
+			o.onClick = () -> me.aap.fermata.xf.XfCarCert.importFrom(a, refresh);
+		});
+		for (String name : certs) {
+			s.addButton(o -> {
+				o.ctitle = ctx.getString(R.string.xf_cert_remove, name);
+				o.onClick = () -> {
+					me.aap.fermata.xf.XfCarCert.remove(ctx, name);
+					refresh.run();
+				};
+			});
+		}
+	}
+
+	// App
+
+	/** Help &amp; diagnostics: the app log, the reports, the install check, detailed diagnostics. */
+	private void addHelpPage(MainActivityDelegate a, PreferenceSet help) {
+		Context ctx = a.getContext();
+		help.addButton(o -> {
+			o.title = R.string.xf_log;
+			o.subtitle = R.string.xf_log_sub;
+			o.icon = R.drawable.xf_ic_log;
+			o.onClick = () -> me.aap.fermata.xf.XfLog.show(a);
+		});
+		help.addButton(o -> {
+			o.title = R.string.xf_set_copy_report;
+			o.subtitle = R.string.xf_setup_copy_sub;
+			o.icon = R.drawable.xf_ic_log;
+			o.onClick = () -> XfSetupPage.copyReport(ctx);
+		});
+		if (phoneAppsPrefsBuilder != null) phoneAppsPrefsBuilder.addHelpRows(help);
+		help.addButton(o -> {
+			o.title = R.string.xf_aa_check;
+			o.subtitle = R.string.xf_aa_check_sub;
+			o.icon = R.drawable.xf_ic_verified;
+			o.onClick = () -> me.aap.fermata.xf.XfInstallReport.show(a);
+		});
+		// Car sound journal (PhoneAppsJournal) records only while this is on; it turns itself off after 48 h
+		DiagnosticsPreferences diag = new DiagnosticsPreferences(ctx);
+		diag.disableIfExpired(System.currentTimeMillis());
+		help.addBooleanPref(o -> {
+			o.store = diag.getStore();
+			o.pref = DiagnosticsPreferences.DETAILED_ENABLED;
+			o.title = R.string.detailed_diagnostics;
+			o.icon = R.drawable.xf_ic_build;
+			long remaining = diag.getRemainingMillis(System.currentTimeMillis());
+			if (remaining > 0L) {
+				long hours = Math.max(1L, (remaining + 3_599_999L) / 3_600_000L);
+				o.csubtitle = ctx.getString(R.string.detailed_diagnostics_sub) + " " +
+						hours + " " + ctx.getString(R.string.hours);
+			} else {
+				o.subtitle = R.string.detailed_diagnostics_sub;
+			}
+		});
+		if (me.aap.fermata.xf.XfKeepDrawing.needed()) help.addButton(o -> {
+			boolean on = me.aap.fermata.xf.XfKeepDrawing.allowed(ctx);
+			o.title = R.string.xf_overlay_pref;
+			o.subtitle = on ? R.string.xf_overlay_pref_on : R.string.xf_overlay_pref_off;
+			o.icon = R.drawable.xf_ic_overlay;
+			o.onClick = () -> me.aap.fermata.xf.XfKeepDrawing.open(ctx);
+		});
+	}
+
+	private static void addAbout(PreferenceSet set, Context ctx) {
 		set.addButton(o -> {
 			o.title = R.string.app_version;
-			o.csubtitle = "xFermaTube " + me.aap.fermata.xf.XfConfig.RELEASE + " (FermataX " +
+			o.csubtitle = "xFermaTube " + XfConfig.RELEASE + " (FermataX " +
 					BuildConfig.VERSION_NAME + " / " + BuildConfig.VERSION_CODE + ")";
 			o.icon = R.drawable.xf_ic_info;
 		});
@@ -637,13 +1238,51 @@ public class SettingsFragment extends MainActivityFragment
 		});
 	}
 
-	/** The Readiness Phone Apps row opens the page; Back then returns to Addons. */
-	private void openPhoneApps() {
-		if ((adapter != null) && (phoneAppsSet != null)) adapter.setPreferenceSet(phoneAppsSet);
+	// ---------------------------------------------------------------------------------------------------------------
+	// The car ("App settings" on the car screen): what can be changed there, no phone-only pages
+
+	private void addXfCarSettings(MainActivityDelegate a, PreferenceSet set, Context ctx,
+			@Nullable XfSyncSettings sync) {
+		if (sync != null) {
+			addSectionHeader(set, ctx, R.string.xf_set_sec_sound, XfSettingsMarks.ORANGE);
+			sync.xfContributeSyncSettings(ctx, set, a);
+			addSectionHeader(set, ctx, R.string.xf_set_sec_youtube, XfSettingsMarks.RED);
+			xfStaticPage(set, XfSettingsMarks.RED, o -> {
+				o.title = R.string.xf_set_quality;
+				o.icon = R.drawable.xf_ic_hd;
+				o.csubtitle = sync.xfQualitySummary(ctx);
+			}, p -> sync.xfContributeQualitySettings(ctx, p));
+			xfStaticPage(set, XfSettingsMarks.RED, o -> {
+				o.title = R.string.xf_set_yt_page;
+				o.icon = R.drawable.xf_ic_block;
+			}, p -> sync.xfContributePageSettings(ctx, p));
+		} else {
+			addSectionHeader(set, ctx, R.string.xf_set_sec_youtube, XfSettingsMarks.RED);
+			addYoutubeAddonPage(set);
+		}
+		addSectionHeader(set, ctx, R.string.xf_set_sec_app, XfSettingsMarks.GRAY);
+		xfStaticPage(set, XfSettingsMarks.GRAY, o -> {
+			o.title = R.string.xf_appearance;
+			o.subtitle = R.string.xf_appearance_sub;
+			o.icon = R.drawable.xf_ic_palette;
+		}, p -> InterfacePrefsBuilder.add(a, p));
+		xfStaticPage(set, XfSettingsMarks.GRAY, o -> {
+			o.title = R.string.xf_set_about;
+			o.csubtitle = ctx.getString(R.string.xf_set_about_sub, XfConfig.RELEASE);
+			o.icon = R.drawable.xf_ic_info;
+		}, p -> addAbout(p, ctx));
 	}
 
+	// ---------------------------------------------------------------------------------------------------------------
+
 	private static void addSectionHeader(PreferenceSet set, Context ctx, @StringRes int titleRes) {
+		addSectionHeader(set, ctx, titleRes, 0);
+	}
+
+	/** A group's header; the accent (XfSettingsMarks) colours the icon tiles of the rows below it. */
+	private static void addSectionHeader(PreferenceSet set, Context ctx, @StringRes int titleRes, int accent) {
 		set.addView(o -> {
+			if (accent != 0) o.ctitle = XfSettingsMarks.header(ctx.getString(titleRes), accent);
 			o.view = () -> {
 				TextView tv = new TextView(ctx);
 				tv.setId(R.id.settings_section_header);
@@ -657,8 +1296,8 @@ public class SettingsFragment extends MainActivityFragment
 				tv.setAllCaps(true);
 				tv.setTypeface(Typeface.DEFAULT_BOLD);
 				tv.setLetterSpacing(0.06f);
-				int accent = resolveColor(ctx, android.R.attr.colorAccent, 0xff4f9cff);
-				tv.setTextColor(ColorUtils.setAlphaComponent(accent, 220));
+				int color = resolveColor(ctx, android.R.attr.colorAccent, 0xff4f9cff);
+				tv.setTextColor(ColorUtils.setAlphaComponent(color, 220));
 				Runnable resetParent = () -> {
 					ViewParent p = tv.getParent();
 					if (p instanceof me.aap.utils.pref.PreferenceView pv) {

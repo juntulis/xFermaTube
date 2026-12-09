@@ -1,0 +1,13 @@
+// xFermata "Android Projection": the phone side of Android Auto, spoken by our app itself
+// (instead of Google's Android Auto app), so the whole car screen is ours: no AA rail.
+// The protocol engine is :aap (vendored from AARE, GPL-3); this module is the Android layer:
+// transports (USB accessory, adb socket), the virtual display + hardware encoder and touch.
+// The Android library plugin and the shared android {} block come from the root build.gradle.
+
+android {
+    namespace = 'me.aap.fermata.projection'
+}
+
+dependencies {
+    api project(':aap')
+}

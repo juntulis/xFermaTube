@@ -413,6 +413,28 @@ public class GlassNavigationRailViewTest {
         assertTrue("Quick tap on grabber must expand the rail", railView.isOpen());
     }
 
+    /** xFermata: automobilyje rankenėlės apačioje ← – paspaudus Atgal, juosta neišsiskleidžia. */
+    @Test
+    public void testCarGrabberHasQuickBackUnderHandle() {
+        GlassNavigationRailView carRail = new GlassNavigationRailView(context, true);
+        FrameLayout grabber = (FrameLayout) carRail.getChildAt(2);
+        int top = GlassDimensions.dpToPx(context, 104);
+        assertEquals(top + GlassDimensions.dpToPx(context, 64), grabber.getLayoutParams().height);
+        assertEquals(2, grabber.getChildCount());
+        assertEquals(context.getString(me.aap.fermata.R.string.xf_back),
+                String.valueOf(grabber.getChildAt(1).getContentDescription()));
+
+        long now = SystemClock.uptimeMillis();
+        float backY = top + GlassDimensions.dpToPx(context, 20);
+        grabber.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 10f, backY, 0));
+        grabber.dispatchTouchEvent(MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 10f, backY, 0));
+        assertFalse("Tap on the quick Back must not expand the rail", carRail.isOpen());
+
+        grabber.dispatchTouchEvent(MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_DOWN, 10f, 40f, 0));
+        grabber.dispatchTouchEvent(MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, 10f, 40f, 0));
+        assertTrue("Tap on the handle above still expands the rail", carRail.isOpen());
+    }
+
     @Test
     public void testSwipeInwardOnGrabberHandleExpandsRail() {
         railView.collapse();

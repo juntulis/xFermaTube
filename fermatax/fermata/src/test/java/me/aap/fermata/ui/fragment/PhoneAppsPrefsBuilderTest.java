@@ -51,6 +51,19 @@ public class PhoneAppsPrefsBuilderTest {
 		assertEquals(Page.SETUP, PhoneAppsPrefsBuilder.setupPage(PhoneAppsStatus.NEEDS_SETUP));
 	}
 
+	/** A failed status says why in the shared words, never the code; other statuses keep their own text. */
+	@Test
+	public void failedStatusTextComesFromTheSharedMapping() {
+		assertEquals("Pair once more (2 min, needs Wi‑Fi).",
+				PhoneAppsPrefsBuilder.failedText(PhoneAppsStatus.FAILED, "adb_pairing_required"));
+		assertEquals(null, PhoneAppsPrefsBuilder.failedText(PhoneAppsStatus.FAILED, null));
+		assertEquals(null, PhoneAppsPrefsBuilder.failedText(PhoneAppsStatus.READY_ADB, "adb_failed"));
+		// a revoked pairing clears the paired flag first: the phone still says what the car says
+		assertEquals("Pair once more (2 min, needs Wi‑Fi).",
+				PhoneAppsPrefsBuilder.failedText(PhoneAppsStatus.NEEDS_SETUP, "adb_pairing_required"));
+		assertEquals(null, PhoneAppsPrefsBuilder.failedText(PhoneAppsStatus.NEEDS_SETUP, "no_wifi"));
+	}
+
 	@Test
 	public void detailsListTheChecksThatSayAnythingOnlyOnceTheServerCanRun() {
 		List<CarAppsChecks.Check> checks = CarAppsChecks.from(RootState.GRANTED,
@@ -65,18 +78,21 @@ public class PhoneAppsPrefsBuilderTest {
 				PhoneAppsPrefsBuilder.detailsEmptyText(false));
 	}
 
-	/** The enable switch is the car catalog's pref; the report moved to Diagnostics; Readiness opens this page. */
+	/** The enable switch is the car catalog's pref; the report and the checks are in Help &amp; diagnostics. */
 	@Test
 	public void settingsWiring() throws Exception {
 		String settings = source("SettingsFragment.java");
 		String page = source("PhoneAppsPrefsBuilder.java");
 		assertTrue(page.contains("CarAppsFeature.PREF_ENABLED"));
 		assertTrue(page.contains("CarAppsFeature.syncEnabled"));
-		int diagnostics = settings.indexOf("R.string.diagnostics");
-		int report = settings.indexOf("R.string.car_apps_share_report");
-		int backup = settings.indexOf("R.string.backup_restore");
-		assertTrue("the report is a Diagnostics action", diagnostics > 0 && report > diagnostics && report < backup);
-		assertTrue(settings.contains("new ReadinessPrefsBuilder(a, pageUiActive, this::openPhoneApps)"));
+		int rows = page.indexOf("void addHelpRows(PreferenceSet help)");
+		assertTrue("the report is a Help row", rows > 0 && page.indexOf("sharePhoneAppsReport", rows) > rows);
+		int help = settings.indexOf("private void addHelpPage(");
+		assertTrue(help > 0 && settings.indexOf("phoneAppsPrefsBuilder.addHelpRows(help)", help) > help);
+		// The helper page itself has no report rows any more
+		int configure = page.indexOf("void configure(PreferenceSet target)");
+		assertTrue(configure > 0 && page.lastIndexOf("sharePhoneAppsReport") > rows);
+		assertTrue(page.substring(configure, rows).indexOf("sharePhoneAppsReport") < 0);
 	}
 
 	private static String source(String name) throws Exception {

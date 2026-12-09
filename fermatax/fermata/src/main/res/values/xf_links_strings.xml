@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- xFermaTube: deep links to system settings (XfSettingsLinks) and the setup texts around them. English only. -->
+<resources>
+	<!-- %1$s: one of the xf_link_path_* paths -->
+	<string name="xf_link_failed" translatable="false">This page could not be opened. Find it by hand: %1$s</string>
+	<!-- %1$s: one of the xf_link_hint_* hints -->
+	<string name="xf_link_then" translatable="false">Then: %1$s</string>
+	<!-- %1$s in the paths: the app name -->
+	<string name="xf_link_path_listener" translatable="false">Settings → Apps → Special app access → Notification access → %1$s</string>
+	<string name="xf_link_path_notif" translatable="false">Settings → Apps → %1$s → Notifications</string>
+	<string name="xf_link_path_dev" translatable="false">Settings → System → Developer options → Wireless debugging</string>
+	<string name="xf_link_path_build" translatable="false">Settings → About phone → Build number (on Samsung: About phone → Software information → Build number)</string>
+	<string name="xf_link_path_unknown" translatable="false">Settings → Apps → Special app access → Install unknown apps → %1$s</string>
+	<string name="xf_link_path_app" translatable="false">Settings → Apps → %1$s</string>
+	<string name="xf_link_hint_location" translatable="false">Permissions → Location → Allow all the time</string>
+	<string name="xf_link_hint_restricted" translatable="false">⋮ (top right) → Allow restricted settings. Then come back and turn on notification access.</string>
+
+	<!-- Pairing guide (AdbSetupActivity) -->
+	<string name="xf_link_allow_notif" translatable="false">Allow notifications</string>
+
+	<!-- Settings → Car connection: weather and calls rows -->
+	<string name="xf_link_weather_title" translatable="false">Weather on the car screen</string>
+	<string name="xf_link_weather_on" translatable="false">On: follows the car (the phone\'s approximate location)</string>
+	<string name="xf_link_weather_almost" translatable="false">Almost: to follow the car choose \"Allow all the time\", or tap to use a city instead</string>
+	<string name="xf_link_weather_off" translatable="false">Off: tap to follow the car (location) or to use a city (no location)</string>
+	<string name="xf_link_calls_title" translatable="false">Calls on the car screen</string>
+	<string name="xf_link_calls_on" translatable="false">On: who is calling, Answer and Hang up</string>
+	<string name="xf_link_calls_off" translatable="false">Off: tap to turn on notification access for xFermaTube</string>
+	<string name="xf_link_calls_restricted" translatable="false">Still off. If the switch was greyed out (\"Restricted setting\"): tap here, then ⋮ → Allow restricted settings</string>
+
+	<!-- Weather: follow the car or a typed city (XfWeatherSetup) -->
+	<string name="xf_weather_follow" translatable="false">Follow the car: the phone\'s approximate location, \"Allow all the time\" (the car screen runs while the phone shows something else)</string>
+	<string name="xf_weather_city" translatable="false">Use a city instead: type a place, no location permission</string>
+	<string name="xf_weather_city_title" translatable="false">Weather for which city?</string>
+	<string name="xf_weather_city_hint" translatable="false">City, e.g. Stuttgart</string>
+	<string name="xf_weather_city_find" translatable="false">Find</string>
+	<string name="xf_weather_city_looking" translatable="false">Looking it up…</string>
+	<string name="xf_weather_city_pick" translatable="false">Which one?</string>
+	<string name="xf_weather_city_none" translatable="false">No place found. Check the spelling or add the country.</string>
+	<string name="xf_weather_city_offline" translatable="false">The place could not be looked up. Check the internet connection and try again.</string>
+	<!-- %1$s: the place with region and country -->
+	<string name="xf_weather_city_saved" translatable="false">Weather on the car screen: %1$s</string>
+	<!-- %1$s: the city -->
+	<string name="xf_weather_city_on" translatable="false">On: weather for %1$s (a typed city, no location used)</string>
+	<string name="xf_link_background_missing" translatable="false">To follow the car, the weather needs location \"Allow all the time\". Or tap the weather row again and use a city instead.</string>
+</resources>

@@ -14,3 +14,8 @@
 
 -keepnames class androidx.media3.exoplayer.ExoPlayerImpl { *; }
 -keepnames class androidx.media3.exoplayer.ExoPlayerImplInternal { *; }
+
+# xFermaTube Projection: Settings calls the service by name (XfCarMode, the main code has no
+# projection module), and the service loads its car UI by the name in the manifest.
+-keepclassmembers class me.aap.fermata.projection.ProjectionService { public static <methods>; }
+-keep class me.app.fermatax.auto.XfProjectionUi { <init>(); }

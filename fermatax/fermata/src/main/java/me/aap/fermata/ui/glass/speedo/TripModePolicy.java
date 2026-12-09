@@ -34,6 +34,12 @@ public final class TripModePolicy {
 
     @NonNull
     public static Mode current(@NonNull Context context) {
+        // xFermata declares location only for the projection's weather; the trip service's location
+        // foreground permission stays removed, so vehicle-connected tracking stays off (no failing starts).
+        if (Build.VERSION.SDK_INT >= 34
+                && !granted(context, "android.permission.FOREGROUND_SERVICE_LOCATION")) {
+            return Mode.OFF;
+        }
         return evaluate(hasForegroundLocation(context),
                 hasBackgroundLocation(context), BuildConfig.TRIP_BACKGROUND_SUPPORTED);
     }

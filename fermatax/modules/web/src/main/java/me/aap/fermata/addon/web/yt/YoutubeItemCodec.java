@@ -12,12 +12,14 @@ import java.util.List;
 final class YoutubeItemCodec {
 	private static final String HEADER_V1 = "yt-items-v1";
 	private static final String HEADER_V2 = "yt-items-v2";
+	/** v3 (xFermaTube): v2 plus the saved playback position (Continue watching). */
+	private static final String HEADER_V3 = "yt-items-v3";
 
 	private YoutubeItemCodec() {
 	}
 
 	static String encode(List<YoutubeItem> items) {
-		StringBuilder data = new StringBuilder(HEADER_V2);
+		StringBuilder data = new StringBuilder(HEADER_V3);
 		for (YoutubeItem item : items) {
 			if (item == null) throw new NullPointerException("YouTube item");
 			data.append('\n').append(field(item.videoId()))
@@ -25,7 +27,8 @@ final class YoutubeItemCodec {
 					.append('|').append(field(item.title()))
 					.append('|').append(field(item.thumbnailUrl()))
 					.append('|').append(item.durationMillis())
-					.append('|').append(item.lastPlayedAtMillis());
+					.append('|').append(item.lastPlayedAtMillis())
+					.append('|').append(item.positionMillis());
 		}
 		return data.toString();
 	}
@@ -39,21 +42,25 @@ final class YoutubeItemCodec {
 			return new DecodeResult(Status.SUPPORTED, List.of());
 		String[] lines = data.split("\\R", -1);
 		if (lines.length == 0) return new DecodeResult(Status.SUPPORTED, List.of());
-		boolean v1 = HEADER_V1.equals(lines[0]);
-		if (!v1 && !HEADER_V2.equals(lines[0]))
-			return new DecodeResult(Status.UNSUPPORTED, List.of());
+		int fieldCount;
+		if (HEADER_V1.equals(lines[0])) fieldCount = 4;
+		else if (HEADER_V2.equals(lines[0])) fieldCount = 6;
+		else if (HEADER_V3.equals(lines[0])) fieldCount = 7;
+		else return new DecodeResult(Status.UNSUPPORTED, List.of());
 
 		List<YoutubeItem> items = new ArrayList<>(Math.max(0, lines.length - 1));
 		for (int i = 1; i < lines.length; i++) {
 			String[] fields = lines[i].split("\\|", -1);
-			if (fields.length != (v1 ? 4 : 6)) continue;
+			if (fields.length != fieldCount) continue;
 			try {
-				if (v1) {
+				if (fieldCount == 4) {
 					items.add(new YoutubeItem(value(fields[0]), value(fields[1]), value(fields[2]),
 							Long.parseLong(fields[3])));
 				} else {
+					long position = (fieldCount == 7) ? Long.parseLong(fields[6]) : 0L;
 					items.add(new YoutubeItem(value(fields[0]), value(fields[1]), value(fields[2]),
-							value(fields[3]), Long.parseLong(fields[4]), Long.parseLong(fields[5])));
+							value(fields[3]), Long.parseLong(fields[4]), Long.parseLong(fields[5]),
+							position));
 				}
 			} catch (IllegalArgumentException ignored) {
 				// One damaged entry must not make the rest of the history unreadable.

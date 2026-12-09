@@ -25,6 +25,24 @@ public class CarDisplayServerImplTest {
 		org.robolectric.util.ReflectionHelpers.setStaticField(Hidden.class, "initialized", false);
 	}
 
+	private static android.app.ActivityManager.RunningTaskInfo task(int activities, boolean visible) throws Exception {
+		android.app.ActivityManager.RunningTaskInfo t = new android.app.ActivityManager.RunningTaskInfo();
+		t.numActivities = activities;
+		android.app.TaskInfo.class.getField("isVisible").setBoolean(t, visible);
+		return t;
+	}
+
+	/** Only a visible task with an activity counts; an unreadable list is "unknown" (0), an empty one 1. */
+	@Test public void sideTasksCountOnlyWhatShows() throws Exception {
+		assertEquals(0, CarDisplayServerImpl.countShown(null));
+		assertEquals(1, CarDisplayServerImpl.countShown(new ArrayList<>()));
+		List<android.app.ActivityManager.RunningTaskInfo> tasks = new ArrayList<>();
+		tasks.add(task(1, true));
+		tasks.add(task(0, true)); // finished: no activity left
+		tasks.add(task(2, false)); // sent to the back
+		assertEquals(2, CarDisplayServerImpl.countShown(tasks));
+	}
+
 	@Test public void powerKeyOnlySentToAScreenThatIsOn() {
 		AtomicInteger sent = new AtomicInteger();
 		CarDisplayServerImpl.sleepIfScreenOn(false, sent::incrementAndGet);
@@ -104,6 +122,23 @@ public class CarDisplayServerImplTest {
 		assertFalse(CarDisplayServerImpl.canResize(100, 0, 160));
 		assertFalse(CarDisplayServerImpl.canResize(-1, 100, 160));
 		assertTrue(CarDisplayServerImpl.canResize(100, 100, 160));
+	}
+
+	@Test
+	public void sideDisplaySleepIsAppliedOnlyOnAChange() {
+		assertFalse("no display, nothing to sleep", CarDisplayServerImpl.needsAwakeChange(false, false, false));
+		assertTrue(CarDisplayServerImpl.needsAwakeChange(true, false, false));
+		assertFalse("already asleep", CarDisplayServerImpl.needsAwakeChange(true, true, false));
+		assertTrue(CarDisplayServerImpl.needsAwakeChange(true, true, true));
+		assertFalse("already awake", CarDisplayServerImpl.needsAwakeChange(true, false, true));
+	}
+
+	@Test
+	public void sleepWithoutADisplayIsIgnoredAndCallerChecked() {
+		CarDisplayServerImpl server = new CarDisplayServerImpl(android.os.Process.myUid() + 1, 1, "x", true);
+		server.setDisplayAwake(false); // a stranger: refused before anything else
+		server.setDisplayAwakeInternal(false); // no display yet: nothing happens, nothing throws
+		server.setSurfaceInternal(null, 0, 0, 0);
 	}
 
 	@Test

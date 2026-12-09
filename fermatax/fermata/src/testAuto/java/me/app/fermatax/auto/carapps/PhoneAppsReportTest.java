@@ -111,8 +111,8 @@ public class PhoneAppsReportTest {
 
 		for (String line : new String[]{"channel: adb", "client: state=FAILED", "last_failure=no_wifi",
 				"detailed_diagnostics: off", "--- Events (newest last, 0) ---",
-				"Detailed diagnostics is off, so no events were recorded. Turn it on in Settings > Diagnostics > "
-						+ "Detailed diagnostics, reproduce the problem, then share this report again."}) {
+				"Detailed diagnostics is off, so no events were recorded. Turn it on in Settings > Help and "
+						+ "troubleshooting > Detailed diagnostics, reproduce the problem, then share this report again."}) {
 			assertTrue(line + " in\n" + r, r.contains(line));
 		}
 		assertFalse(r, r.contains("server_failed reason=no_wifi"));

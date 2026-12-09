@@ -2,13 +2,25 @@ package me.aap.fermata.ui.glass.speedo;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
+
+import java.util.Objects;
 
 /**
  * Only totals are persisted; old coordinates must never bridge across a process restart, and
  * time while the process was dead is never added to the trip.
  */
 final class TripStore {
+    static final long ROUTINE_SAVE_MS = 60_000;
+    private static final long NEVER = Long.MIN_VALUE;
     private final SharedPreferences prefs;
+    // What was last written by this store; touched only by the caller's (tracking worker) thread.
+    private long savedAt = NEVER;
+    private boolean savedActive;
+    private boolean savedSuspended;
+    private TripEngine.State savedPrevious;
+    private long savedTotalMs;
+    private double savedDistance;
 
     TripStore(Context context) {
         prefs = context.getSharedPreferences("speedo_trip_v2", Context.MODE_PRIVATE);
@@ -38,7 +50,36 @@ final class TripStore {
 
     boolean isAllowMock() { return prefs.getBoolean("allow_mock", false); }
 
+    /**
+     * Each save is a synchronous file write (fsync). The trip controller checkpoints a running trip every 10 s; only
+     * one of those per {@link #ROUTINE_SAVE_MS} reaches the disk. A save that changes what a restart would see (the
+     * trip starts, stops, is paused or reset: active, suspended or the previous trip differ) is always written.
+     * A process killed while driving loses at most that much of the trip.
+     */
     boolean save(TripEngine.State state, TripEngine.State previous) {
+        long elapsed = SystemClock.elapsedRealtime();
+        if (routine(state, previous, elapsed)) return true;
+        boolean ok = write(state, previous);
+        if (ok) {
+            savedAt = elapsed;
+            savedActive = state.active();
+            savedSuspended = state.suspended();
+            savedPrevious = previous;
+            savedTotalMs = state.totalTimeMs();
+            savedDistance = state.distanceMeters();
+        }
+        return ok;
+    }
+
+    private boolean routine(TripEngine.State state, TripEngine.State previous, long elapsed) {
+        return (savedAt != NEVER) && (elapsed - savedAt >= 0) && (elapsed - savedAt < ROUTINE_SAVE_MS)
+                && (state.active() == savedActive) && (state.suspended() == savedSuspended)
+                && Objects.equals(previous, savedPrevious)
+                // totals that went down are a reset, never a routine step
+                && (state.totalTimeMs() >= savedTotalMs) && (state.distanceMeters() >= savedDistance);
+    }
+
+    private boolean write(TripEngine.State state, TripEngine.State previous) {
         long now = System.currentTimeMillis();
         SharedPreferences.Editor e = prefs.edit();
         write(e, "", state);

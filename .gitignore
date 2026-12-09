@@ -4,6 +4,7 @@
 *.log
 *.bak
 node_modules/
+.ref/
 .venv/
 __pycache__/
 build/

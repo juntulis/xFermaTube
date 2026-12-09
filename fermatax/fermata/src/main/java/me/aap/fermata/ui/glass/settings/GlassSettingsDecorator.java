@@ -90,7 +90,9 @@ public class GlassSettingsDecorator {
     public static boolean isSectionHeader(@NonNull View view) {
         if (view instanceof me.aap.utils.pref.PreferenceView pv) {
             me.aap.utils.pref.PreferenceView.Opts opts = pv.getOpts();
-            if (opts instanceof me.aap.utils.pref.PreferenceView.ViewOpts) {
+            // xFermaTube: a custom row marked as a card row (a stepper) is a row, any other custom view a header
+            if ((opts instanceof me.aap.utils.pref.PreferenceView.ViewOpts) &&
+                    !me.aap.fermata.xf.XfSettingsMarks.is(opts, me.aap.fermata.xf.XfSettingsMarks.ROW)) {
                 return true;
             }
             pv.setTag(R.id.settings_section_header, null);
@@ -161,7 +163,10 @@ public class GlassSettingsDecorator {
         boolean xf = me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY;
         if (isSectionHeader(view)) {
             decorateSectionHeader(view, isNight);
-            if (xf) XfSettingsStyle.decorateSectionHeader(view, isNight);
+            if (xf) {
+                XfSettingsStyle.decorateSectionHeader(view, isNight);
+                XfSettingsStyle.hideEmptySection(view, adapter, pos);
+            }
             return;
         }
 

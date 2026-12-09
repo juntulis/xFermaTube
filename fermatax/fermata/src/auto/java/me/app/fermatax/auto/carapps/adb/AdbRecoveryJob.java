@@ -22,6 +22,7 @@ import androidx.annotation.Nullable;
 
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -66,8 +67,25 @@ public class AdbRecoveryJob extends JobService {
 	 * shortcut: kept in memory per connection, so a reconnect or a new process may show the dialog once more.
 	 */
 	public static volatile Object refusedWifi;
-	static volatile ObjIntConsumer<Context> adbWifiWriter = AdbRecoveryJob::putAdbWifi;
+	static volatile AdbWifiWriter adbWifiWriter = AdbRecoveryJob::putAdbWifi;
 	public static volatile ObjIntConsumer<Context> usbDebuggingWriter = AdbRecoveryJob::putAdbEnabled;
+
+	/** Writes adb_wifi_enabled; false when Android did not store it (Settings.Global.putInt's result). */
+	interface AdbWifiWriter {
+		boolean write(Context ctx, int value);
+	}
+
+	/**
+	 * The marker and the setting are shared by the starts (CarDisplayClient), this job and the keep-alive, all in this
+	 * process: enable, restore and the keep-alive's begin and end take this lock, so no one gives the setting back while
+	 * another still needs it on. Held only for a settings read or write and a preferences commit (as these ran on the
+	 * main thread before), never across a wait or a call into CarDisplayClient's monitor.
+	 */
+	private static final Object SETTING_LOCK = new Object();
+	/** Keep-alive connections in progress; while there is one, it (not a restore elsewhere) gives the setting back. */
+	private static int keepAliveUsers;
+	/** Changes with each re-registration and each give-back: a delayed "on again" runs only for its own re-registration. */
+	private static int reRegistration;
 
 	private Run run;
 
@@ -96,8 +114,14 @@ public class AdbRecoveryJob extends JobService {
 			// the very network hasWifi() looks for, else a job could run on another network and be spent; a home Wi-Fi
 			// flagged metered counts too, since nothing leaves the phone
 			NetworkRequest wifi = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build();
-			js.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(ctx, AdbRecoveryJob.class))
+			int result = js.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(ctx, AdbRecoveryJob.class))
 					.setRequiredNetwork(wifi).build());
+			if (result != JobScheduler.RESULT_SUCCESS) {
+				// refused without an exception (too many jobs, or the app is restricted); the next trigger asks again
+				Log.e("Cannot schedule the ADB recovery: ", result);
+				PhoneAppsJournal.record("recovery_job", Map.of("state", "schedule_failed", "error", "result_" + result));
+				return;
+			}
 			PhoneAppsJournal.record("recovery_job", Map.of("state", "scheduled", "reason", "wifi_network"));
 		} catch (Throwable t) {
 			Log.e(t, "Cannot schedule the ADB recovery");
@@ -105,7 +129,35 @@ public class AdbRecoveryJob extends JobService {
 		}
 	}
 
-	/** Phone Apps was turned off: a queued job would start the server again. */
+	/**
+	 * At app start: a process restart has no boot or update broadcast, so queue the job here too when the helper is
+	 * paired, not running or starting, and no job is queued yet. A server that still runs is taken back by the job's
+	 * start (a ping), so the job costs nothing then.
+	 */
+	public static void scheduleAtAppStart(Context ctx) {
+		if (!eligible()) return;
+		AdbKeepAliveJob.schedule(ctx); // the daily connection that keeps the key authorized, also while the server runs
+		CarDisplayClient.State s = CarDisplayClient.get().state();
+		if ((s == CarDisplayClient.State.READY) || (s == CarDisplayClient.State.STARTING)
+				|| (s == CarDisplayClient.State.RETRYING) || isPending(ctx)) {
+			return;
+		}
+		PhoneAppsJournal.record("recovery_job", Map.of("state", "queue", "trigger", "app_start"));
+		schedule(ctx);
+	}
+
+	/** True while the job is queued (waiting for Wi-Fi) or running. */
+	public static boolean isPending(Context ctx) {
+		try {
+			JobScheduler js = ctx.getSystemService(JobScheduler.class);
+			return (js != null) && (js.getPendingJob(JOB_ID) != null);
+		} catch (Throwable t) {
+			Log.e(t, "Cannot read the ADB recovery job");
+			return false;
+		}
+	}
+
+	/** Phone Apps was turned off: a queued job would start the server again, the keep-alive switch debugging on. */
 	public static void cancel(Context ctx) {
 		try {
 			JobScheduler js = ctx.getSystemService(JobScheduler.class);
@@ -113,9 +165,10 @@ public class AdbRecoveryJob extends JobService {
 		} catch (Throwable t) {
 			Log.e(t, "Cannot cancel the ADB recovery");
 		}
+		AdbKeepAliveJob.cancel(ctx);
 	}
 
-	private static boolean eligible() {
+	static boolean eligible() {
 		return CarAppsFeature.isEnabled() && ServerStarter.choose(CarAppsFeature.state(), CarAppsFeature.isAdbPaired(), Build.VERSION.SDK_INT)
 				== ServerStarter.Channel.ADB;
 	}
@@ -145,12 +198,14 @@ public class AdbRecoveryJob extends JobService {
 		CarDisplayClient.State state = client.state();
 		// from its first command to its end (also between two retries) a start owns the marker and gives the setting back
 		boolean starting = (state == CarDisplayClient.State.STARTING) || (state == CarDisplayClient.State.RETRYING);
-		boolean pending = prefs(app).contains(PREF_RESTORE) && !starting;
+		// a keep-alive connecting now owns the marker as well: it is no leftover of a killed run
+		boolean pending = prefs(app).contains(PREF_RESTORE) && !starting && !keepAliveActive();
 		return next(true, state == CarDisplayClient.State.READY, hasWifi(app), adbWifiOn(app), canWriteSecure(app), pending);
 	}
 
 	/** Waits for the outcome of the one start in flight; the retries stay the client's. */
 	public static final class Run {
+		private final Context app;
 		private final CarDisplayClient client;
 		private final Consumer<Boolean> finish;
 		private final SharedPreferences prefs;
@@ -160,6 +215,7 @@ public class AdbRecoveryJob extends JobService {
 		private final Runnable timeout = () -> fail("timeout");
 
 		private Run(Context app, CarDisplayClient client, Consumer<Boolean> finish) {
+			this.app = app;
 			this.client = client;
 			this.finish = finish;
 			this.prefs = prefs(app);
@@ -202,6 +258,9 @@ public class AdbRecoveryJob extends JobService {
 			boolean retry = CarAppsFeature.isAdbPaired() && (tries < MAX_TRIES);
 			prefs.edit().putInt(PREF_TRIES, retry ? tries : 0).apply();
 			PhoneAppsJournal.record("recovery_job", Map.of("state", "finished", "result", why, "attempt", tries, "retry", retry));
+			// the job gives up (tries used up, or the pairing is gone): nothing starts it by itself any more, so the
+			// phone says so, once. A READY clears it; one that came in just now (a timeout racing the start) skips it.
+			if (!retry && (client.state() != CarDisplayClient.State.READY)) AdbRecoveryNotice.post(app);
 			finish(retry);
 		}
 	}
@@ -212,20 +271,27 @@ public class AdbRecoveryJob extends JobService {
 	 * the next startup.
 	 */
 	public static boolean enableAdbWifi(Context ctx) {
-		SharedPreferences prefs = prefs(ctx);
-		boolean on = adbWifiOn(ctx);
-		if (next(true, false, hasWifi(ctx), on, canWriteSecure(ctx), false) != Action.ENABLE_ADB) return false;
-		// A marker already there belongs to this start (an earlier try): its value is the user's, so after a network
-		// change or a toggle in between only the setting is switched on again.
-		boolean owned = prefs.contains(PREF_RESTORE);
-		if (!owned) prefs.edit().putInt(PREF_RESTORE, on ? 1 : 0).commit();
-		try {
-			adbWifiWriter.accept(ctx, 1);
-			recordAdbWifi("enable", on ? 1 : 0, 1, "written");
-			return true;
-		} catch (RuntimeException e) {
-			Log.e(e, "Cannot switch wireless debugging on");
-			recordAdbWifi("enable", on ? 1 : 0, 1, "failed");
+		synchronized (SETTING_LOCK) {
+			SharedPreferences prefs = prefs(ctx);
+			boolean on = adbWifiOn(ctx);
+			if (next(true, false, hasWifi(ctx), on, canWriteSecure(ctx), false) != Action.ENABLE_ADB) return false;
+			// A marker already there belongs to this start (an earlier try) or to a keep-alive: its value is the user's, so
+			// after a network change or a toggle in between only the setting is switched on again.
+			boolean owned = prefs.contains(PREF_RESTORE);
+			// without the user's value on disk a kill would leave the setting on for good: then it is not switched on
+			if (!owned && !prefs.edit().putInt(PREF_RESTORE, on ? 1 : 0).commit()) {
+				Log.e("Cannot save the wireless debugging setting, not switching it on");
+				recordAdbWifi("enable", on ? 1 : 0, 1, "failed", "marker_not_saved");
+				prefs.edit().remove(PREF_RESTORE).commit(); // in memory it may be there: no restore for a value never written
+				return false;
+			}
+			String failure = writeAdbWifi(ctx, 1);
+			if (failure == null) {
+				recordAdbWifi("enable", on ? 1 : 0, 1, "written");
+				return true;
+			}
+			Log.e("Wireless debugging was not switched on");
+			recordAdbWifi("enable", on ? 1 : 0, 1, "failed", failure);
 			if (!owned) prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit();
 			return false;
 		}
@@ -234,6 +300,57 @@ public class AdbRecoveryJob extends JobService {
 	/** adb_wifi_enabled before and after each write of the app; the user's value is the marker until it is given back. */
 	private static void recordAdbWifi(String state, int from, int to, String result) {
 		PhoneAppsJournal.record("adb_wifi", Map.of("state", state, "from", from, "to", to, "result", result));
+	}
+
+	/** As above, with the kind of failure (never a message). */
+	private static void recordAdbWifi(String state, int from, int to, String result, String reason) {
+		PhoneAppsJournal.record("adb_wifi", Map.of("state", state, "from", from, "to", to, "result", result,
+				"reason", reason));
+	}
+
+	/** A keep-alive connection begins; call before it may switch the setting on. */
+	static void keepAliveBegins() {
+		synchronized (SETTING_LOCK) {
+			keepAliveUsers++;
+		}
+	}
+
+	/**
+	 * A keep-alive connection ended (whatever its result). The last one gives the user's value back, also one a start left
+	 * to it while it was connecting, unless a start still owns the setting (it gives it back at its own end). That is
+	 * asked here, under the lock: a start that ends calls restoreAdbWifi after it stopped owning the setting, so either it
+	 * finds no keep-alive any more and restores, or the keep-alive finds the start gone and restores. Never throws; the
+	 * count is released first.
+	 */
+	static void keepAliveEnds(Context ctx, BooleanSupplier startOwnsSetting) {
+		synchronized (SETTING_LOCK) {
+			if (keepAliveUsers > 0) keepAliveUsers--;
+			try {
+				if ((keepAliveUsers == 0) && !startOwnsSetting.getAsBoolean()) restoreAdbWifi(ctx);
+			} catch (RuntimeException e) {
+				Log.e(e, "Cannot give wireless debugging back after the keep-alive");
+				PhoneAppsJournal.record("adb_wifi", Map.of("state", "restore", "result", "failed",
+						"reason", e.getClass().getSimpleName()));
+			}
+		}
+	}
+
+	/** Null when Android stored the value, else the kind of failure (never a message). */
+	@Nullable
+	private static String writeAdbWifi(Context ctx, int value) {
+		try {
+			return adbWifiWriter.write(ctx, value) ? null : "not_written";
+		} catch (RuntimeException e) {
+			Log.e(e, "Cannot write wireless debugging");
+			return e.getClass().getSimpleName();
+		}
+	}
+
+	/** A keep-alive is connecting: the marker is not a leftover, and the setting stays on until it ends. */
+	public static boolean keepAliveActive() {
+		synchronized (SETTING_LOCK) {
+			return keepAliveUsers > 0;
+		}
 	}
 
 	/** adbd needs a moment to stop before it is switched on again, else the settings observer sees one change at most. */
@@ -263,28 +380,37 @@ public class AdbRecoveryJob extends JobService {
 	 */
 	public static void reRegisterAdbWifi(Context ctx) {
 		SharedPreferences prefs = prefs(ctx);
-		boolean owned = prefs.contains(PREF_RESTORE);
-		SharedPreferences.Editor once = prefs.edit().putBoolean(PREF_REREGISTERED, true);
-		if (!owned) once.putInt(PREF_RESTORE, 1);
-		once.commit();
-		try {
-			adbWifiWriter.accept(ctx, 0);
+		int own;
+		synchronized (SETTING_LOCK) {
+			boolean owned = prefs.contains(PREF_RESTORE);
+			SharedPreferences.Editor once = prefs.edit().putBoolean(PREF_REREGISTERED, true);
+			if (!owned) once.putInt(PREF_RESTORE, 1);
+			if (!once.commit()) {
+				// without the user's value on disk a kill between off and on would leave it off: nothing is switched
+				Log.e("Cannot save the wireless debugging setting, not restarting it");
+				recordAdbWifi("reregister_off", 1, 0, "failed", "marker_not_saved");
+				if (!owned) prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit();
+				return;
+			}
+			String failure = writeAdbWifi(ctx, 0);
+			if (failure != null) {
+				recordAdbWifi("reregister_off", 1, 0, "failed", failure);
+				// still on (the write did not happen): a marker of this call only would give back what is there
+				if (!owned) prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit();
+				return;
+			}
 			recordAdbWifi("reregister_off", 1, 0, "written");
-		} catch (RuntimeException e) {
-			Log.e(e, "Cannot restart wireless debugging");
-			recordAdbWifi("reregister_off", 1, 0, "failed");
-			if (!owned) prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit();
-			return;
+			own = ++reRegistration;
 		}
 		new Handler(Looper.getMainLooper()).postDelayed(() -> {
-			// the start ended inside the gap and gave the user's value back: a 1 now would overwrite their 0
-			if (!prefs.contains(PREF_RESTORE)) return;
-			try {
-				adbWifiWriter.accept(ctx, 1);
-				recordAdbWifi("reregister_on", 0, 1, "written");
-			} catch (RuntimeException e) {
-				Log.e(e, "Cannot switch wireless debugging on again"); // the marker still gives the user's 1 back
-				recordAdbWifi("reregister_on", 0, 1, "failed");
+			synchronized (SETTING_LOCK) {
+				// the start ended inside the gap and gave the user's value back (or another re-registration took over):
+				// a 1 now would overwrite their value with no marker left to give it back
+				if ((own != reRegistration) || !prefs.contains(PREF_RESTORE)) return;
+				String failure = writeAdbWifi(ctx, 1);
+				// failed: the marker stays and still gives the user's value back
+				if (failure == null) recordAdbWifi("reregister_on", 0, 1, "written");
+				else recordAdbWifi("reregister_on", 0, 1, "failed", failure);
 			}
 		}, REREGISTER_GAP_MS);
 	}
@@ -296,7 +422,19 @@ public class AdbRecoveryJob extends JobService {
 	public static void reRegisterFailed(Context ctx) {
 		boolean refused = refusedOnThisWifi(ctx);
 		PhoneAppsJournal.record("adb_reregister", Map.of("result", "no_port", "reason", refused ? "refused_wifi" : "unknown"));
-		if (refused) prefs(ctx).edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit();
+		if (!refused) return;
+		synchronized (SETTING_LOCK) {
+			reRegistration++;
+			clearMarker(prefs(ctx));
+		}
+	}
+
+	/** Removes the marker; a failed commit is tried once more, else logged (a stale value on disk could be given back later). */
+	private static void clearMarker(SharedPreferences prefs) {
+		if (prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit()) return;
+		if (prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit()) return;
+		Log.e("Cannot remove the wireless debugging marker");
+		PhoneAppsJournal.record("adb_wifi", Map.of("state", "marker_clear", "result", "failed"));
 	}
 
 	/**
@@ -331,21 +469,30 @@ public class AdbRecoveryJob extends JobService {
 		}
 	}
 
-	/** Gives the user's value back and only then removes the marker; with the write refused the marker stays. */
+	/**
+	 * Gives the user's value back and only then removes the marker; with the write refused or not stored the marker
+	 * stays. While a keep-alive connects it is left to the keep-alive's end (keepAliveEnds).
+	 */
 	public static void restoreAdbWifi(Context ctx) {
-		SharedPreferences prefs = prefs(ctx);
-		if (!prefs.contains(PREF_RESTORE) || !canWriteSecure(ctx)) return;
-		int from = adbWifiOn(ctx) ? 1 : 0;
-		int to = prefs.getInt(PREF_RESTORE, 0);
-		try {
-			adbWifiWriter.accept(ctx, to);
-		} catch (RuntimeException e) {
-			Log.e(e, "Cannot restore wireless debugging");
-			recordAdbWifi("restore", from, to, "failed");
-			return;
+		synchronized (SETTING_LOCK) {
+			SharedPreferences prefs = prefs(ctx);
+			if (!prefs.contains(PREF_RESTORE) || !canWriteSecure(ctx)) return;
+			int from = adbWifiOn(ctx) ? 1 : 0;
+			int to = prefs.getInt(PREF_RESTORE, 0);
+			if (keepAliveUsers > 0) {
+				recordAdbWifi("restore", from, to, "deferred", "keep_alive");
+				return;
+			}
+			String failure = writeAdbWifi(ctx, to);
+			if (failure != null) {
+				Log.e("Wireless debugging was not restored");
+				recordAdbWifi("restore", from, to, "failed", failure);
+				return;
+			}
+			recordAdbWifi("restore", from, to, "written");
+			reRegistration++; // a re-registration's delayed "on again" must not undo this
+			clearMarker(prefs);
 		}
-		recordAdbWifi("restore", from, to, "written");
-		prefs.edit().remove(PREF_RESTORE).remove(PREF_REREGISTERED).commit();
 	}
 
 	/** A network where Android refused wireless debugging counts as none, until the user allows it there. */
@@ -359,16 +506,16 @@ public class AdbRecoveryJob extends JobService {
 		return ctx.getSharedPreferences("fermata", Context.MODE_PRIVATE);
 	}
 
-	private static boolean canWriteSecure(Context ctx) {
+	static boolean canWriteSecure(Context ctx) {
 		return ctx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
 	}
 
-	private static boolean adbWifiOn(Context ctx) {
+	static boolean adbWifiOn(Context ctx) {
 		return Settings.Global.getInt(ctx.getContentResolver(), ADB_WIFI, 0) == 1;
 	}
 
-	static void putAdbWifi(Context ctx, int value) {
-		Settings.Global.putInt(ctx.getContentResolver(), ADB_WIFI, value);
+	static boolean putAdbWifi(Context ctx, int value) {
+		return Settings.Global.putInt(ctx.getContentResolver(), ADB_WIFI, value);
 	}
 
 	/** The only writer of adb_enabled, and only ever called with 1. */

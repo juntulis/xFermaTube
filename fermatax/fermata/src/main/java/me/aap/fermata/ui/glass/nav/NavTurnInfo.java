@@ -44,11 +44,20 @@ public class NavTurnInfo {
     private final String remainingInfo;
     private final PendingIntent exitIntent;
     private final long timestamp;
+    /** The navigation app that posted it ("" when not known). */
+    private final String packageName;
 
     public NavTurnInfo(boolean active, TurnDirection direction, String instruction,
                        String distanceText, String eta, String remainingInfo,
                        PendingIntent exitIntent) {
+        this(active, direction, instruction, distanceText, eta, remainingInfo, exitIntent, null);
+    }
+
+    public NavTurnInfo(boolean active, TurnDirection direction, String instruction,
+                       String distanceText, String eta, String remainingInfo,
+                       PendingIntent exitIntent, @Nullable String packageName) {
         this.active = active;
+        this.packageName = packageName != null ? packageName : "";
         this.direction = direction != null ? direction : TurnDirection.STRAIGHT;
         this.instruction = instruction != null ? instruction : "";
         this.distanceText = distanceText != null ? distanceText : "";
@@ -121,7 +130,7 @@ public class NavTurnInfo {
             }
         }
 
-        return new NavTurnInfo(true, direction, title, distance, eta, text, exitPi);
+        return new NavTurnInfo(true, direction, title, distance, eta, text, exitPi, packageName);
     }
 
     public static TurnDirection inferDirection(@NonNull String text) {
@@ -196,5 +205,11 @@ public class NavTurnInfo {
 
     public long getTimestamp() {
         return timestamp;
+    }
+
+    /** The navigation app that posted this maneuver, or "" when not known. */
+    @NonNull
+    public String getPackageName() {
+        return packageName;
     }
 }

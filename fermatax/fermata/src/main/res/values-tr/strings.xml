@@ -537,4 +537,9 @@
     <string name="glass_signal_desc">%1$d metre ileride trafik ışığı</string>
     <string name="glass_road_data">Hız sınırları ve trafik ışıkları verileri</string>
     <string name="glass_road_data_sub">Sık gittiğiniz yerlerin harita verilerini Wi‑Fi üzerinden indirir. © OpenStreetMap katkıda bulunanları</string>
+    <string name="speed_only_video">Yalnızca bu video</string>
+    <string name="speed_only_folder">Yalnızca bu klasör</string>
+    <string name="speed_scope_hint">İşaretli değilse: bu hız tüm videolarda kullanılır</string>
+    <string name="speed_reset">Hızı sıfırla</string>
+    <string name="speed_reset_hint">Tüm videolar için normal hız (1x)</string>
 </resources>

@@ -112,6 +112,8 @@ gradle.taskGraph.whenReady { graph ->
 
 rootProject.name = 'Fermata Music Player'
 include ':fermata'
+include ':aap'
+include ':projection'
 include ':utils'
 project(':utils').projectDir = file('depends/utils')
 include ':localadb'

@@ -1049,6 +1049,39 @@ public class CarAppsFragmentTest {
 		}
 
 		@Override
+		public android.os.ParcelFileDescriptor startAudioCapture(int sampleRate, int channels) {
+			return null;
+		}
+
+		@Override
+		public void stopAudioCapture() {}
+
+		@Override
+		public int moveTaskHere(String pkg) { return -1; }
+
+		@Override
+		public int openHere(android.app.PendingIntent content, String pkg) { return -1; }
+
+		@Override
+		public int startIntentHere(String action, String data, String pkg) { return -1; }
+
+		@Override
+		public int startGeminiLive() { return -1; }
+		@Override public String lastGeminiTrace() { return ""; }
+		@Override public boolean stopWaze() { return false; }
+		@Override public void setAssistantApps(boolean enabled, IAssistantAppListener listener) {}
+		@Override public int sideTasksShown() { return 0; }
+
+		@Override
+		public void stopHiddenAssistant() {}
+
+		@Override
+		public void setNavRedirect(boolean enabled, INavRedirectListener listener) {}
+
+		@Override
+		public void setDisplayAwake(boolean awake) {}
+
+		@Override
 		public void release() {}
 
 		@Override

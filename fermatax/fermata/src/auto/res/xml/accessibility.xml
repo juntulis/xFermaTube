@@ -1,7 +1,15 @@
+<!-- xFermaTube: AccessibilityEventDispatcherService.onAccessibilityEvent reads only window events (the window list on
+     Android 13+, and a new dialog for the auto click). Every other event type from every app would only cost CPU and
+     binder traffic. flagRequestTouchExplorationMode and flagRequestMultiFingerGestures had no effect (no
+     canRequestTouchExplorationMode, no onGesture) and flagIncludeNotImportantViews only made events larger.
+     Reading the Wireless debugging pairing code needs typeWindowContentChanged too (the system window fills the code in
+     after it opens), but only while a pairing waits for its code: the service adds it at run time (setServiceInfo) for
+     that time and removes it after, so it is not listed here. canRetrieveWindowContent and flagReportViewIds let it
+     read the dialog's texts and view ids; it reads only windows of the Settings package. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagRequestTouchExplorationMode|flagRequestMultiFingerGestures|flagIncludeNotImportantViews|flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_dsc" />

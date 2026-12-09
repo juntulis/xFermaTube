@@ -537,4 +537,9 @@
     <string name="glass_signal_desc">Semaforo a %1$d metri</string>
     <string name="glass_road_data">Dati sui limiti di velocità e segnali</string>
     <string name="glass_road_data_sub">Scarica i dati delle mappe vicino ai tuoi luoghi abituali tramite Wi‑Fi. © Collaboratori di OpenStreetMap</string>
+    <string name="speed_only_video">Solo questo video</string>
+    <string name="speed_only_folder">Solo questa cartella</string>
+    <string name="speed_scope_hint">Non selezionato: questa velocità vale per tutti i video</string>
+    <string name="speed_reset">Ripristina velocità</string>
+    <string name="speed_reset_hint">Velocità normale (1x) per tutti i video</string>
 </resources>

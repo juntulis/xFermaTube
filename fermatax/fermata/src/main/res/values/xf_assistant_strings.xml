@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The car screen's voice assistant card and "Where to?" (xFermata projection). -->
+<resources>
+    <string name="xf_assistant_unlock">Unlock the phone to talk to %1$s</string>
+    <string name="xf_assistant_starting">Starting %1$s…</string>
+    <string name="xf_assistant_listening">%1$s is listening…</string>
+    <string name="xf_assistant_failed">%1$s didn\'t start</string>
+    <string name="xf_assistant_end">End</string>
+    <string name="xf_assistant_cancel">Cancel</string>
+    <string name="xf_where_to">Where to?</string>
+    <string name="xf_where_to_listening">Where to? Say a place…</string>
+    <string name="xf_where_to_navigating">Navigating to “%1$s”</string>
+    <string name="xf_where_to_nothing">Didn\'t catch a destination</string>
+    <string name="xf_where_to_failed">Couldn\'t open Waze</string>
+</resources>

@@ -187,6 +187,12 @@ final class VoiceInteractionCoordinator {
 		return startSpeechRecognizer(locale, textInput, false);
 	}
 
+	/** Stops the dictation in progress, if any (see VoiceRecognitionSession#stop). */
+	void stopSpeechRecognizer() {
+		VoiceRecognitionSession s = speechListener;
+		if (s != null) s.stop();
+	}
+
 	boolean isCurrentSession(VoiceRecognitionSession session) {
 		return speechListener == session;
 	}

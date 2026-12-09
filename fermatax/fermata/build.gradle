@@ -259,7 +259,9 @@ dependencies {
     implementation libs.firebaseEncoders
     implementation libs.javaxInject
     autoImplementation libs.androidxCarApp
+    autoImplementation libs.androidxDynamicanimation
     autoImplementation project(':localadb')
+    autoImplementation project(':projection')
     autoImplementation libs.bouncycastleProvider
     autoImplementation libs.bouncycastlePkix
 	testImplementation libs.robolectric

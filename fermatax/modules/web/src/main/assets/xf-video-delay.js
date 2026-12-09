@@ -9,11 +9,19 @@
   // Delsa, korekcija ir auto jungiklis saugomi atskirai kiekvienam ryšiui, kad auto susireguliuotų greičiau.
   var CONN = window.__xfConn || '';
   var SFX = CONN ? '_' + CONN : '';
+  // 'proj' – xFermaTube Projection: vaizdą ir garsą siunčia pati programa, ten garsas ateina anksčiau už
+  // vaizdą. Vaizdo paskubinti negalima, todėl delsa gali būti ir neigiama: tada programa vėlina garsą
+  // (XfSoundDelay), o vaizdas nevėlinamas (canvas nenaudojamas). Auto 🎤 veikia ir čia, tik mikrofonas
+  // girdi garsą jau su tuo vėlinimu: jis atimamas (soundWait), kad matavimas nepriklausytų nuo ⏱.
+  var PROJ = CONN === 'proj';
+  var MIN_MS = PROJ ? -1000 : 0;
+  function soundWait() { return PROJ ? Math.max(0, -delayMs) : 0; }
   // Web naršyklė (ne YouTube): programa nustato __xfWeb ir __xfSeed {d, o} – paskutinę žinomą šio ryšio
   // delsą ir korekciją. Delsa priklauso nuo ryšio (automobilis, USB ar belaidis), ne nuo svetainės, o
   // localStorage kiekvienai svetainei atskiras, todėl naršyklėje pradinė reikšmė ateina iš programos.
   var WEB = !!window.__xfWeb;
-  var SEED = (WEB && window.__xfSeed) || null;
+  // Projekcijoje ir YouTube gauna sėklą: −/+ automobilio ekrane galėjo pakeisti delsą, kol šio puslapio nebuvo.
+  var SEED = ((WEB || PROJ) && window.__xfSeed) || null;
   // Senos (bendros) reikšmės tinka tik AA ryšiams; telefone pradedam nuo 0.
   function stored(base) {
     // (sėkla gali turėti tik signalo konstantą k, kai šio ryšio delsos programa dar nežino)
@@ -22,7 +30,7 @@
       if (base === 'xf_mic_offset_ms') return String(SEED.o || 0);
     }
     var v = localStorage.getItem(base + SFX);
-    if (v == null && CONN !== 'phone') v = localStorage.getItem(base);
+    if (v == null && CONN !== 'phone' && !PROJ) v = localStorage.getItem(base);
     return v;
   }
   var KEY = 'xf_video_delay_ms' + SFX;
@@ -578,6 +586,7 @@
   // poslinkis = kiek kolonėlės vėluoja nuo originalo.
   // Ieškoma 0–1000 ms: testiniai video pypsi kas 1 s, todėl didesnis langas duotų dviprasmišką rezultatą.
   var MEAS_SEC = 10, BIN_MS = 10, MAX_LAG_MS = 1000;
+  var measWait = 0;   // projekcija: garso vėlinimas matavimo pradžioje (ms)
   var measuring = false, measQuiet = false, measOut = null, lastMeas = null, lastOkMeas = null;   // lastOkMeas {ms, at}
   var measCancel = null;   // nutraukia vykstantį matavimą (ranka paspaudus ±10 auto matavimo metu)
 
@@ -709,7 +718,7 @@
         fail('AudioContext error'); return;
       }
     }
-    measuring = true; measQuiet = quiet;
+    measuring = true; measQuiet = quiet; measWait = soundWait();
     var myVid = vidGen;
     var secs = opts.sec > 0 ? opts.sec : MEAS_SEC;   // greito starto matavimas trumpesnis
     updateLabel();
@@ -728,7 +737,7 @@
       if (res) {
         lastMeas = res;
         if (res.ok) {
-          lastOkMeas = { ms: res.ms, at: Date.now() };
+          lastOkMeas = { ms: res.ms - measWait, at: Date.now() };
           // Rankinis 🎤 irgi tinka medianai (auto rezultatus prideda autoResult).
           if (!quiet) { recent.push({ ms: res.ms, at: Date.now(), w: 1, n: tryN }); if (recent.length > POOL_N) recent.shift(); }
         }
@@ -950,7 +959,7 @@
   // K priklauso telefonui, ne ryšiui: localStorage be ryšio priesagos, kitoms svetainėms – per programą (__xfSeed.k).
   var K_KEY = 'xf_link_k_ms', K_DEFAULT = 85, K_N = 7, kList = [], kMed = null;
   function kStored() {
-    if (SEED && SEED.k != null) return SEED.k;
+    if (WEB && SEED && SEED.k != null) return SEED.k;
     var v = localStorage.getItem(K_KEY);
     return v != null ? (parseInt(v, 10) || 0) : null;
   }
@@ -985,15 +994,21 @@
     clearTimeout(stateTimer);
     // Ranka nustatyta negirdimos svetainės delsa lieka tik jai: kitoms svetainėms ji nebūtinai tinka.
     if (noHear) return;
-    stateTimer = setTimeout(function () {
-      try {
-        // K ir tada, kai jis tik išsaugotas (ankstesnis pranešimas galėjo nespėti išeiti prieš puslapio uždarymą).
-        var k = kKnown() ? Math.max(-500, Math.min(500, linkK())) : null;
-        if (CONN && window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_STATE, CONN + ';' + delayMs + ';' + micOffset +
-          (k != null ? ';' + k : ''));
-      } catch (e) {}
-    }, 1500);
+    stateTimer = setTimeout(sendState, PROJ ? 250 : 1500);
   }
+  function sendState() {
+    stateTimer = 0;
+    try {
+      // K ir tada, kai jis tik išsaugotas (ankstesnis pranešimas galėjo nespėti išeiti prieš puslapio uždarymą).
+      var k = kKnown() ? Math.max(-500, Math.min(500, linkK())) : null;
+      if (CONN && window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_STATE, CONN + ';' + delayMs + ';' + micOffset +
+        (k != null ? ';' + k : ''));
+    } catch (e) {}
+  }
+  // Puslapis uždaromas, kol pranešimas dar laukia: išsiunčiamas iškart, kitaip naujas puslapis gautų seną sėklą.
+  window.addEventListener('pagehide', function () {
+    if (stateTimer) { clearTimeout(stateTimer); sendState(); }
+  });
 
   function setOffset(v) {
     micOffset = Math.max(-500, Math.min(500, Math.round(v)));
@@ -1026,7 +1041,7 @@
     if (!autoOn || autoBlocked) return;
     if (!video || video.paused || stalled || measuring || document.hidden) { autoSchedule(5000); return; }
     fastStart = false;
-    measure({ auto: true, sec: AUTO_SEC, parts: AUTO_PARTS, hint: delayMs + micOffset, fakeDelayMs: autoFake,
+    measure({ auto: true, sec: AUTO_SEC, parts: AUTO_PARTS, hint: delayMs + micOffset + soundWait(), fakeDelayMs: autoFake,
       onDone: function (res, err) { autoResult(res, err); } });
   }
 
@@ -1047,7 +1062,9 @@
       return;
     }
     var now = Date.now(), cur = delayMs + micOffset;   // dabartinė delsa mikrofono skalėje
-    var clamp = function (v) { return Math.max(0, Math.min(3000, Math.round(v))); };
+    var clamp = function (v) { return Math.max(MIN_MS, Math.min(3000, Math.round(v))); };
+    // Projekcija: ⏱ pakeistas matuojant – mikrofonas girdėjo dalį su kitu garso vėlinimu.
+    if (PROJ && res && measWait !== soundWait()) { res = null; err = err || 'sound delay changed while measuring'; }
     recent = recent.filter(function (v) { return now - v.at <= POOL_TTL_MS; });
     // Ar dabartinę delsą jau patvirtino ankstesni matavimai?
     var locked = !loose && weight(near(cur, AGREE_MS)) >= LOCK_W;
@@ -1069,6 +1086,8 @@
       return;
     }
     missN = 0;
+    // Projekcija: mikrofonas girdėjo garsą su mūsų vėlinimu – be jo matavimas toks, koks būtų ⏱ 0.
+    if (PROJ && measWait) res = Object.assign({}, res, { ms: res.ms - measWait });
     if (noHear) { noHear = false; updateLabel(); }
     // Svetainė girdima: auto pats randa delsą, ranka įsiminta šios svetainės reikšmė nebereikalinga.
     if (WEB && siteMs != null) { localStorage.removeItem(SITE_KEY); siteMs = null; }
@@ -1165,7 +1184,7 @@
   function buildUi() {
     ui = document.createElement('div');
     ui.id = 'xf-delay-ui';
-    ui.appendChild(gone(btn('−100', -100)));
+    ui.appendChild(PROJ ? btn('−100', -100) : gone(btn('−100', -100)));
     ui.appendChild(btn('−10', -10));
     label = document.createElement('span');
     label.className = 'xf-label';
@@ -1216,7 +1235,7 @@
     }, { capture: true, passive: false });
     ui.appendChild(label);
     ui.appendChild(btn('+10', 10));
-    ui.appendChild(gone(btn('+100', 100)));
+    ui.appendChild(PROJ ? btn('+100', 100) : gone(btn('+100', 100)));
     var mb = document.createElement('button');
     mb.className = 'xf-step xf-gone';
     mb.textContent = '🎤';
@@ -1241,7 +1260,7 @@
   function updateLabel() {
     // „A“ = auto režimas įjungtas, 🎤 = šiuo metu matuojama.
     var corr = -micOffset;
-    if (label) label.textContent = '⏱ ' + delayMs + ' ms' + (corr ? ' (' + (corr > 0 ? '+' : '−') + Math.abs(corr) + ')' : '') +
+    if (label) label.textContent = '⏱ ' + (delayMs < 0 ? '−' + (-delayMs) : delayMs) + ' ms' + (corr ? ' (' + (corr > 0 ? '+' : '−') + Math.abs(corr) + ')' : '') +
       (autoOn && !autoBlocked ? (noHear ? ' · manual' : ' A') : '') + (measuring ? ' 🎤' : '') + (testVid ? ' · TEST' : '') +
       (noDelay === 'drm' ? ' · DRM' : noDelay === 'copy' && delayMs > 0 ? ' · off' : '');
     if (autoBtn) autoBtn.classList.toggle('xf-auto-on', autoOn);
@@ -1466,6 +1485,7 @@
         st.cap++;
         queue.push({ bmp: bmp, t: t, mt: mt });
         while (queue.length > MAX_FRAMES) queue.shift().bmp.close();
+        wake();
       }, function () {
         if (pg === pgen) { pending--; pendingAt = performance.now(); }
         // Svetainės video kadrų nukopijuoti nepavyksta: vėlinimas šiam video išjungiamas, kad ekranas neliktų juodas.
@@ -1522,8 +1542,24 @@
     } catch (e) {}
   }
 
+  // Sustabdytas ar pasibaigęs video: kai eilė iškeliavo į ekraną, ciklas sustoja (WebView nebepiešia 60 k/s
+  // stovinčio kadro). Paskutinis kadras lieka canvas'e; wake() paleidžia ciklą vėl (naujas kadras, play, seek...).
   function draw(now) {
     rafId = requestAnimationFrame(draw);
+    drawFrame(now);
+    if (idle()) { cancelAnimationFrame(rafId); rafId = 0; }
+  }
+
+  function idle() {
+    // redraw be shown kadro nieko nepiešia (ir nenusiima): tai ne darbas, kitaip ciklas nesustotų.
+    return !video || ((video.paused || video.ended) && !queue.length && !pending && !(redraw && shown) && !peekUntil);
+  }
+
+  function wake() {
+    if (capturing && !rafId) rafId = requestAnimationFrame(draw);
+  }
+
+  function drawFrame(now) {
     if (!video || !canvas) return;
     now = now || performance.now();
     // Grojant kadrų callback'ai nutrūko (be jų vaizdas stovi): registruojam iš naujo
@@ -1577,7 +1613,7 @@
   var peekUntil = 0;
   if (WEB) {
     document.addEventListener('pointerdown', function (e) {
-      if (capturing && video && e.target === video && video.controls) peekUntil = performance.now() + 4000;
+      if (capturing && video && e.target === video && video.controls) { peekUntil = performance.now() + 4000; wake(); }
     }, true);
   }
 
@@ -1617,12 +1653,13 @@
     capturing = false;
     if (video && vfcId) video.cancelVideoFrameCallback(vfcId);
     cancelAnimationFrame(rafId);
+    rafId = 0;
     flush();
     if (shown) { shown.bmp.close(); shown = null; }
     if (canvas) { canvas.style.display = 'none'; opacity = ''; }
   }
 
-  function onSeek() { flush(); }
+  function onSeek() { flush(); wake(); }
   // Po prasukimo delsa galėjo pasikeisti: matuojam iš naujo iškart (kaip po užstrigimo), nelaukdami eilinio matavimo.
   function onSeeked() {
     if (!video || video.paused) return;
@@ -1645,6 +1682,7 @@
     flush();
     if (shown) { shown.bmp.close(); shown = null; }
     newVideo();
+    wake();   // canvas permatomas, kol naujas video nedavė kadro
   }
 
   var api = {
@@ -1717,9 +1755,11 @@
       return { capFps: stats.capFps, drawFps: stats.drawFps, skip: stats.skip, bmpMs: stats.bmpMs,
         queue: queue.length, pending: pending, capW: capW, audio: audioFmt() };
     },
+    // Kaip ⏱ −/+ (ranka): sustabdo auto žingsnius, Web – ir šios svetainės delsa (automobilio ekrano skydelis).
+    manual: function (ms) { manualSet(Math.max(MIN_MS, Math.min(3000, Math.round(ms) || 0))); return delayMs; },
     set: function (ms) {
-      delayMs = Math.max(0, Math.min(3000, Math.round(ms) || 0));
-      if (noDelay === 'mse' && window.__xfMse) window.__xfMse.set(delayMs);
+      delayMs = Math.max(MIN_MS, Math.min(3000, Math.round(ms) || 0));
+      if (noDelay === 'mse' && window.__xfMse) window.__xfMse.set(Math.max(0, delayMs));
       localStorage.setItem(KEY, String(delayMs));
       reportState();
       updateLabel();
@@ -1737,6 +1777,7 @@
           video.removeEventListener('emptied', onEmptied);
           video.removeEventListener('waiting', onWaiting);
           video.removeEventListener('playing', onPlaying);
+          video.removeEventListener('play', wake);
         }
         video = v;
         video.addEventListener('seeking', onSeek);
@@ -1744,6 +1785,7 @@
         video.addEventListener('emptied', onEmptied);
         video.addEventListener('waiting', onWaiting);
         video.addEventListener('playing', onPlaying);
+        video.addEventListener('play', wake);
         stalled = false;
         newVideo();
         if (!video.paused) autoSchedule(startDelay());
@@ -1756,6 +1798,8 @@
       if (readBadgePos() && geom) placeUi(geom);
       if (WEB && capturing && video.mediaKeys) { stop(); start(); }
       if (delayMs > 0) start();
+      // Sustojus: kartą per sekundę (šis tikrinimas) vienas kadras – vieta ir dydis atnaujinami, ne 60 k/s.
+      wake();
     }
   };
   window.__xfDelay = api;
@@ -1774,13 +1818,13 @@
   }
 
   // YouTube reikšmės jau yra localStorage: programa jas sužino iškart, ne tik po kito pakeitimo.
-  if (!WEB && (delayMs || micOffset)) reportState();
+  if (!WEB && (delayMs || micOffset || PROJ)) reportState();
 
   // YouTube yra SPA: video elementas ir fullscreen konteineris keičiasi, todėl periodiškai tikrinam.
   api.attach();
   // ⏱ vieta tikrinama kas sekundę: jo plotis keičiasi su tekstu, jis paslepiamas, puslapis eina per visą ekraną.
   setInterval(function () { api.attach(); reportHit(); }, 1000);
-  window.addEventListener('resize', function () { geomAt = 0; });
+  window.addEventListener('resize', function () { geomAt = 0; wake(); });
   document.addEventListener('fullscreenchange', function () { setTimeout(api.attach, 50); });
   // Automobilyje grįžus į programą (pvz. iš Maps): žurnale matosi, ar ⏱ liko matomas.
   if (CONN && CONN !== 'phone') {

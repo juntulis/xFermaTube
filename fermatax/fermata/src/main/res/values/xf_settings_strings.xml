@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- xFermaTube: the phone Settings' groups and pages (docs/proto/settings-regroup.html). -->
+<resources>
+	<!-- Car setup status card -->
+	<string name="xf_set_status_title" translatable="false">Car setup</string>
+	<string name="xf_set_status_ok" translatable="false">All set · tap to check again</string>
+	<string name="xf_set_status_fail" translatable="false">%1$d to fix · next: %2$s</string>
+	<string name="xf_set_status_warn" translatable="false">%1$d to check · next: %2$s</string>
+
+	<!-- Sections -->
+	<string name="xf_set_sec_sound" translatable="false">Sound &amp; picture</string>
+	<string name="xf_set_sec_youtube" translatable="false">YouTube</string>
+	<string name="xf_set_sec_car_screen" translatable="false">Car screen</string>
+	<string name="xf_set_sec_features" translatable="false">Car features</string>
+	<string name="xf_set_sec_connection" translatable="false">Connection</string>
+	<string name="xf_set_sec_app" translatable="false">App</string>
+
+	<!-- Sound & picture -->
+	<string name="xf_set_sync" translatable="false">Sync sound and picture</string>
+	<string name="xf_set_sync_sub" translatable="false">Camera test: measures the car delay</string>
+	<string name="xf_set_delay" translatable="false">Delay</string>
+	<string name="xf_set_delay_none" translatable="false">Not measured yet · ⏱ badge, sync signal</string>
+	<string name="xf_set_delay_usb" translatable="false">USB cable</string>
+	<string name="xf_set_delay_wifi" translatable="false">Wi-Fi (Android Auto)</string>
+	<string name="xf_set_delay_proj" translatable="false">Projection</string>
+	<string name="xf_set_delay_ms" translatable="false">%1$d ms</string>
+	<string name="xf_set_delay_header" translatable="false">Picture shown later by</string>
+	<string name="xf_set_delay_aa_sub" translatable="false">Kept by YouTube in the car: change it there with ⏱ − / +</string>
+	<string name="xf_set_delay_proj_sub" translatable="false">Below zero the sound waits instead</string>
+	<string name="xf_set_delay_missing" translatable="false">No delay saved for USB or Wi-Fi yet: it appears here after the first sync in the car.</string>
+	<string name="xf_set_delay_less" translatable="false">Less</string>
+	<string name="xf_set_delay_more" translatable="false">More</string>
+	<string name="xf_set_measure" translatable="false">Measure with the camera</string>
+	<string name="xf_set_measure_sub" translatable="false">Point the phone at the car screen</string>
+	<string name="xf_set_on_video" translatable="false">On the video</string>
+
+	<!-- YouTube -->
+	<string name="xf_set_account" translatable="false">Account</string>
+	<string name="xf_set_quality" translatable="false">Video quality</string>
+	<string name="xf_set_quality_highest" translatable="false">Highest, up to %1$s</string>
+	<string name="xf_set_quality_auto" translatable="false">YouTube decides</string>
+	<string name="xf_set_quality_note" translatable="false">The limit applies only with the highest quality on. A lower limit uses less mobile data.</string>
+	<string name="xf_set_yt_page" translatable="false">Ads, SponsorBlock, fullscreen</string>
+
+	<!-- Car screen -->
+	<string name="xf_set_dash" translatable="false">Dashboard &amp; split</string>
+	<string name="xf_set_dash_sum" translatable="false">Start: %1$s · side app %2$s · %3$d %%</string>
+	<string name="xf_set_start" translatable="false">Car screen starts with</string>
+	<string name="xf_set_start_dashboard" translatable="false">Dashboard</string>
+	<string name="xf_set_start_split" translatable="false">Split screen</string>
+	<string name="xf_set_side_app" translatable="false">Side app</string>
+	<string name="xf_set_side_app_missing" translatable="false">Not installed · choose another</string>
+	<string name="xf_set_split_width" translatable="false">Our side of the split</string>
+	<string name="xf_set_dash_tiles_note" translatable="false">Dashboard tiles: hold a tile on the car screen to arrange them.</string>
+	<string name="xf_set_rail" translatable="false">Menu &amp; Back buttons</string>
+	<string name="xf_set_rail_sum" translatable="false">%1$s · %2$s · %3$s · %4$s idle</string>
+	<string name="xf_set_edge" translatable="false">Edge</string>
+	<string name="xf_set_edge_left" translatable="false">Left</string>
+	<string name="xf_set_edge_right" translatable="false">Right</string>
+	<string name="xf_set_place" translatable="false">Place</string>
+	<string name="xf_set_place_top" translatable="false">Top</string>
+	<string name="xf_set_place_middle" translatable="false">Middle</string>
+	<string name="xf_set_place_bottom" translatable="false">Bottom</string>
+	<string name="xf_set_size" translatable="false">Size</string>
+	<string name="xf_set_size_small" translatable="false">Small</string>
+	<string name="xf_set_size_medium" translatable="false">Medium</string>
+	<string name="xf_set_size_large" translatable="false">Large</string>
+	<string name="xf_set_size_xlarge" translatable="false">Extra large</string>
+	<string name="xf_set_idle" translatable="false">When idle</string>
+	<string name="xf_set_idle_solid" translatable="false">Solid</string>
+	<string name="xf_set_timeout" translatable="false">Menu closes after</string>
+	<string name="xf_set_seconds" translatable="false">%1$d s</string>
+	<string name="xf_set_menu_items" translatable="false">Menu items</string>
+	<string name="xf_set_menu_back_always" translatable="false">Back is always shown</string>
+	<string name="xf_set_item_dashboard" translatable="false">Dashboard</string>
+	<string name="xf_set_item_youtube" translatable="false">YouTube</string>
+	<string name="xf_set_item_web" translatable="false">Web</string>
+	<string name="xf_set_item_history" translatable="false">History</string>
+	<string name="xf_set_item_bookmarks" translatable="false">Bookmarks</string>
+	<string name="xf_set_item_phone" translatable="false">Phone</string>
+	<string name="xf_set_item_recent" translatable="false">Recent apps</string>
+	<string name="xf_set_item_settings" translatable="false">Settings</string>
+	<string name="xf_set_look" translatable="false">Look</string>
+	<string name="xf_set_look_sum" translatable="false">%1$s · player controls %2$s · %3$s</string>
+	<string name="xf_set_colours" translatable="false">Colours</string>
+	<string name="xf_set_motion" translatable="false">Reduce motion</string>
+	<string name="xf_set_motion_sub" translatable="false">Fewer animations on the car screen</string>
+	<string name="xf_set_motion_full" translatable="false">full motion</string>
+	<string name="xf_set_motion_reduced" translatable="false">reduced motion</string>
+
+	<!-- Car features -->
+	<string name="xf_set_voice" translatable="false">Voice assistant</string>
+	<string name="xf_set_assistant" translatable="false">Steering-wheel key and 🎙 button</string>
+	<string name="xf_set_assistant_system" translatable="false">System default</string>
+	<string name="xf_set_assistant_off" translatable="false">Off</string>
+	<string name="xf_set_gemini_nav" translatable="false">Navigation from Gemini</string>
+	<string name="xf_set_nav_maps" translatable="false">Google Maps</string>
+	<string name="xf_set_nav_waze" translatable="false">Waze</string>
+	<string name="xf_set_voice_nav" translatable="false">navigation in %1$s</string>
+	<string name="xf_set_calls" translatable="false">Calls &amp; messages</string>
+	<string name="xf_set_weather" translatable="false">Weather</string>
+	<string name="xf_set_helper" translatable="false">Car sound &amp; Waze helper</string>
+
+	<!-- Connection -->
+	<string name="xf_set_conn" translatable="false">How the car connects</string>
+	<string name="xf_set_advanced" translatable="false">Advanced</string>
+	<string name="xf_set_advanced_sub" translatable="false">Touch calibration, phone certificate</string>
+
+	<!-- App -->
+	<string name="xf_set_help" translatable="false">Help &amp; diagnostics</string>
+	<string name="xf_set_help_sub" translatable="false">App log, reports, technical checks</string>
+	<string name="xf_set_copy_report" translatable="false">Copy setup report</string>
+	<string name="xf_set_share_report" translatable="false">Share helper report</string>
+	<string name="xf_set_tech_checks" translatable="false">Technical checks</string>
+	<string name="xf_set_about" translatable="false">About</string>
+	<string name="xf_set_about_sub" translatable="false">Version %1$s · support</string>
+</resources>

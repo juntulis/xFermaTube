@@ -63,6 +63,8 @@ import org.json.JSONObject;
 public class FermataWebView extends WebView
 		implements TextChangedListener, TextView.OnEditorActionListener, PreferenceStore.Listener,
 		MainActivityListener {
+	/** Main thread only: set when a car disconnect paused the process-wide WebView timers. */
+	private static boolean timersPausedForAutomotive;
 	private static final long INPUT_PROBE_DELAY_MILLIS = 75L;
 	private static final long INPUT_PROBE_RETRY_MILLIS = 300L;
 	private static final String ACTIVE_TEXT_ELEMENT_JS = """
@@ -170,6 +172,8 @@ public class FermataWebView extends WebView
 		s.setJavaScriptCanOpenWindowsAutomatically(true);
 
 		addJavascriptInterface(createJsInterface(), FermataJsInterface.NAME);
+		// xFermaTube: a sync delay set on the car screen reaches this view's page at once
+		XfWebSync.track(this);
 		CookieManager.getInstance().setAcceptThirdPartyCookies(this, true);
 
 		addon.getPreferenceStore().addBroadcastListener(this);
@@ -252,6 +256,12 @@ public class FermataWebView extends WebView
 
 	@Override protected void onAttachedToWindow() {
 		super.onAttachedToWindow();
+		// pauseTimers() freezes every WebView in the process. A WebView created after the last car
+		// session ended (or before the next one reached its fragment) must not stay frozen.
+		if (timersPausedForAutomotive) {
+			timersPausedForAutomotive = false;
+			resumeTimers();
+		}
 		WebBrowserFragment fragment = (sourceFragment == null) ? null : sourceFragment.get();
 		if (fragment != null) post(fragment::tryAttachUrlObserver);
 	}
@@ -312,9 +322,11 @@ public class FermataWebView extends WebView
 		}
 		onPause();
 		pauseTimers();
+		timersPausedForAutomotive = true;
 	}
 
 	void onAutomotiveSessionStarted() {
+		timersPausedForAutomotive = false;
 		resumeTimers();
 		onResume();
 	}

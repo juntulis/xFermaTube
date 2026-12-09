@@ -14,7 +14,10 @@ public enum PhoneAppsStatus {
 	READY_ADB(R.string.car_apps_status_ready_adb, false),
 	NEEDS_ROOT_GRANT(R.string.car_apps_readiness_status_need_root, true),
 	NEEDS_SETUP(R.string.car_apps_readiness_status_need_setup, true),
-	/** The paired channel could not start the server: its authorization may be revoked. */
+	/**
+	 * The last start failed in a way only a new pairing cures (CarAppsFeature.serverFailed, PhoneAppsReasonText
+	 * .needsPairing): Fix pairs again. A timeout or a missing Wi-Fi is not this; the Start now row says those.
+	 */
 	FAILED(R.string.car_apps_server_error, true);
 
 	public final int textRes;

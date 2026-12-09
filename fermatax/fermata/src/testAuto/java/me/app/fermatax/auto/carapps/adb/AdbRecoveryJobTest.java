@@ -76,8 +76,9 @@ public class AdbRecoveryJobTest {
 		return (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
 	}
 
+	/** The recovery job only; the keep-alive (AdbKeepAliveJobTest) is queued by some of the same triggers. */
 	private int pendingJobs() {
-		return jobs().getAllPendingJobs().size();
+		return (int) jobs().getAllPendingJobs().stream().filter(j -> j.getId() == AdbRecoveryJob.JOB_ID).count();
 	}
 
 	private int adbWifi() {
@@ -188,7 +189,7 @@ public class AdbRecoveryJobTest {
 		List<String> writes = new ArrayList<>();
 		AdbRecoveryJob.adbWifiWriter = (c, v) -> {
 			writes.add(v + ":marker=" + markerPresent());
-			AdbRecoveryJob.putAdbWifi(c, v);
+			return AdbRecoveryJob.putAdbWifi(c, v);
 		};
 
 		AdbRecoveryJob.enableAdbWifi(ctx);
@@ -203,7 +204,7 @@ public class AdbRecoveryJobTest {
 		List<String> writes = new ArrayList<>();
 		AdbRecoveryJob.adbWifiWriter = (c, v) -> {
 			writes.add(v + ":marker=" + markerPresent());
-			AdbRecoveryJob.putAdbWifi(c, v);
+			return AdbRecoveryJob.putAdbWifi(c, v);
 		};
 
 		AdbRecoveryJob.restoreAdbWifi(ctx);
@@ -254,7 +255,7 @@ public class AdbRecoveryJobTest {
 		List<String> writes = new ArrayList<>();
 		AdbRecoveryJob.adbWifiWriter = (c, v) -> {
 			writes.add(v + ":marker=" + prefs.getInt(AdbRecoveryJob.PREF_RESTORE, -1));
-			AdbRecoveryJob.putAdbWifi(c, v);
+			return AdbRecoveryJob.putAdbWifi(c, v);
 		};
 
 		AdbRecoveryJob.enableAdbWifi(ctx);
@@ -289,6 +290,170 @@ public class AdbRecoveryJobTest {
 
 		assertTrue(markerPresent());
 		assertEquals(1, adbWifi());
+	}
+
+	@Test public void restoreKeepsTheMarkerWhenTheSettingIsNotStored() {
+		AdbRecoveryJob.enableAdbWifi(ctx);
+		me.app.fermatax.auto.carapps.PhoneAppsJournal j = me.app.fermatax.auto.carapps.JournalAssert.install();
+		try {
+			AdbRecoveryJob.adbWifiWriter = (c, v) -> false; // Settings.Global.putInt returned false
+
+			AdbRecoveryJob.restoreAdbWifi(ctx);
+
+			assertTrue("tried again later", markerPresent());
+			assertEquals(1, adbWifi());
+			me.app.fermatax.auto.carapps.JournalAssert.has(j, "adb_wifi", "state=restore", "result=failed",
+					"reason=not_written");
+		} finally {
+			me.app.fermatax.auto.carapps.JournalAssert.uninstall();
+		}
+	}
+
+	@Test public void enableThatIsNotStoredDropsTheMarker() {
+		AdbRecoveryJob.adbWifiWriter = (c, v) -> false;
+
+		assertFalse(AdbRecoveryJob.enableAdbWifi(ctx));
+
+		assertFalse(markerPresent());
+		assertEquals(0, adbWifi());
+	}
+
+	/** Without the user's value on disk a kill could never give it back: the setting is not switched on then. */
+	@Test public void enableDoesNotSwitchOnWhenTheMarkerIsNotSaved() {
+		AdbRecoveryJob.adbWifiWriter = (c, v) -> {
+			throw new AssertionError("must not write");
+		};
+
+		assertFalse(AdbRecoveryJob.enableAdbWifi(failingCommits()));
+
+		assertEquals(0, adbWifi());
+		assertFalse(markerPresent());
+	}
+
+	private void afterReRegisterGap() {
+		shadowOf(android.os.Looper.getMainLooper()).idleFor(
+				java.time.Duration.ofMillis(AdbRecoveryJob.REREGISTER_GAP_MS + 100));
+	}
+
+	/** The start ended inside the gap: its restore wins, the delayed "on again" of the old re-registration does nothing. */
+	@Test public void theDelayedOnAgainBelongsToItsOwnReRegistration() {
+		assertTrue(AdbRecoveryJob.enableAdbWifi(ctx)); // the user's 0 in the marker
+		AdbRecoveryJob.reRegisterAdbWifi(ctx);
+		assertEquals(0, adbWifi());
+
+		AdbRecoveryJob.restoreAdbWifi(ctx);
+		assertFalse(markerPresent());
+		// a new owner has saved the user's 0 but not switched anything yet
+		prefs.edit().putInt(AdbRecoveryJob.PREF_RESTORE, 0).commit();
+		afterReRegisterGap();
+
+		assertEquals("not switched on by the old re-registration", 0, adbWifi());
+	}
+
+	@Test public void theDelayedOnAgainRunsForItsOwnReRegistration() {
+		assertTrue(AdbRecoveryJob.enableAdbWifi(ctx));
+		AdbRecoveryJob.reRegisterAdbWifi(ctx);
+		afterReRegisterGap();
+
+		assertEquals(1, adbWifi());
+		AdbRecoveryJob.restoreAdbWifi(ctx);
+		assertEquals(0, adbWifi());
+		assertFalse(markerPresent());
+	}
+
+	@Test public void reRegisterSwitchesNothingWhenTheMarkerIsNotSaved() {
+		setAdbWifi(1); // the user's own 1: the marker would be written by the re-registration
+		AdbRecoveryJob.adbWifiWriter = (c, v) -> {
+			throw new AssertionError("must not write");
+		};
+
+		AdbRecoveryJob.reRegisterAdbWifi(failingCommits());
+		afterReRegisterGap();
+
+		assertEquals(1, adbWifi());
+		assertFalse(markerPresent());
+		assertFalse(prefs.contains(AdbRecoveryJob.PREF_REREGISTERED));
+	}
+
+	@Test public void reRegisterOffNotStoredLeavesNoMarkerAndNoOnAgain() {
+		setAdbWifi(1);
+		List<Integer> writes = new ArrayList<>();
+		AdbRecoveryJob.adbWifiWriter = (c, v) -> {
+			writes.add(v);
+			return false;
+		};
+
+		AdbRecoveryJob.reRegisterAdbWifi(ctx);
+		afterReRegisterGap();
+
+		assertEquals("only the off, not stored", List.of(0), writes);
+		assertEquals(1, adbWifi());
+		assertFalse("the user's 1 is still there, nothing to give back", markerPresent());
+	}
+
+	@Test public void reRegisterOnAgainNotStoredKeepsTheMarker() {
+		assertTrue(AdbRecoveryJob.enableAdbWifi(ctx));
+		AdbRecoveryJob.reRegisterAdbWifi(ctx);
+		AdbRecoveryJob.adbWifiWriter = (c, v) -> false;
+		afterReRegisterGap();
+
+		assertEquals(0, prefs.getInt(AdbRecoveryJob.PREF_RESTORE, -1));
+	}
+
+	/** The marker removal is checked: the restore is done, a failed commit is tried again and then logged. */
+	@Test public void aMarkerThatCannotBeRemovedIsLogged() {
+		assertTrue(AdbRecoveryJob.enableAdbWifi(ctx));
+		me.app.fermatax.auto.carapps.PhoneAppsJournal j = me.app.fermatax.auto.carapps.JournalAssert.install();
+		try {
+			AdbRecoveryJob.restoreAdbWifi(failingCommits());
+
+			assertEquals(0, adbWifi());
+			me.app.fermatax.auto.carapps.JournalAssert.has(j, "adb_wifi", "state=marker_clear", "result=failed");
+		} finally {
+			me.app.fermatax.auto.carapps.JournalAssert.uninstall();
+		}
+	}
+
+	@Test public void aRefusedRecoveryScheduleIsLoggedAsAFailure() {
+		shadowOf(jobs()).failOnJob(AdbRecoveryJob.JOB_ID);
+		me.app.fermatax.auto.carapps.PhoneAppsJournal j = me.app.fermatax.auto.carapps.JournalAssert.install();
+		try {
+			AdbRecoveryJob.schedule(ctx);
+
+			assertEquals(0, pendingJobs());
+			me.app.fermatax.auto.carapps.JournalAssert.has(j, "recovery_job", "state=schedule_failed",
+					"error=result_" + JobScheduler.RESULT_FAILURE);
+			for (String line : j.lines()) assertFalse(line, line.contains("state=scheduled"));
+		} finally {
+			me.app.fermatax.auto.carapps.JournalAssert.uninstall();
+		}
+	}
+
+	/** The real preferences, but every commit reports a failed disk write (as Android: the change stays in memory). */
+	private Context failingCommits() {
+		SharedPreferences real = prefs;
+		SharedPreferences failing = (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+				getClass().getClassLoader(), new Class<?>[]{SharedPreferences.class}, (p, m, args) -> {
+					if (!m.getName().equals("edit")) return m.invoke(real, args);
+					SharedPreferences.Editor editor = real.edit();
+					return java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+							new Class<?>[]{SharedPreferences.Editor.class}, new java.lang.reflect.InvocationHandler() {
+								@Override public Object invoke(Object proxy, java.lang.reflect.Method em, Object[] eargs)
+										throws Throwable {
+									if (em.getName().equals("commit")) {
+										editor.commit();
+										return false;
+									}
+									Object r = em.invoke(editor, eargs);
+									return (r == editor) ? proxy : r;
+								}
+							});
+				});
+		return new android.content.ContextWrapper(ctx) {
+			@Override public SharedPreferences getSharedPreferences(String name, int mode) {
+				return failing;
+			}
+		};
 	}
 
 	@Test public void startupRepairsASettingLeftOnByAKilledRun() {
@@ -339,6 +504,38 @@ public class AdbRecoveryJobTest {
 		CarAppsFeature.setState(RootState.AVAILABLE);
 		AdbRecoveryJob.schedule(ctx);
 		assertEquals(1, pendingJobs());
+	}
+
+	/** I3 (b, c): a process restart queues the job once (paired, not running, none queued), and it is visible. */
+	@Test public void appStartQueuesTheJobOnceWhenPairedAndNotRunning() {
+		me.app.fermatax.auto.carapps.CarDisplayClient.get().resetForTesting(); // IDLE, as in a new process
+		AutoCarAppsBackend.install(ctx);
+		assertFalse(AdbRecoveryJob.isPending(ctx));
+		assertFalse(CarAppsFeature.backend().recoveryPending(ctx));
+
+		CarAppsFeature.onAppStart(ctx);
+		assertEquals(1, pendingJobs());
+		assertTrue(AdbRecoveryJob.isPending(ctx));
+		assertTrue(CarAppsFeature.backend().recoveryPending(ctx));
+
+		CarAppsFeature.onAppStart(ctx);
+		assertEquals("one job, not one per start", 1, pendingJobs());
+
+		jobs().cancelAll();
+		assertFalse(AdbRecoveryJob.isPending(ctx));
+		CarAppsFeature.setAdbPaired(false);
+		CarAppsFeature.onAppStart(ctx);
+		assertEquals("not paired: nothing to start", 0, pendingJobs());
+
+		CarAppsFeature.setAdbPaired(true);
+		CarAppsFeature.setState(RootState.GRANTED);
+		CarAppsFeature.onAppStart(ctx);
+		assertEquals("root phones start it through su", 0, pendingJobs());
+
+		CarAppsFeature.setState(RootState.ABSENT);
+		CarAppsFeature.setEnabled(new me.aap.utils.pref.BasicPreferenceStore(), false);
+		CarAppsFeature.onAppStart(ctx);
+		assertEquals("turned off", 0, pendingJobs());
 	}
 
 	private void broadcast(String action) {

@@ -126,6 +126,14 @@ final class CarKeyboardOverlay {
 	}
 
 	void show(EditText target, boolean submitOnEnter) {
+		show(target, submitOnEnter, null);
+	}
+
+	/**
+	 * host: where the keyboard goes (full size, on top), e.g. a projection overlay such as the message reply
+	 * composer; null = over the car UI (main_activity).
+	 */
+	void show(EditText target, boolean submitOnEnter, ViewGroup host) {
 		stopDeleteRepeat();
 		this.target = target;
 		this.submitOnEnter = submitOnEnter;
@@ -142,7 +150,7 @@ final class CarKeyboardOverlay {
 		keyHeight = resolveKeyHeight();
 		renderKeys();
 
-		View main = activity.findViewById(R.id.main_activity);
+		View main = (host != null) ? host : activity.findViewById(R.id.main_activity);
 		ViewGroup parent = (main instanceof ViewGroup g) ? g : null;
 		if (parent == null) {
 			View decor = activity.getWindow().getDecorView();

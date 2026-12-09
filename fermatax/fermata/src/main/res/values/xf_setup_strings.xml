@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- xFermaTube: Check car setup and the guided setup (XfSetupWizard, XfSetupPage). English only. -->
+<resources>
+	<string name="xf_setup_title" translatable="false">Check car setup</string>
+	<string name="xf_setup_title_guided" translatable="false">Car setup</string>
+	<string name="xf_setup_entry_ok" translatable="false">All set</string>
+	<!-- %1$d: red rows -->
+	<string name="xf_setup_entry_fail" translatable="false">%1$d to fix. Tap to see what and how</string>
+	<!-- %1$d: amber rows -->
+	<string name="xf_setup_entry_warn" translatable="false">Works. %1$d optional steps left</string>
+	<string name="xf_setup_intro" translatable="false">Green: ready. Amber: optional or not checked. Red: needs a fix. Tap a row to fix it.</string>
+	<string name="xf_setup_guided_start" translatable="false">Set up step by step</string>
+	<string name="xf_setup_guided_start_sub" translatable="false">One step at a time, in the right order</string>
+	<!-- %1$s: the row's title -->
+	<string name="xf_setup_next" translatable="false">Next step: %1$s</string>
+	<string name="xf_setup_skip" translatable="false">Skip this step</string>
+	<string name="xf_setup_skip_sub" translatable="false">It stays in the list below; you can do it later</string>
+	<string name="xf_setup_all_done" translatable="false">All done</string>
+	<string name="xf_setup_all_done_sub" translatable="false">Nothing left to do now. Tap to close</string>
+	<string name="xf_setup_skipped" translatable="false">skipped</string>
+	<string name="xf_setup_copy" translatable="false">Copy report</string>
+	<string name="xf_setup_copy_sub" translatable="false">This list as text, for support. No Wi‑Fi names, addresses, Bluetooth names, accounts or certificate names</string>
+	<string name="xf_setup_copied" translatable="false">Report copied</string>
+	<!-- %1$s: the action label, e.g. "Open" -->
+	<string name="xf_setup_tap" translatable="false">Tap: %1$s</string>
+
+	<!-- Action labels -->
+	<string name="xf_setup_do_change" translatable="false">change</string>
+	<string name="xf_setup_do_open" translatable="false">open the setting</string>
+	<string name="xf_setup_do_allow" translatable="false">allow</string>
+	<string name="xf_setup_do_turn_on" translatable="false">turn it on</string>
+	<string name="xf_setup_do_turn_off" translatable="false">turn it off</string>
+	<string name="xf_setup_do_install" translatable="false">install</string>
+	<string name="xf_setup_do_fix" translatable="false">fix</string>
+	<string name="xf_setup_do_did_it" translatable="false">I did it</string>
+	<string name="xf_setup_do_set_up" translatable="false">set up</string>
+	<string name="xf_setup_do_pair" translatable="false">pair again</string>
+	<string name="xf_setup_do_start" translatable="false">start now</string>
+	<string name="xf_setup_do_import" translatable="false">import</string>
+
+	<!-- Rows -->
+	<string name="xf_setup_mode_title" translatable="false">How do you connect?</string>
+	<string name="xf_setup_mode_aa" translatable="false">Android Auto (the usual way)</string>
+	<string name="xf_setup_mode_proj_cable" translatable="false">xFermaTube Projection by cable (dashboard, car sound, Waze)</string>
+	<string name="xf_setup_mode_proj_wireless" translatable="false">xFermaTube Projection over the car\'s Wi-Fi (dashboard, car sound, Waze)</string>
+	<string name="xf_setup_wireless_title" translatable="false">Wireless connection</string>
+	<string name="xf_setup_wireless_on" translatable="false">Bluetooth and Nearby devices allowed: the car can find the phone without a cable</string>
+	<string name="xf_setup_wireless_off" translatable="false">Wireless needs Bluetooth and Nearby devices: tap to allow. A cable works without them</string>
+	<string name="xf_setup_weather_city" translatable="false">On: weather for the city you chose, no location used</string>
+	<string name="xf_setup_cancel" translatable="false">Cancel</string>
+
+	<string name="xf_setup_aa_title" translatable="false">Android Auto app</string>
+	<string name="xf_setup_aa_on" translatable="false">On</string>
+	<string name="xf_setup_aa_off" translatable="false">Off. Android Auto mode needs it: turn it on in its App info (Enable)</string>
+	<string name="xf_setup_aa_missing" translatable="false">Not installed. Android Auto mode needs it: install it from Play Store</string>
+	<string name="xf_setup_aa_on_proj" translatable="false">On. It takes the car first, so Projection can\'t: turn it off in its App info (Disable)</string>
+	<string name="xf_setup_aa_off_proj" translatable="false">Off, as Projection needs</string>
+	<string name="xf_setup_aa_missing_ok" translatable="false">Not installed: nothing to do for Projection</string>
+
+	<string name="xf_setup_install_title" translatable="false">App visible to Android Auto</string>
+	<string name="xf_setup_install_good" translatable="false">Yes: the install record is what Android Auto accepts</string>
+	<string name="xf_setup_install_bad" translatable="false">No: Android Auto hides the video app with this install record. Fix now reinstalls it the right way (settings are kept)</string>
+	<string name="xf_setup_install_bad_manual" translatable="false">No: Android Auto hides the video app with this install record. Uninstall, then install through AAenabler</string>
+	<string name="xf_setup_install_unknown" translatable="false">Unclear. If the car shows only the audio entry, fix it</string>
+
+	<string name="xf_setup_sources_title" translatable="false">Android Auto: Unknown sources</string>
+	<string name="xf_setup_sources_todo" translatable="false">The app can\'t read this. In the Android Auto app settings: tap Version 10 times, then ⋮ → Developer settings → Unknown sources. Then tap here</string>
+	<string name="xf_setup_sources_done" translatable="false">You turned it on. If the car shows no video icon, check it again</string>
+
+	<string name="xf_setup_pairing_title" translatable="false">Car sound and Waze: setup</string>
+	<string name="xf_setup_pairing_root" translatable="false">Set up with root</string>
+	<string name="xf_setup_pairing_ok" translatable="false">Paired with this phone, key present</string>
+	<string name="xf_setup_pairing_none" translatable="false">Optional: the phone\'s sound in the car and Waze on the split screen. One-time setup, 2 min, needs Wi‑Fi</string>
+	<string name="xf_setup_pairing_no_key" translatable="false">The pairing key is missing, so the next start would fail. Pair once more (2 min, needs Wi‑Fi)</string>
+
+	<string name="xf_setup_dev_title" translatable="false">Developer options and USB debugging</string>
+	<string name="xf_setup_dev_on" translatable="false">Both on, as car sound and Waze need. Some banking apps complain about this</string>
+	<string name="xf_setup_dev_off" translatable="false">Developer options are off, so car sound and Waze can\'t start. Tap Build number 7 times to turn them on</string>
+	<string name="xf_setup_dev_adb_off" translatable="false">USB debugging is off: turn it on in Developer options, or car sound and Waze won\'t start after a restart</string>
+	<string name="xf_setup_dev_adb_off_auto" translatable="false">USB debugging is off. The app turns it on by itself when it starts car sound and Waze</string>
+	<string name="xf_setup_dev_unknown" translatable="false">Not readable on this phone</string>
+
+	<string name="xf_setup_wss_title" translatable="false">Automatic start after a restart</string>
+	<string name="xf_setup_wss_on" translatable="false">Allowed: Wireless debugging is turned on by itself when needed</string>
+	<string name="xf_setup_wss_off" translatable="false">Not allowed: after a restart, turn on Wireless debugging by hand (tick “Always allow on this network”) before Start now. Pairing again may allow it</string>
+
+	<string name="xf_setup_helper_title" translatable="false">Car sound and Waze: running</string>
+
+	<string name="xf_setup_notif_title" translatable="false">Notifications</string>
+	<string name="xf_setup_notif_on" translatable="false">On: the pairing code and the \"could not start\" notice can be shown</string>
+	<string name="xf_setup_notif_off" translatable="false">Off: the pairing code can still be typed in the setup screen next to Wireless debugging. Turn them on to type it into a notification instead</string>
+
+	<string name="xf_setup_mic_title" translatable="false">Microphone for auto sync</string>
+	<string name="xf_setup_mic_on" translatable="false">Allowed: auto sync measures the car\'s sound delay by itself</string>
+	<string name="xf_setup_mic_off" translatable="false">Optional: auto sync listens to the car\'s speakers for a few seconds and sets the sound delay by itself. Only how loud it is gets compared: the sound itself is not kept or sent. Without it, set the delay by hand</string>
+	<string name="xf_setup_hint_wireless" translatable="false">Permissions → Nearby devices → Allow</string>
+	<string name="xf_setup_hint_mic" translatable="false">Permissions → Microphone → Allow</string>
+
+	<string name="xf_setup_cert_on" translatable="false">Stored</string>
+	<string name="xf_setup_cert_none" translatable="false">None. Only strict head units need one; import it if the car won\'t connect in Projection</string>
+	<string name="xf_setup_play_store_failed" translatable="false">Play Store could not be opened. Install Android Auto from Play Store by hand</string>
+</resources>

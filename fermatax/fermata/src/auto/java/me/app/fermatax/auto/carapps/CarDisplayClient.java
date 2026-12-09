@@ -104,6 +104,14 @@ public class CarDisplayClient {
 	private int carDpi;
 
 	private volatile ICarDisplayServer server;
+	/** The last setNavRedirect, sent again to a new server and after an attach. */
+	private volatile boolean navRedirectOn;
+	@Nullable
+	private volatile INavRedirectListener navRedirectListener;
+	/** The last setAssistantApps, sent again to a new server and after an attach. */
+	private volatile boolean assistantAppsOn;
+	@Nullable
+	private volatile IAssistantAppListener assistantAppsListener;
 	private volatile IBinder serverBinder;
 	/** Counts connected servers: a display belongs to one of them, and a new one starts without any. */
 	private volatile int serverEpoch;
@@ -173,6 +181,11 @@ public class CarDisplayClient {
 		return state;
 	}
 
+	/** An ADB start command has not returned yet: it gives wireless debugging back itself when it does. Lock free. */
+	public boolean adbCommandInFlight() {
+		return adbAttempt.get() != null;
+	}
+
 	int serverEpoch() {
 		return serverEpoch;
 	}
@@ -209,6 +222,22 @@ public class CarDisplayClient {
 		} catch (RemoteException e) {
 			Log.e(e, "CarDisplayServer.setPanelPower failed");
 			recordCallFailure("set_panel_power", e);
+		}
+	}
+
+	/**
+	 * The side display awake (the split pane shows) or asleep (hidden), so the side app stops drawing
+	 * while nobody sees it (its sound, e.g. navigation voice, goes on). One way, so it never waits on the UI thread.
+	 * A server without the method ignores it: the display then just stays awake, as before.
+	 */
+	public void setDisplayAwake(boolean awake) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return;
+		try {
+			srv.setDisplayAwake(awake);
+		} catch (RemoteException | RuntimeException e) {
+			Log.w("CarDisplayServer.setDisplayAwake failed", e);
+			recordCallFailure("set_display_awake", e);
 		}
 	}
 
@@ -307,6 +336,7 @@ public class CarDisplayClient {
 		}
 		if (newState != State.FAILED) failedForWifi = false;
 		this.state = newState;
+		logState(newState);
 		// A start that ends here (a late binder, no channel any more, out of retries) has no command left to give the
 		// setting back; between two retries nothing else would. A command in flight still does it itself.
 		if (newState == State.READY || newState == State.FAILED || newState == State.IDLE) {
@@ -314,6 +344,16 @@ public class CarDisplayClient {
 			if (ctx != null) restoreAdbWifiIfIdle(ctx);
 		}
 		notifyStateListeners();
+	}
+
+	/** To the app's log too: after a drive it tells why the car had no sound or no second app. */
+	private void logState(State newState) {
+		try {
+			me.aap.fermata.projection.ProjLog.i("XfCarApps", "helper " + newState +
+					((newState == State.FAILED) ? " (" + lastFailure + ")" : ""));
+		} catch (Throwable ignore) {
+			// No Android log in a unit test
+		}
 	}
 
 	private void notifyStateListeners() {
@@ -514,6 +554,8 @@ public class CarDisplayClient {
 		}
 		this.retryAttempt = 0;
 		this.nextPhoneSleepMs = 0;
+		if (navRedirectOn) applyNavRedirect(s); // a new server knows nothing of it
+		if (assistantAppsOn) applyAssistantApps(s);
 		setState(State.READY);
 		Log.i("CarDisplayServer connected successfully (version " + version + ")");
 		long elapsed = SystemClock.elapsedRealtime() - startedAtMs;
@@ -763,7 +805,7 @@ public class CarDisplayClient {
 	private void startViaRoot(Context ctx, String rootCmd) {
 		Su.get().onSuccess(su -> {
 			recordDiagnostic("root_grant", Map.of("result", "granted"));
-			Log.i("Starting CarDisplayServer via su: " + rootCmd);
+			Log.i("Starting CarDisplayServer via su");
 			su.exec(rootCmd);
 		}).onFailure(err -> {
 			recordDiagnostic("root_grant", Map.of("result", "failed", "error", err.getClass().getSimpleName()));
@@ -876,7 +918,7 @@ public class CarDisplayClient {
 		ICarDisplayServer srv = this.server;
 		if (srv == null) return -1;
 		try {
-			boolean locked = (lastContext != null) && isKeyguardHoldingPhone() && !sessionUnlocked;
+			boolean locked = (lastContext != null) && isKeyguardHoldingPhone() && !sessionUnlocked && !ownPowerGroup;
 			int id = srv.attach(locked ? null : s, w, h, dpi, clientToken);
 			if (id >= 0) {
 				// Only now are they true: creating the display can lower CAP_TRUSTED and CAP_FOCUS
@@ -886,7 +928,12 @@ public class CarDisplayClient {
 				recordDiagnostic("display_attach", Map.of("result", "ok", "epoch", serverEpoch));
 				recordChecks(caps);
 				rememberCarSurface(s, w, h, dpi);
+				// Its own power group: the lock doesn't hold the car back, give it the surface now.
+				if (ownPowerGroup && locked) srv.setSurface(s, w, h, dpi);
+				if (ownPowerGroup && phoneLocked) setPhoneState(false, false);
 				startKeepingPhoneAwake();
+				if (navRedirectOn) applyNavRedirect(srv); // a release on the server turned it off
+				if (assistantAppsOn) applyAssistantApps(srv);
 			}
 			return id;
 		} catch (RemoteException e) {
@@ -1026,6 +1073,176 @@ public class CarDisplayClient {
 		}
 	}
 
+	/** Moves pkg's task (the dialer's call screen) from the phone to the car's side display: -1 if not there. */
+	public int moveTaskHere(String pkg) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			return srv.moveTaskHere(pkg);
+		} catch (RemoteException | RuntimeException e) {
+			// An older server without the method fails too: the call card stays.
+			recordCallFailure("move_task", e);
+			return -1;
+		}
+	}
+
+	/** Opens a notification's content (or pkg's task) on the car's side display: its task id, -1 if not. */
+	public int openHere(@Nullable android.app.PendingIntent content, String pkg) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			return srv.openHere(content, pkg);
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("open_here", e);
+			return -1;
+		}
+	}
+
+	/**
+	 * Starts an intent on the car's side display, only Waze links (VIEW waze://… into com.waze) or the voice
+	 * assistant (VOICE_COMMAND / ASSIST): 0 started, -1 no server or display, -2 refused, -3 am failed.
+	 */
+	public int startIntentHere(String action, @Nullable String data, @Nullable String pkg) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			int result = srv.startIntentHere(action, data, pkg);
+			if (result != 0) recordCallFailure("start_intent_here", "result_" + result);
+			return result;
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("start_intent_here", e);
+			return -1;
+		}
+	}
+
+	/**
+	 * Starts Gemini on a hidden display and taps its Live button; blocks up to ~8 s, call off the UI thread:
+	 * 1 Live tapped, 0 Gemini started without a Live button found, negative on failure (-1 no server or display,
+	 * -2 refused, -3 am failed, -4 no UiAutomation).
+	 */
+	public int startGeminiLive() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			int result = srv.startGeminiLive();
+			if (result < 0) recordCallFailure("start_gemini_live", "result_" + result);
+			return result;
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("start_gemini_live", e);
+			return -1;
+		}
+	}
+
+	/** Closes Waze through the server (the car is gone); false without a server. Call off the UI thread. */
+	public boolean stopWaze() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return false;
+		try {
+			return srv.stopWaze();
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("stop_waze", e);
+			return false;
+		}
+	}
+
+	/**
+	 * How many tasks show on the side display now (an app that finished or went to the back doesn't count); -1 when
+	 * unknown: no server or display, no task list, or an older server.
+	 */
+	public int sideTasksShown() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			int r = srv.sideTasksShown();
+			return (r <= 0) ? -1 : r - 1;
+		} catch (RemoteException | RuntimeException e) {
+			return -1;
+		}
+	}
+
+	/** The server's counts from the last startGeminiLive (for the app's log), "" without a server. */
+	public String lastGeminiTrace() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return "";
+		try {
+			String t = srv.lastGeminiTrace();
+			return (t == null) ? "" : t;
+		} catch (RemoteException | RuntimeException e) {
+			return "";
+		}
+	}
+
+	/** Closes the hidden assistant display and what runs on it; nothing happens without one. */
+	public void stopHiddenAssistant() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return;
+		try {
+			srv.stopHiddenAssistant();
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("stop_hidden_assistant", e);
+		}
+	}
+
+	/**
+	 * While on, the assistant's Google Maps navigation opens in Waze on the side display instead, and onRedirected
+	 * runs on the main thread after each one that worked. Kept and sent again to a new server and after each attach
+	 * (the server turns it off on release).
+	 */
+	public void setNavRedirect(boolean enabled, @Nullable Runnable onRedirected) {
+		INavRedirectListener listener = enabled ? navRedirectListener(onRedirected) : null;
+		navRedirectOn = enabled;
+		navRedirectListener = listener;
+		ICarDisplayServer srv = this.server;
+		if (srv != null) applyNavRedirect(srv);
+	}
+
+	private INavRedirectListener navRedirectListener(@Nullable Runnable onRedirected) {
+		return new INavRedirectListener.Stub() {
+			@Override
+			public void onRedirected(boolean ok) {
+				if (ok && (onRedirected != null)) mainHandler.post(onRedirected);
+			}
+		};
+	}
+
+	private void applyNavRedirect(ICarDisplayServer srv) {
+		try {
+			srv.setNavRedirect(navRedirectOn, navRedirectOn ? navRedirectListener : null);
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("set_nav_redirect", e);
+		}
+	}
+
+	/**
+	 * While on, an app the voice assistant opens (on its hidden display or the phone's screen) is moved to the side
+	 * display, and onMoved gets its package on the main thread. Kept and sent again to a new server and after each
+	 * attach (the server turns it off on release).
+	 */
+	public void setAssistantApps(boolean enabled, @Nullable java.util.function.Consumer<String> onMoved) {
+		IAssistantAppListener listener = enabled ? assistantAppsListener(onMoved) : null;
+		assistantAppsOn = enabled;
+		assistantAppsListener = listener;
+		ICarDisplayServer srv = this.server;
+		if (srv != null) applyAssistantApps(srv);
+	}
+
+	private IAssistantAppListener assistantAppsListener(@Nullable java.util.function.Consumer<String> onMoved) {
+		return new IAssistantAppListener.Stub() {
+			@Override
+			public void onAppMoved(String pkg) {
+				if ((pkg != null) && !pkg.isEmpty() && (onMoved != null)) mainHandler.post(() -> onMoved.accept(pkg));
+			}
+		};
+	}
+
+	private void applyAssistantApps(ICarDisplayServer srv) {
+		try {
+			srv.setAssistantApps(assistantAppsOn, assistantAppsOn ? assistantAppsListener : null);
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("set_assistant_apps", e);
+		}
+	}
+
 	public void launchOnPhone(ComponentName c, int intentFlags) {
 		ICarDisplayServer srv = this.server;
 		if (srv == null) return;
@@ -1034,6 +1251,29 @@ public class CarDisplayClient {
 		} catch (RemoteException e) {
 			Log.e(e, "CarDisplayServer.launchOnPhone failed");
 			recordCallFailure("launch_on_phone", e);
+		}
+	}
+
+	/** The phone's sound as 16-bit PCM (the phone goes quiet meanwhile); null without a server or when refused. */
+	@Nullable
+	public android.os.ParcelFileDescriptor startAudioCapture(int sampleRate, int channels) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return null;
+		try {
+			return srv.startAudioCapture(sampleRate, channels);
+		} catch (RemoteException | RuntimeException e) {
+			Log.e(e, "CarDisplayServer.startAudioCapture failed");
+			return null;
+		}
+	}
+
+	public void stopAudioCapture() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return;
+		try {
+			srv.stopAudioCapture();
+		} catch (RemoteException | RuntimeException e) {
+			Log.e(e, "CarDisplayServer.stopAudioCapture failed");
 		}
 	}
 
@@ -1162,10 +1402,10 @@ public class CarDisplayClient {
 	@SuppressWarnings("deprecation")
 	private synchronized void setPhoneState(boolean asleep, boolean locked) {
 		if (ownPowerGroup) {
-			// The phone sleeping no longer touches the car. Unlocked once, the car stays open until the session ends.
-			if (!locked && (unlockReceiver != null)) sessionUnlocked = true;
+			// The car screen has its own power: neither the phone sleeping nor its lock touches the car. The car
+			// screen replaces the phone's own, so its apps show without unlocking (Justas 2026-12-09).
 			asleep = false;
-			locked = locked && !sessionUnlocked;
+			locked = false;
 		}
 		boolean changed = (phoneAsleep != asleep) || (phoneLocked != locked);
 		phoneAsleep = asleep;

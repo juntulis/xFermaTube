@@ -66,6 +66,7 @@ public final class XfTestHook {
 	private static void dump(ControlPanelView cp) {
 		// XfLog eilutė – iki 300 simbolių, todėl dvi eilutės: plytelės ir ⏮⏪⏯⏩⏭
 		StringBuilder sb = new StringBuilder("dump tiles w=").append(cp.getWidth())
+				.append(" h=").append(cp.getHeight()).append(" rows=").append(cp.xfControlRows())
 				.append(" d=").append(cp.getResources().getDisplayMetrics().density)
 				.append(" g=").append(guide(cp, R.id.control_panel_transport_start))
 				.append('-').append(guide(cp, R.id.control_panel_transport_end));

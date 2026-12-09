@@ -55,23 +55,35 @@ public final class LocalAdb implements Closeable {
     private final ScheduledExecutorService scheduler;
     private final TransportFactory factory;
     private final long timeoutMillis;
+    /** xFermaTube: told when the phone accepted a connection with our key, which restarts its 7-day timer. */
+    private final Runnable onAccepted;
     private final Object stateLock = new Object();
     private Operation active;
     private boolean closed;
 
     public LocalAdb(Context context) {
         this(context.getFilesDir(), App.get().getExecutor(), App.get().getScheduler(),
-                DEFAULT_TRANSPORT_FACTORY, 15000);
+                DEFAULT_TRANSPORT_FACTORY, 15000, recorder(context.getApplicationContext()));
     }
 
     LocalAdb(File files, Executor executor, ScheduledExecutorService scheduler,
              TransportFactory factory, long timeoutMillis) {
+        this(files, executor, scheduler, factory, timeoutMillis, null);
+    }
+
+    LocalAdb(File files, Executor executor, ScheduledExecutorService scheduler,
+             TransportFactory factory, long timeoutMillis, Runnable onAccepted) {
         if (timeoutMillis <= 0 || timeoutMillis > 15000) throw new IllegalArgumentException("Invalid timeout");
         directory = new File(files, "adb");
         this.executor = executor;
         this.scheduler = scheduler;
         this.factory = factory;
         this.timeoutMillis = timeoutMillis;
+        this.onAccepted = onAccepted;
+    }
+
+    private static Runnable recorder(Context app) {
+        return () -> AdbKeepAliveJob.recordConnection(app);
     }
 
     public FutureSupplier<Void> pair(int port, String code) {
@@ -208,16 +220,22 @@ public final class LocalAdb implements Closeable {
         void run(int port, String code, String destination, java.io.OutputStream sink) {
             worker = Thread.currentThread();
             Throwable failure = null;
+            Transport used = null;
+            boolean ran = false;
             try {
                 Identity identity = identity(this);
                 if (!result.isDone()) {
                     try (Transport transport = factory.create(HOST, socket, identity.key,
                             identity.certificate, (int) timeoutMillis)) {
+                        used = transport;
                         if (result.isDone()) throw new CancellationException();
                         if (code != null) {
                             if (!transport.pair(port, code)) throw new AdbPairingRequiredException("ADB pairing is required");
                         }
-                        else transport.run(port, destination, sink);
+                        else {
+                            transport.run(port, destination, sink);
+                            ran = true;
+                        }
                     }
                 }
             } catch (AdbAuthenticationFailedException error) {
@@ -232,6 +250,11 @@ public final class LocalAdb implements Closeable {
                 worker = null;
                 // Do not leak cancellation's interrupt into the shared application executor.
                 Thread.interrupted();
+                // A shell command that ran, or one cut short (watchdog, closed stream) after the phone accepted the key:
+                // either way adbd knows a connection with it. A pairing is no connection.
+                if ((code == null) && (onAccepted != null) && (ran || ((used != null) && used.accepted()))) {
+                    try { onAccepted.run(); } catch (RuntimeException ignored) { }
+                }
                 result.complete(null, aborted.get() == null ? failure : aborted.get());
             }
         }
@@ -250,6 +273,8 @@ public final class LocalAdb implements Closeable {
         default void run(int port, String destination, java.io.OutputStream sink) throws Exception {
             run(port, destination);
         }
+        /** xFermaTube: the phone accepted the key (CNXN done), even if the command failed afterwards. */
+        default boolean accepted() { return false; }
     }
     interface TransportFactory {
         Transport create(String host, Socket socket, PrivateKey key, Certificate certificate,
@@ -277,6 +302,7 @@ public final class LocalAdb implements Closeable {
         private final PrivateKey key;
         private final Certificate certificate;
         private final int timeout;
+        private volatile boolean accepted;
 
         ManagerTransport(String host, Socket socket, PrivateKey key, Certificate certificate, int timeout) {
             if (!HOST.equals(host)) throw new IllegalArgumentException("Non-local ADB host");
@@ -306,6 +332,7 @@ public final class LocalAdb implements Closeable {
         }
         @Override public void run(int port, String destination, java.io.OutputStream sink) throws Exception {
             if (!connect(port)) throw new TimeoutException();
+            accepted = true; // with setThrowOnUnauthorised an unknown key throws above
             try (AdbStream stream = openStream(destination)) {
                 byte[] discard = new byte[1024];
                 int kept = 0;
@@ -321,6 +348,7 @@ public final class LocalAdb implements Closeable {
                 }
             }
         }
+        @Override public boolean accepted() { return accepted; }
         @Override public void close() throws IOException { disconnect(); }
     }
 }

@@ -70,26 +70,124 @@ public class LocationHubSourcesTest {
   ShadowLooper.idleMainLooper();
   shadowOf(LocationHub.get(ctx).getLooperForTesting()).idle();
  }
- @Test public void registersGpsAndPlatformFused() {
+ private boolean registeredOk(String provider) {
+  return registrations.stream().anyMatch(a -> provider.equals(a.get("provider")) && "ok".equals(a.get("reason")));
+ }
+ /** After a stall the watchdog registers every source. */
+ private void stall(LocationHub hub) {
+  hub.checkWatchdogForTesting(SystemClock.elapsedRealtime() + 21_000);
+ }
+ @Test public void withoutGoogleRegistersOnlyGps() {
   acquire();
-  assertEquals(registrations.toString(), 2, shadowOf(lm).getRequestLocationUpdateListeners().size());
-  assertTrue(registrations.stream().anyMatch(a -> "gps".equals(a.get("provider")) && "ok".equals(a.get("reason"))));
-  assertTrue(registrations.stream().anyMatch(a -> "platform_fused".equals(a.get("provider")) && "ok".equals(a.get("reason"))));
+  assertEquals(registrations.toString(), 1, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  assertTrue(registeredOk("gps"));
+  assertFalse(registeredOk("platform_fused"));
   assertTrue(registrations.stream().anyMatch(a -> "no_google_services".equals(a.get("reason"))));
+ }
+ @Test public void coarseOnlyFallsBackToPlatformFused() {
+  shadowOf(ctx).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
+  shadowOf(ctx).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION);
+  acquire();
+  assertEquals(registrations.toString(), 1, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  assertTrue(registeredOk("platform_fused"));
+  assertTrue(registrations.stream().anyMatch(a -> "gps".equals(a.get("provider")) && "no_fine_permission".equals(a.get("reason"))));
  }
  @Test public void googleSourceIsUsedWhenAvailable() {
   LocationHub.googleFactory = (c,l,s) -> { googleSink = s; return new GoogleFusedSource() {
    public void start() {} public void stop() {}
   }; };
   acquire();
+  assertEquals("Google fused is the only stream", 0, shadowOf(lm).getRequestLocationUpdateListeners().size());
   for (int i=0;i<3;i++) {
    googleSink.accept(fix("fused"));
    ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
   }
   assertEquals(List.of(LocationSource.GOOGLE_FUSED, LocationSource.GOOGLE_FUSED, LocationSource.GOOGLE_FUSED), received);
  }
+ @Test public void lateGoogleFailureAddsThePlatformSources() {
+  List<GoogleFusedSource> sources = new ArrayList<>();
+  LocationHub.googleFactory = googleSources(sources);
+  LocationHub hub = acquire();
+  assertEquals(0, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  LocationHub.googleRegistrationFailed(sources.get(0), new IllegalStateException("api unavailable"));
+  shadowOf(hub.getLooperForTesting()).idle();
+  assertEquals(2, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  send("gps");
+  assertEquals(List.of(LocationSource.GPS), received);
+ }
+ private final List<GoogleFusedSource> stopped = new ArrayList<>();
+ /** Every registration gets a new Google source, as GoogleFusedSource.DEFAULT does. */
+ private GoogleFusedSource.Factory googleSources(List<GoogleFusedSource> created) {
+  return (c,l,s) -> {
+   GoogleFusedSource src = new GoogleFusedSource() {
+    public void start() {}
+    public void stop() { stopped.add(this); }
+   };
+   created.add(src);
+   return src;
+  };
+ }
+ @Test public void staleGoogleFailureDoesNotCancelTheNewRegistration() {
+  List<GoogleFusedSource> sources = new ArrayList<>();
+  LocationHub.googleFactory = googleSources(sources);
+  LocationHub hub = acquire();
+  hub.release("test");
+  acquire();
+  assertEquals(2, sources.size());
+  // Play services answers the first, already stopped request only now
+  LocationHub.googleRegistrationFailed(sources.get(0), new IllegalStateException("api unavailable"));
+  shadowOf(hub.getLooperForTesting()).idle();
+  assertEquals("the current Google request stays the only stream", 0, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  assertFalse(stopped.contains(sources.get(1)));
+  assertEquals(2, sources.size());
+ }
+ private long count(String reason) {
+  return registrations.stream().filter(a -> reason.equals(a.get("reason"))).count();
+ }
+ @Test public void failedReRegistrationAfterStallIsRetriedWithBackoff() {
+  LocationHub hub = acquire();
+  assertEquals(1, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  shadowOf(lm).setLocationEnabled(false);
+  stall(hub);
+  assertEquals(0, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  assertEquals(1, count("location_off"));
+  ShadowLooper looper = shadowOf(hub.getLooperForTesting());
+  looper.idleFor(Duration.ofSeconds(4));
+  assertEquals("no retry before the first delay", 1, count("location_off"));
+  looper.idleFor(Duration.ofSeconds(1));
+  assertEquals("first retry after 5 s", 2, count("location_off"));
+  looper.idleFor(Duration.ofSeconds(9));
+  assertEquals("the next one waits 10 s", 2, count("location_off"));
+  looper.idleFor(Duration.ofSeconds(1));
+  assertEquals(3, count("location_off"));
+  shadowOf(lm).setLocationEnabled(true);
+  looper.idleFor(Duration.ofSeconds(20));
+  assertEquals("a retry registers every source again", 2, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  send("gps");
+  assertEquals(List.of(LocationSource.GPS), received);
+ }
+ @Test public void retryStopsWhenTheLastConsumerLeaves() {
+  shadowOf(lm).setLocationEnabled(false);
+  LocationHub hub = acquire();
+  assertEquals(1, count("location_off"));
+  hub.release("test");
+  shadowOf(lm).setLocationEnabled(true);
+  shadowOf(hub.getLooperForTesting()).idleFor(Duration.ofMinutes(5));
+  assertEquals(1, count("location_off"));
+  assertEquals(0, shadowOf(lm).getRequestLocationUpdateListeners().size());
+ }
+ @Test public void watchdogAddsAllSourcesUntilTheLastConsumerLeaves() {
+  LocationHub hub = acquire();
+  assertEquals(1, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  stall(hub);
+  assertEquals(2, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  hub.release("test");
+  assertEquals(0, shadowOf(lm).getRequestLocationUpdateListeners().size());
+  acquire();
+  assertEquals(1, shadowOf(lm).getRequestLocationUpdateListeners().size());
+ }
  @Test public void gpsWinsOverFused() {
-  acquire(); send("fused");
+  stall(acquire()); send("fused");
   for (int i=0;i<3;i++) {
    ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
    send("fused"); send("gps");
@@ -130,7 +228,7 @@ public class LocationHubSourcesTest {
 
  @Test public void delayedFallbackUsesCurrentClockForLiveness() {
   LocationHub.googleFactory = (c,l,s) -> { googleSink=s; return new GoogleFusedSource() { public void start() {} public void stop() {} }; };
-  acquire(); send("gps");
+  stall(acquire()); send("gps");
   ShadowSystemClock.advanceBy(Duration.ofMillis(2001));
   Location delayed=fix("fused"); delayed.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos()-1_001_000_000L);
   googleSink.accept(delayed);

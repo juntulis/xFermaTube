@@ -1,0 +1,968 @@
+package me.app.fermatax.auto.projui;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+import java.util.function.IntPredicate;
+import java.util.function.Supplier;
+
+import me.aap.fermata.FermataApplication;
+import me.aap.fermata.addon.FermataAddon;
+import me.aap.fermata.ui.activity.MainActivityPrefs;
+import me.aap.fermata.xf.XfConfig;
+import me.aap.utils.function.BooleanSupplier;
+import me.aap.utils.function.IntSupplier;
+import me.aap.utils.pref.PreferenceStore;
+import me.aap.utils.pref.PreferenceStore.Pref;
+import me.app.fermatax.auto.assistant.AssistantChoice;
+import me.app.fermatax.auto.assistant.XfAssistant;
+
+import static me.app.fermatax.auto.projui.XfProjDashboardViews.*;
+import static me.app.fermatax.auto.projui.XfProjHost.*;
+
+/**
+ * The car screen's one Settings (owner's pick 2026-12-09, docs/proto/settings-regroup.html, the car part): on
+ * the left Back, the title and the tabs (Sync, Car screen, Menu &amp; Back, Voice &amp; apps, YouTube, Look); on
+ * the right the chosen tab's big rows, with segmented choices and −/+ steppers. A row may open a page of its
+ * own (the dashboard apps, the menu items, the app picker); Back closes the page, then the sheet, which leaves
+ * the screen it was opened over as it was. Only what makes sense at the wheel: setup, account, certificates
+ * and logs stay on the phone.
+ * <p>
+ * Preferences: xf_projection (the host's), the YouTube addon's own store (⏱, sync signal, quality, ads,
+ * SponsorBlock: the same keys as the phone's Settings, so its listeners apply them at once) and the app's
+ * (colours, player controls size).
+ */
+@SuppressLint("ViewConstructor")
+public final class XfProjSettingsSheet extends FrameLayout {
+	public static final String TAB_SYNC = "sync", TAB_SCREEN = "screen", TAB_RAIL = "rail", TAB_VOICE = "voice",
+			TAB_YOUTUBE = "youtube", TAB_LOOK = "look";
+	/** Not a tab: Car screen's Dashboard apps editor, opened at once (the dashboard's "Edit apps"). */
+	public static final String PAGE_DASH_APPS = "dash_apps";
+	private static final String TITLE = "Settings";
+	private static final String[] LABELS = {"Back", "Dashboard", "YouTube", "Web", "History",
+			"Bookmarks", "Phone", "Recent apps", "Sync", "Settings"};
+
+	// The YouTube addon's preferences (YoutubeAddon, YoutubeSponsorBlock): names and defaults as there.
+	static final Pref<BooleanSupplier> YT_SYNC_BADGE = Pref.b("XF_SYNC_BADGE", true);
+	/** 0 off, 1 inaudible (default), 2 audible. */
+	static final Pref<IntSupplier> YT_LINK_PROBE = Pref.i("XF_LINK_PROBE", 1);
+	static final Pref<BooleanSupplier> YT_HIGHEST = Pref.b("YT_AUTO_HIGHEST_QUALITY", false);
+	/** 0 720p, 1 1080p (default), 2 no limit. */
+	static final Pref<IntSupplier> YT_MAX_QUALITY = Pref.i("XF_YT_MAX_QUALITY", 1);
+	static final Pref<BooleanSupplier> YT_SKIP_ADS = Pref.b("YT_SKIP_ADD", true);
+	static final Pref<BooleanSupplier> YT_SPONSOR_BLOCK = Pref.b("YT_SPONSOR_BLOCK", false);
+	/** The player's controls size steps, as the phone's Settings and the player's More menu offer them. */
+	static final int[] CONTROLS_SIZES = {70, 80, 90, 100, 110, 120, 130, 150};
+
+	/** The YouTube addon's store, or null without the addon (its rows are left out then). */
+	@VisibleForTesting
+	static Supplier<PreferenceStore> youtubeStore = XfProjSettingsSheet::findYoutubeStore;
+	/** The app's preferences (MainActivityPrefs), or null when not available. */
+	@VisibleForTesting
+	static Supplier<PreferenceStore> appStore = XfProjSettingsSheet::findAppStore;
+
+	// The prototype's palette (settings-regroup.html .car).
+	private static final int SHEET = 0xff0c1016, RAIL = 0xff0f141b, HAIR = 0x10ffffff, ROW = 0x0affffff;
+	private static final int TAB_TEXT = 0xffc9d1dc, SUB = 0xffa3abb8, SEG = 0x0dffffff, ON_TEXT = 0xff111111;
+	private static final int VIOLET = 0xffb48cff, SKY = 0xff6ea8ff, RED = 0xffff4e45, GRAY = 0xff8892a0;
+
+	private final XfProjHost host;
+	private final SharedPreferences prefs;
+	@Nullable private final PreferenceStore yt, app;
+	private final LinearLayout card, tabs;
+	private final FrameLayout pane;
+	private final ImageView back;
+	private final List<Tab> tabList = new ArrayList<>();
+	/** The right column's pages, the tab's first; the last one shows. */
+	private final List<Runnable> pages = new ArrayList<>();
+	private final List<String> order = new ArrayList<>();
+	private final Set<String> enabled = new HashSet<>();
+	private String current = TAB_SYNC;
+	/** Set when the exit animation starts: the sheet ignores touches and a new one may open. */
+	private boolean closing;
+
+	private record Tab(String id, String icon, String name, int color, Runnable page) {
+	}
+
+	/** Opens the sheet on tab (null: Sync, the first); with a sheet already open, it moves to that tab. */
+	public static void show(Context ctx, XfProjHost host, @Nullable String tab) {
+		FrameLayout root = host.overlayRoot();
+		for (int i = 0; i < root.getChildCount(); i++) {
+			if (root.getChildAt(i) instanceof XfProjSettingsSheet s && !s.closing) {
+				if (tab != null) s.select(tab);
+				return;
+			}
+		}
+		XfProjSettingsSheet sheet = new XfProjSettingsSheet(ctx, host, tab);
+		root.addView(sheet, new LayoutParams(FULL, FULL));
+		sheet.enter();
+	}
+
+	private XfProjSettingsSheet(Context c, XfProjHost host, @Nullable String tab) {
+		super(c);
+		this.host = host;
+		prefs = host.prefs();
+		yt = youtubeStore.get();
+		app = appStore.get();
+		setBackgroundColor(0xb307090d);
+		setOnClickListener(v -> dismiss());
+		card = new LinearLayout(c);
+		card.setBackground(shape(c, SHEET, R_CARD, BORDER));
+		card.setClipToOutline(true);
+		card.setElevation(dp(c, 18));
+		card.setClickable(true);
+		addView(card, new LayoutParams(FULL, FULL, Gravity.CENTER));
+
+		// Left: Back, the title and the tabs (.ctabs).
+		ScrollView left = new ScrollView(c);
+		left.setBackground(new android.graphics.drawable.LayerDrawable(new Drawable[]{
+				new android.graphics.drawable.ColorDrawable(HAIR),
+				new android.graphics.drawable.InsetDrawable(new android.graphics.drawable.ColorDrawable(RAIL),
+						0, 0, dp(c, 1), 0)}));
+		left.setVerticalScrollBarEnabled(false);
+		card.addView(left, new LinearLayout.LayoutParams(dp(c, 230), FULL));
+		tabs = column(c);
+		tabs.setPadding(dp(c, 10), dp(c, 14), dp(c, 10), dp(c, 14));
+		left.addView(tabs, FULL, WRAP);
+		LinearLayout title = new LinearLayout(c);
+		title.setGravity(Gravity.CENTER_VERTICAL);
+		title.setPadding(dp(c, 4), 0, dp(c, 10), dp(c, 10));
+		tabs.addView(title, FULL, WRAP);
+		// A drawn arrow, not the "←" glyph: a font puts that low and off centre in the 56 dp button.
+		back = new ImageView(c);
+		back.setImageResource(me.aap.fermata.R.drawable.ic_arrow_back);
+		back.setImageTintList(android.content.res.ColorStateList.valueOf(TEXT));
+		back.setScaleType(ImageView.ScaleType.FIT_CENTER);
+		back.setPadding(dp(c, 16), dp(c, 16), dp(c, 16), dp(c, 16));
+		back.setBackground(shape(c, 0x12ffffff, 12, 0));
+		back.setFocusable(true);
+		back.setOnClickListener(v -> back());
+		pressable(back, 12);
+		title.addView(back, dp(c, 56), dp(c, 56));
+		TextView name = text(c, TITLE, 18, TEXT);
+		name.setTypeface(Typeface.DEFAULT_BOLD);
+		name.setPadding(dp(c, 12), 0, 0, 0);
+		title.addView(name, WRAP, WRAP);
+
+		// Right: the tab's rows (.cbody).
+		FrameLayout right = new FrameLayout(c);
+		card.addView(right, new LinearLayout.LayoutParams(0, FULL, 1));
+		pane = new FrameLayout(c);
+		right.addView(pane, FULL, FULL);
+		// ✕ top right, level with the page heading: closes the whole sheet from any page (← goes one page back).
+		ImageView close = new ImageView(c);
+		close.setImageResource(me.aap.utils.R.drawable.close);
+		close.setImageTintList(android.content.res.ColorStateList.valueOf(TEXT));
+		close.setScaleType(ImageView.ScaleType.FIT_CENTER);
+		close.setPadding(dp(c, 13), dp(c, 13), dp(c, 13), dp(c, 13));
+		close.setBackground(shape(c, 0x12ffffff, 12, 0));
+		close.setFocusable(true);
+		close.setContentDescription("Close settings");
+		close.setOnClickListener(v -> dismiss());
+		pressable(close, 12);
+		LayoutParams clp = new LayoutParams(dp(c, 48), dp(c, 48), Gravity.TOP | Gravity.END);
+		clp.setMargins(0, dp(c, 9), dp(c, 14), 0);
+		right.addView(close, clp);
+
+		tabList.add(new Tab(TAB_SYNC, "⏱", "Sync", ORANGE, this::syncPage));
+		tabList.add(new Tab(TAB_SCREEN, "▦", "Car screen", SKY, this::screenPage));
+		tabList.add(new Tab(TAB_RAIL, "☰", "Menu & Back", SKY, this::railPage));
+		tabList.add(new Tab(TAB_VOICE, "🎙", "Voice & apps", VIOLET, this::voicePage));
+		if (yt != null) tabList.add(new Tab(TAB_YOUTUBE, "▶", "YouTube", RED, this::youtubePage));
+		tabList.add(new Tab(TAB_LOOK, "◐", "Look", GRAY, this::lookPage));
+		for (Tab t : tabList) tabs.addView(tabView(t), tabParams());
+
+		List<String> known = Arrays.asList(MENU_ITEMS);
+		enabled.add("back");
+		order.add("back");
+		for (String id : prefs.getString(PREF_MENU_ITEMS, String.join(",", known)).split(",")) {
+			id = id.trim();
+			if (!id.equals("sync") && known.contains(id) && enabled.add(id)) order.add(id);
+		}
+		// The sync delay is in Settings (Sync) and on the video's ⏱: no menu row for it.
+		for (String id : known) if (!id.equals("sync") && !enabled.contains(id)) order.add(id);
+		// Older preferences may interleave sections. Keep their order within each group.
+		order.sort((a, b) -> Integer.compare(menuGroup(a), menuGroup(b)));
+
+		select(tab == null ? TAB_SYNC : tab);
+	}
+
+	// ------------------------------------------------------------------ open, close, Back
+
+	/** The scrim fades in and the card rises 24 dp (240 ms); with reduce motion a 120 ms fade only. */
+	private void enter() {
+		Context c = getContext();
+		boolean reduced = XfMotion.reduced(c);
+		setAlpha(0f);
+		animate().alpha(1f).setDuration(XfMotion.dur(c, 180)).setInterpolator(XfMotion.STANDARD).withLayer().start();
+		if (reduced) return;
+		card.setTranslationY(dp(c, 24));
+		card.setScaleX(.98f);
+		card.setScaleY(.98f);
+		card.animate().translationY(0).scaleX(1f).scaleY(1f).setDuration(XfMotion.MEDIUM)
+				.setInterpolator(XfMotion.EMPHASIZED_DECEL).start();
+	}
+
+	@Override
+	public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+		return closing || super.onInterceptTouchEvent(ev);
+	}
+
+	@Override
+	protected void onMeasure(int w, int h) {
+		Context c = getContext();
+		LayoutParams lp = (LayoutParams) card.getLayoutParams();
+		lp.width = Math.max(0, Math.min(dp(c, 1180), MeasureSpec.getSize(w) - dp(c, 24)));
+		lp.height = Math.max(0, MeasureSpec.getSize(h) - dp(c, 24));
+		// A narrow screen: the tabs take a third at most.
+		View left = card.getChildAt(0);
+		left.getLayoutParams().width = Math.min(dp(c, 230), lp.width / 3);
+		super.onMeasure(w, h);
+	}
+
+	/** Fades out with a 16 dp drop (160 ms, accelerate), then leaves the overlay: what was under it shows again. */
+	private void dismiss() {
+		if (closing || getParent() == null) return;
+		closing = true;
+		Context c = getContext();
+		boolean reduced = XfMotion.reduced(c);
+		card.animate().cancel();
+		if (!reduced) {
+			card.animate().translationY(dp(c, 16)).setDuration(160).setInterpolator(XfMotion.EMPHASIZED_ACCEL).start();
+		}
+		animate().cancel();
+		animate().alpha(0f).setDuration(XfMotion.dur(c, 160)).setInterpolator(XfMotion.EMPHASIZED_ACCEL).withLayer()
+				.withEndAction(() -> {
+					if (getParent() != null) ((ViewGroup) getParent()).removeView(this);
+				}).start();
+	}
+
+	/** Back: the page opened from a tab first (the app picker, the dashboard apps…), then the sheet. */
+	private void back() {
+		if (closing) return;
+		if (pages.size() > 1) {
+			pages.remove(pages.size() - 1);
+			render();
+		} else {
+			dismiss();
+		}
+	}
+
+	/**
+	 * Back with the sheet open: its page, then the sheet. False if no sheet is shown. A sheet still closing
+	 * takes the key too, so a quick second Back doesn't reach the screen below.
+	 */
+	public static boolean onBackKey(FrameLayout root) {
+		for (int i = root.getChildCount() - 1; i >= 0; i--) {
+			if (root.getChildAt(i) instanceof XfProjSettingsSheet s) {
+				s.back();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ------------------------------------------------------------------ tabs and pages
+
+	/** Shows tab id (unknown: Sync) from its first page; {@link #PAGE_DASH_APPS}: Car screen's Dashboard apps. */
+	private void select(String id) {
+		if (PAGE_DASH_APPS.equals(id)) {
+			select(TAB_SCREEN);
+			open(this::dashboardAppsPage);
+			return;
+		}
+		Tab tab = tabList.get(0);
+		for (Tab t : tabList) if (t.id.equals(id)) tab = t;
+		current = tab.id;
+		for (int i = 0; i < tabList.size(); i++) styleTab((ViewGroup) tabs.getChildAt(i + 1), tabList.get(i).id.equals(current));
+		pages.clear();
+		pages.add(tab.page);
+		render();
+	}
+
+	/** Opens a page over the tab's (Back returns). */
+	private void open(Runnable page) {
+		pages.add(page);
+		render();
+	}
+
+	private void render() {
+		Context c = getContext();
+		pane.removeAllViews();
+		pages.get(pages.size() - 1).run();
+		boolean sub = pages.size() > 1;
+		back.setContentDescription(sub ? "Back" : "Close settings");
+		// A short fade, no slide: the tab changes in place.
+		pane.setAlpha(0f);
+		pane.animate().cancel();
+		pane.animate().alpha(1f).setDuration(XfMotion.dur(c, XfMotion.SHORT)).setInterpolator(XfMotion.STANDARD).start();
+	}
+
+	/** A scrolling page with its heading (.cbody h2); returns the rows' column. */
+	private LinearLayout page(String heading) {
+		Context c = getContext();
+		ScrollView scroll = new ScrollView(c);
+		scroll.setFillViewport(true);
+		pane.addView(scroll, FULL, FULL);
+		LinearLayout body = column(c);
+		body.setPadding(dp(c, 24), dp(c, 18), dp(c, 24), dp(c, 18));
+		scroll.addView(body, FULL, WRAP);
+		body.addView(heading(heading), FULL, WRAP);
+		return body;
+	}
+
+	private TextView heading(String label) {
+		Context c = getContext();
+		TextView h = text(c, label, 20, TEXT);
+		h.setTypeface(Typeface.DEFAULT_BOLD);
+		h.setPadding(0, dp(c, 2), dp(c, 52), dp(c, 12)); // the right end is under the ✕
+		h.setAccessibilityHeading(true);
+		return h;
+	}
+
+	/** A tab (.tab): the icon tile and its name, 60 dp; chosen: orange tint and a 3 dp accent bar on the left. */
+	private View tabView(Tab t) {
+		Context c = getContext();
+		FrameLayout v = new FrameLayout(c);
+		v.setFocusable(true);
+		v.setClipToOutline(true);
+		v.setOnClickListener(x -> {
+			if (!t.id.equals(current) || pages.size() > 1) select(t.id);
+		});
+		pressable(v, 14);
+		LinearLayout r = new LinearLayout(c);
+		r.setGravity(Gravity.CENTER_VERTICAL);
+		r.setPadding(dp(c, 14), 0, dp(c, 14), 0);
+		v.addView(r, new LayoutParams(FULL, FULL));
+		TextView icon = text(c, t.icon, 16, t.color);
+		icon.setGravity(Gravity.CENTER);
+		icon.setIncludeFontPadding(false); // the glyph in the middle of its tile, not pushed down
+		icon.setPadding(0, 0, 0, 0);
+		icon.setBackground(shape(c, (t.color & 0xffffff) | 0x22000000, 10, 0));
+		icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+		r.addView(icon, dp(c, 32), dp(c, 32));
+		TextView name = text(c, t.name, 16, TAB_TEXT);
+		name.setSingleLine(true);
+		LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, WRAP, 1);
+		np.leftMargin = dp(c, 12);
+		r.addView(name, np);
+		View bar = new View(c);
+		bar.setBackgroundColor(ORANGE);
+		v.addView(bar, new LayoutParams(dp(c, 3), FULL, Gravity.START));
+		return v;
+	}
+
+	private LinearLayout.LayoutParams tabParams() {
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(FULL, dp(getContext(), 60));
+		lp.topMargin = dp(getContext(), 6);
+		return lp;
+	}
+
+	private void styleTab(ViewGroup v, boolean on) {
+		Context c = getContext();
+		v.setSelected(on);
+		v.setBackground(shape(c, on ? 0x22ff9f43 : 0, 14, 0));
+		TextView name = (TextView) ((ViewGroup) v.getChildAt(0)).getChildAt(1);
+		name.setTextColor(on ? 0xffffffff : TAB_TEXT);
+		name.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+		v.getChildAt(1).setVisibility(on ? VISIBLE : GONE);
+		v.setContentDescription(name.getText() + (on ? ", selected" : ""));
+	}
+
+	// ------------------------------------------------------------------ the tabs' pages
+
+	private void syncPage() {
+		LinearLayout body = page("Sync");
+		// The projection's delay as the live audio path and the pages have it (XfSyncPrefs d_proj).
+		TextView[] value = new TextView[1];
+		value[0] = stepper(body, "Delay now (projection)", delayLine(), () -> {
+			String label = host.syncLabel();
+			return label == null ? "0 ms" : label;
+		}, step -> {
+			host.adjustSync(step * 10);
+			host.onSettingsChanged();
+			subtitleOf(value[0]).setText(delayLine());
+		});
+		if (yt == null) return;
+		choices(body, "⏱ badge on the video", "Sync keeps working when it is hidden", new String[]{"Off", "On"},
+				yt.getBooleanPref(YT_SYNC_BADGE) ? 1 : 0, i -> yt.applyBooleanPref(YT_SYNC_BADGE, i == 1));
+		int probe = yt.getIntPref(YT_LINK_PROBE);
+		choices(body, "Sync signal", "For automatic re-sync", new String[]{"Off", "Inaudible", "Audible"},
+				probe < 0 || probe > 2 ? 0 : probe, i -> yt.applyIntPref(YT_LINK_PROBE, i));
+	}
+
+	/** Which side waits (above 0 the picture, below 0 the sound) and, when the car said, over which link. */
+	private String delayLine() {
+		String label = host.syncLabel(), via = host.syncProfile();
+		boolean sound = label != null && label.startsWith("−");
+		return (sound ? "Sound later than picture by" : "Picture later than sound by") + (via == null ? "" : " · " + via);
+	}
+
+	private void screenPage() {
+		Context c = getContext();
+		LinearLayout body = page("Car screen");
+		choices(body, "On start", null, new String[]{"Dashboard", "Dashboard + app"},
+				"split".equals(prefs.getString(PREF_START_MODE, "dashboard")) ? 1 : 0,
+				i -> save(prefs.edit().putString(PREF_START_MODE, i == 0 ? "dashboard" : "split")));
+		App side = installed(c, prefs.getString(PREF_SIDE_APP, "com.waze"));
+		TextView pick = big(side == null ? "Choose ›" : side.label + " ›", () -> chooseApp("Default side app",
+				Collections.emptySet(), pkg -> save(prefs.edit().putString(PREF_SIDE_APP, pkg))));
+		if (side != null) {
+			int size = dp(c, 28);
+			Drawable icon = side.icon.getConstantState() == null ? side.icon : side.icon.getConstantState().newDrawable();
+			icon.setBounds(0, 0, size, size);
+			pick.setCompoundDrawablesRelative(icon, null, null, null);
+			pick.setCompoundDrawablePadding(dp(c, 10));
+		}
+		row(body, "Default side app", side == null ? "Not installed: choose another" : "Opens in the split", pick);
+		stepper(body, "Video side width", null, () -> Math.round(fraction() * 100) + " %", step -> {
+			float next = Math.max(.3f, Math.min(.8f, Math.round(fraction() * 20 + step) / 20f));
+			save(prefs.edit().putFloat(PREF_SPLIT_FRACTION, next));
+		}, dir -> dir < 0 ? fraction() > .3f + 1e-3f : fraction() < .8f - 1e-3f);
+		List<String> names = new ArrayList<>();
+		for (String pkg : dashApps(host)) {
+			App a = installed(c, pkg);
+			if (a != null) names.add(a.label.toString());
+		}
+		row(body, "Dashboard apps", names.isEmpty() ? "None" : String.join(", ", names),
+				big("Edit ›", () -> open(this::dashboardAppsPage)));
+	}
+
+	private float fraction() {
+		return Math.max(.3f, Math.min(.8f, prefs.getFloat(PREF_SPLIT_FRACTION, .5f)));
+	}
+
+	private void railPage() {
+		LinearLayout body = page("Menu & Back");
+		// Left / Right, not "driver side": that is wrong in right-hand-drive cars.
+		choices(body, "Edge", null, new String[]{"Left", "Right"},
+				"right".equals(prefs.getString(PREF_MENU_EDGE, "driver")) ? 1 : 0,
+				i -> save(prefs.edit().putString(PREF_MENU_EDGE, i == 0 ? "driver" : "right")));
+		// Where on the edge (hold-and-drag places them anywhere in between), how big, how see-through while untouched.
+		float y = prefs.getFloat(PREF_MENU_RAIL_Y, 0f);
+		float[] places = {-1f, 0f, 1f};
+		choices(body, "Place", "Or hold the buttons and drag them", new String[]{"Top", "Middle", "Bottom"},
+				y < -.33f ? 0 : y > .33f ? 2 : 1, i -> save(prefs.edit().putFloat(PREF_MENU_RAIL_Y, places[i])));
+		choices(body, "Size", null, new String[]{"S", "M", "L", "XL"}, nearest(MENU_RAIL_SIZES, railScale(prefs)),
+				i -> save(prefs.edit().putInt(PREF_MENU_RAIL_SIZE, MENU_RAIL_SIZES[i])));
+		choices(body, "When idle", null, new String[]{"15 %", "25 %", "50 %", "Solid"},
+				nearest(MENU_RAIL_ALPHAS, railAlpha(prefs)),
+				i -> save(prefs.edit().putInt(PREF_MENU_RAIL_ALPHA, MENU_RAIL_ALPHAS[i])));
+		int timeout = prefs.getInt(PREF_MENU_TIMEOUT_S, 6);
+		int[] seconds = {4, 6, 10};
+		choices(body, "Menu closes after", null, new String[]{"4 s", "6 s", "10 s"},
+				timeout == 4 ? 0 : timeout == 10 ? 2 : 1,
+				i -> save(prefs.edit().putInt(PREF_MENU_TIMEOUT_S, seconds[i])));
+		List<String> shown = new ArrayList<>();
+		for (String id : order) {
+			if (!id.equals("back") && enabled.contains(id)) shown.add(LABELS[Arrays.asList(MENU_ITEMS).indexOf(id)]);
+		}
+		row(body, "Menu items", shown.isEmpty() ? "Back only" : String.join(", ", shown),
+				big("Edit ›", () -> open(this::menuItemsPage)));
+	}
+
+	private void voicePage() {
+		LinearLayout body = page("Voice & apps");
+		// The car's voice key and the dashboard's 🎙: Gemini (out of sight, in Live), Claude or the system
+		// assistant on the side, or Off (the key then asks "Where to?").
+		List<View> gemini = new ArrayList<>();
+		boolean isGemini = AssistantChoice.GEMINI.equals(AssistantChoice.of(prefs));
+		choices(body, "Wheel key and 🎙", null, new String[]{"Gemini", "Claude", "System", "Off"},
+				AssistantChoice.indexOf(prefs.getString(AssistantChoice.PREF_ASSISTANT, null)), i -> {
+					save(prefs.edit().putString(AssistantChoice.PREF_ASSISTANT, AssistantChoice.VALUES[i]));
+					for (View v : gemini) v.setVisibility(i == 0 ? VISIBLE : GONE);
+				});
+		gemini.add(choices(body, "Navigation from Gemini", null, new String[]{"Waze", "Google Maps"},
+				AssistantChoice.navToWaze(prefs) ? 0 : 1,
+				i -> save(prefs.edit().putBoolean(AssistantChoice.PREF_GEMINI_NAV_WAZE, i == 0))));
+		gemini.add(choices(body, "Apps Gemini opens", "A route, a call…: on the phone or beside the video",
+				new String[]{"Phone", "Car"}, prefs.getBoolean(XfAssistant.PREF_APPS_TO_CAR, true) ? 1 : 0,
+				i -> save(prefs.edit().putBoolean(XfAssistant.PREF_APPS_TO_CAR, i == 1))));
+		for (View v : gemini) v.setVisibility(isGemini ? VISIBLE : GONE);
+	}
+
+	private void youtubePage() {
+		PreferenceStore s = yt;
+		if (s == null) return;
+		LinearLayout body = page("YouTube");
+		View[] upTo = new View[1];
+		choices(body, "Highest quality", null, new String[]{"Off", "On"}, s.getBooleanPref(YT_HIGHEST) ? 1 : 0, i -> {
+			s.applyBooleanPref(YT_HIGHEST, i == 1);
+			upTo[0].setVisibility(i == 1 ? VISIBLE : GONE);
+		});
+		int max = s.getIntPref(YT_MAX_QUALITY);
+		upTo[0] = choices(body, "Up to", "Less data and battery below the top", new String[]{"720p", "1080p", "No limit"},
+				max < 0 || max > 2 ? 1 : max, i -> s.applyIntPref(YT_MAX_QUALITY, i));
+		upTo[0].setVisibility(s.getBooleanPref(YT_HIGHEST) ? VISIBLE : GONE);
+		choices(body, "Skip ads", null, new String[]{"Off", "On"}, s.getBooleanPref(YT_SKIP_ADS) ? 1 : 0,
+				i -> s.applyBooleanPref(YT_SKIP_ADS, i == 1));
+		choices(body, "SponsorBlock", "Skips sponsor segments", new String[]{"Off", "On"},
+				s.getBooleanPref(YT_SPONSOR_BLOCK) ? 1 : 0, i -> s.applyBooleanPref(YT_SPONSOR_BLOCK, i == 1));
+	}
+
+	private void lookPage() {
+		LinearLayout body = page("Look");
+		// Auto: the car's day / night signal (else the app's own look); Day / Night: always, also in the app.
+		String colours = prefs.getString(PREF_COLOURS, COLOURS_AUTO);
+		choices(body, "Colours", null, new String[]{"Day", "Night", "Auto"},
+				COLOURS_DAY.equals(colours) ? 0 : COLOURS_NIGHT.equals(colours) ? 1 : 2, i -> {
+					PreferenceStore s = app;
+					if (s != null && i < 2) s.applyIntPref(MainActivityPrefs.GLASS_APPEARANCE,
+							i == 0 ? MainActivityPrefs.GLASS_APPEARANCE_DAY : MainActivityPrefs.GLASS_APPEARANCE_NIGHT);
+					XfProjDashboard.clearNightOverride();
+					save(prefs.edit().putString(PREF_COLOURS, i == 0 ? COLOURS_DAY : i == 1 ? COLOURS_NIGHT : COLOURS_AUTO));
+				});
+		PreferenceStore a = app;
+		Pref<IntSupplier> size = MainActivityPrefs.XF_CAR_CONTROLS_SIZE;
+		if (a != null && size != null) {
+			stepper(body, "Player controls", "Auto fits the car screen", () -> {
+				int v = CONTROLS_SIZES[nearest(CONTROLS_SIZES, a.getIntPref(size))];
+				return v == 100 ? "Auto" : v + " %";
+			}, step -> {
+				int i = nearest(CONTROLS_SIZES, a.getIntPref(size)) + step;
+				if (i >= 0 && i < CONTROLS_SIZES.length) a.applyIntPref(size, CONTROLS_SIZES[i]);
+			}, dir -> {
+				int i = nearest(CONTROLS_SIZES, a.getIntPref(size)) + dir;
+				return i >= 0 && i < CONTROLS_SIZES.length;
+			});
+		}
+		choices(body, "Motion", null, new String[]{"Full", "Reduced"},
+				prefs.getBoolean(XfMotion.PREF_REDUCE_MOTION, false) ? 1 : 0,
+				i -> save(prefs.edit().putBoolean(XfMotion.PREF_REDUCE_MOTION, i == 1)));
+	}
+
+	/** The dashboard's phone apps (Car screen → Dashboard apps): remove, add. */
+	private void dashboardAppsPage() {
+		Context c = getContext();
+		LinearLayout body = page("Dashboard apps");
+		LinkedHashSet<String> ids = dashApps(host);
+		for (String id : ids) {
+			App a = installed(c, id);
+			LinearLayout r = listRow(body);
+			if (a != null) {
+				ImageView icon = new ImageView(c);
+				icon.setImageDrawable(a.icon);
+				LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
+				lp.rightMargin = dp(c, 12);
+				r.addView(icon, lp);
+			}
+			CharSequence label = a == null ? "App not installed" : a.label;
+			r.addView(text(c, label, 16.5f, a == null ? MUTED : TEXT), new LinearLayout.LayoutParams(0, WRAP, 1));
+			TextView remove = big("×", () -> {
+				ids.remove(id);
+				save(prefs.edit().putString(PREF_DASH_APPS, String.join(",", ids)));
+				render();
+			});
+			remove.setTextSize(26);
+			remove.setContentDescription("Remove " + label);
+			r.addView(remove, dp(c, 52), dp(c, 52));
+		}
+		TextView add = big("Add app", () -> chooseApp("Add a dashboard app", ids, pkg -> {
+			ids.add(pkg);
+			save(prefs.edit().putString(PREF_DASH_APPS, String.join(",", ids)));
+		}));
+		XfProjMenuIcon plus = new XfProjMenuIcon("plus", BLUE);
+		plus.setBounds(0, 0, dp(c, 24), dp(c, 24));
+		add.setCompoundDrawablesRelative(plus, null, null, null);
+		add.setCompoundDrawablePadding(dp(c, 8));
+		body.addView(add, WRAP, dp(c, 52));
+	}
+
+	/** The menu's items (Menu & Back → Menu items): on / off and their order within a group. */
+	private void menuItemsPage() {
+		Context c = getContext();
+		LinearLayout body = page("Menu items");
+		for (int i = 0; i < order.size(); i++) {
+			String id = order.get(i);
+			String label = LABELS[Arrays.asList(MENU_ITEMS).indexOf(id)];
+			LinearLayout r = listRow(body);
+			if (i == 0) {
+				// Back is always in the menu: plain text, no switch or arrows (ux audit SS3).
+				r.addView(text(c, label + " · always shown", 16.5f, MUTED), new LinearLayout.LayoutParams(0, WRAP, 1));
+				continue;
+			}
+			Switch toggle = new Switch(c);
+			int[][] states = {{android.R.attr.state_checked}, {}};
+			toggle.setThumbTintList(new ColorStateList(states, new int[]{ORANGE, MUTED}));
+			toggle.setTrackTintList(new ColorStateList(states, new int[]{0x88f97316, 0x44ffffff}));
+			toggle.setText(label);
+			toggle.setTextSize(16.5f);
+			toggle.setTextColor(TEXT);
+			toggle.setMinHeight(dp(c, 52));
+			toggle.setChecked(enabled.contains(id));
+			pressable(toggle, R_CONTROL);
+			r.addView(toggle, new LinearLayout.LayoutParams(0, WRAP, 1));
+			toggle.setOnCheckedChangeListener((b, on) -> {
+				if (on) enabled.add(id);
+				else enabled.remove(id);
+				saveMenu();
+				render();
+			});
+			for (int delta : new int[]{-1, 1}) {
+				int next = i + delta;
+				// Skip hidden items: every enabled arrow changes the stored, visible order.
+				while (next > 0 && next < order.size() && !enabled.contains(order.get(next))) next += delta;
+				int from = i, to = next;
+				TextView arrow = big(delta < 0 ? "↑" : "↓", () -> {
+					Collections.swap(order, from, to);
+					saveMenu();
+					render();
+				});
+				arrow.setContentDescription("Move " + label + (delta < 0 ? " up" : " down"));
+				arrow.setEnabled(enabled.contains(id) && to >= 0 && to < order.size() &&
+						menuGroup(id) == menuGroup(order.get(to)));
+				arrow.setAlpha(arrow.isEnabled() ? 1f : .35f);
+				LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(c, 52), dp(c, 52));
+				lp.leftMargin = dp(c, 10);
+				r.addView(arrow, lp);
+			}
+		}
+	}
+
+	private static int menuGroup(String id) {
+		return switch (id) {
+			case "back" -> 0; // Fixed footer action; always first in settings.
+			case "dashboard" -> 1;
+			case "youtube", "web" -> 2;
+			case "history", "bookmarks" -> 3; // Share a single row.
+			case "phone", "recent" -> 4;
+			default -> 5; // Settings gear.
+		};
+	}
+
+	private void saveMenu() {
+		List<String> ids = new ArrayList<>(order);
+		ids.retainAll(enabled);
+		save(prefs.edit().putString(PREF_MENU_ITEMS, String.join(",", ids)));
+	}
+
+	/** The app grid (a side app, a dashboard app): a page of its own; a tap chooses and goes back. */
+	private void chooseApp(String heading, Set<String> excluded, Consumer<String> choose) {
+		open(() -> {
+			Context c = getContext();
+			PackageManager pm = c.getPackageManager();
+			Set<String> seen = new HashSet<>(excluded);
+			seen.add(c.getPackageName());
+			List<ResolveInfo> apps = new ArrayList<>();
+			Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+			for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
+				if (r.activityInfo == null) continue;
+				String pkg = r.activityInfo.packageName;
+				if (!pkg.startsWith("com.google.android.apps.automotive.") && seen.add(pkg)) apps.add(r);
+			}
+			apps.sort(new ResolveInfo.DisplayNameComparator(pm));
+			LinearLayout column = column(c);
+			column.setPadding(dp(c, 24), dp(c, 18), dp(c, 24), 0);
+			pane.addView(column, FULL, FULL);
+			column.addView(heading(heading), FULL, WRAP);
+			if (apps.isEmpty()) {
+				column.addView(text(c, "No apps to add", T_BODY, MUTED), FULL, WRAP);
+				return;
+			}
+			GridView grid = new GridView(c);
+			grid.setNumColumns(GridView.AUTO_FIT);
+			grid.setColumnWidth(dp(c, 130));
+			grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+			grid.setAdapter(new BaseAdapter() {
+				@Override public int getCount() { return apps.size(); }
+				@Override public ResolveInfo getItem(int i) { return apps.get(i); }
+				@Override public long getItemId(int i) { return i; }
+				@Override public View getView(int i, View convert, ViewGroup parent) {
+					TextView item = (TextView) convert;
+					if (item == null) {
+						item = text(c, "", T_BODY, TEXT);
+						item.setGravity(Gravity.CENTER);
+						item.setPadding(dp(c, 4), dp(c, 8), dp(c, 4), dp(c, 8));
+						item.setMinHeight(dp(c, 96));
+						item.setMaxLines(2);
+						// GridView sets the item's pressed state: ripple + press scale + focus radius.
+						pressable(item, R_CONTROL);
+					}
+					ResolveInfo a = getItem(i);
+					item.setText(a.loadLabel(pm));
+					Drawable icon = a.loadIcon(pm);
+					icon.setBounds(0, 0, dp(c, 40), dp(c, 40));
+					item.setCompoundDrawables(null, icon, null, null);
+					return item;
+				}
+			});
+			grid.setOnItemClickListener((g, v, position, id) -> {
+				choose.accept(apps.get(position).activityInfo.packageName);
+				back();
+			});
+			column.addView(grid, new LinearLayout.LayoutParams(FULL, 0, 1));
+		});
+	}
+
+	// ------------------------------------------------------------------ rows and controls
+
+	private void save(SharedPreferences.Editor editor) {
+		editor.apply();
+		host.onSettingsChanged();
+	}
+
+	/** The index of the value in {@code values} closest to {@code v}. */
+	static int nearest(int[] values, int v) {
+		int best = 0;
+		for (int i = 1; i < values.length; i++) {
+			if (Math.abs(values[i] - v) < Math.abs(values[best] - v)) best = i;
+		}
+		return best;
+	}
+
+	/** A row (.crow): the title (and a line under it) on the left, control on the right; returns the row. */
+	private Row row(LinearLayout body, String title, @Nullable String sub, View control) {
+		Context c = getContext();
+		Row r = new Row(c);
+		LinearLayout text = column(c);
+		text.addView(text(c, title, 16.5f, TEXT), FULL, WRAP);
+		TextView s = text(c, sub == null ? "" : sub, 13.5f, SUB);
+		s.setMaxLines(2);
+		s.setVisibility(sub == null || sub.isEmpty() ? GONE : VISIBLE);
+		text.addView(s, FULL, WRAP);
+		r.addView(text);
+		r.addView(control);
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(FULL, WRAP);
+		lp.bottomMargin = dp(c, 10);
+		body.addView(r, lp);
+		return r;
+	}
+
+	/** The line under a row's title, from its control's value (stepper) view. */
+	private static TextView subtitleOf(View control) {
+		View v = control;
+		while (!(v instanceof Row)) v = (View) v.getParent();
+		return (TextView) ((ViewGroup) ((Row) v).getChildAt(0)).getChildAt(1);
+	}
+
+	/** A plain list row (the dashboard apps, the menu items) in the rows' look. */
+	private LinearLayout listRow(LinearLayout body) {
+		Context c = getContext();
+		LinearLayout r = new LinearLayout(c);
+		r.setGravity(Gravity.CENTER_VERTICAL);
+		r.setMinimumHeight(dp(c, 72));
+		r.setPadding(dp(c, 16), dp(c, 10), dp(c, 16), dp(c, 10));
+		r.setBackground(shape(c, ROW, 16, HAIR));
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(FULL, WRAP);
+		lp.bottomMargin = dp(c, 10);
+		body.addView(r, lp);
+		return r;
+	}
+
+	/** Segmented choices (.seg): 48 dp segments, the chosen one orange; returns the row. */
+	private View choices(LinearLayout body, String title, @Nullable String sub, String[] labels, int selected,
+			IntConsumer changed) {
+		Context c = getContext();
+		LinearLayout seg = new LinearLayout(c);
+		int pad = dp(c, 3);
+		seg.setPadding(pad, pad, pad, pad);
+		seg.setBackground(shape(c, SEG, 12, 0));
+		for (int i = 0; i < labels.length; i++) {
+			int index = i;
+			TextView b = text(c, labels[i], 14.5f, TAB_TEXT);
+			b.setGravity(Gravity.CENTER);
+			b.setSingleLine(true);
+			b.setIncludeFontPadding(false);
+			b.setMinWidth(dp(c, 74));
+			b.setPadding(dp(c, 12), 0, dp(c, 12), 0);
+			b.setFocusable(true);
+			b.setOnClickListener(v -> {
+				if (seg.getChildAt(index).isSelected()) return;
+				select(seg, index, title);
+				changed.accept(index);
+			});
+			pressable(b, 10);
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, dp(c, 48));
+			if (i > 0) lp.leftMargin = pad;
+			seg.addView(b, lp);
+		}
+		select(seg, Math.max(0, Math.min(labels.length - 1, selected)), title);
+		return row(body, title, sub, seg);
+	}
+
+	private void select(LinearLayout seg, int index, String title) {
+		for (int i = 0; i < seg.getChildCount(); i++) {
+			TextView v = (TextView) seg.getChildAt(i);
+			boolean on = i == index;
+			v.setSelected(on);
+			v.setTextColor(on ? ON_TEXT : TAB_TEXT);
+			v.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+			v.setBackground(on ? shape(getContext(), ORANGE, 10, 0) : null);
+			v.setContentDescription(title + ": " + v.getText() + (on ? ", selected" : ""));
+		}
+	}
+
+	/** A −/+ stepper (.cstep) with 52 dp buttons; value shows its text. Returns the value view. */
+	private TextView stepper(LinearLayout body, String title, @Nullable String sub, Supplier<String> value,
+			IntConsumer step) {
+		return stepper(body, title, sub, value, step, dir -> true);
+	}
+
+	private TextView stepper(LinearLayout body, String title, @Nullable String sub, Supplier<String> value,
+			IntConsumer step, IntPredicate can) {
+		Context c = getContext();
+		LinearLayout r = new LinearLayout(c);
+		r.setGravity(Gravity.CENTER_VERTICAL);
+		TextView shown = text(c, "", 18, ORANGE_SOFT);
+		shown.setGravity(Gravity.CENTER);
+		shown.setMinWidth(dp(c, 84));
+		TextView minus = big("−", null), plus = big("+", null);
+		Runnable refresh = () -> {
+			shown.setText(value.get());
+			shown.setContentDescription(title + " " + shown.getText());
+			for (TextView b : new TextView[]{minus, plus}) {
+				boolean on = can.test(b == minus ? -1 : 1);
+				b.setEnabled(on);
+				b.setAlpha(on ? 1f : .35f);
+			}
+		};
+		minus.setOnClickListener(v -> {
+			step.accept(-1);
+			refresh.run();
+		});
+		plus.setOnClickListener(v -> {
+			step.accept(1);
+			refresh.run();
+		});
+		minus.setContentDescription("Less " + title);
+		plus.setContentDescription("More " + title);
+		minus.setTextSize(22);
+		plus.setTextSize(22);
+		r.addView(minus, dp(c, 52), dp(c, 52));
+		LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(WRAP, WRAP);
+		vp.leftMargin = vp.rightMargin = dp(c, 10);
+		r.addView(shown, vp);
+		r.addView(plus, dp(c, 52), dp(c, 52));
+		row(body, title, sub, r);
+		refresh.run();
+		return shown;
+	}
+
+	/** A 52 dp button (.big): a stepper's −/+, "Edit ›", the side app. */
+	private TextView big(String label, @Nullable Runnable action) {
+		Context c = getContext();
+		TextView b = text(c, label, 15, TEXT);
+		b.setGravity(Gravity.CENTER);
+		b.setSingleLine(true);
+		b.setIncludeFontPadding(false);
+		b.setMinWidth(dp(c, 52));
+		b.setMinHeight(dp(c, 52));
+		b.setPadding(dp(c, 18), 0, dp(c, 18), 0);
+		b.setBackground(shape(c, 0x10ffffff, 12, 0x22ffffff));
+		b.setFocusable(true);
+		if (action != null) b.setOnClickListener(v -> action.run());
+		pressable(b, 12);
+		return b;
+	}
+
+	/**
+	 * A row's layout: the text column beside the control, or the control under the text when both don't fit
+	 * (a narrow car screen, a long segmented choice). At least 72 dp tall.
+	 */
+	@VisibleForTesting
+	static final class Row extends ViewGroup {
+		private boolean stacked;
+
+		Row(Context c) {
+			super(c);
+			setMinimumHeight(dp(c, 72));
+			setPadding(dp(c, 16), dp(c, 10), dp(c, 16), dp(c, 10));
+			setBackground(shape(c, ROW, 16, HAIR));
+		}
+
+		boolean isStacked() {
+			return stacked;
+		}
+
+		@Override
+		protected void onMeasure(int w, int h) {
+			Context c = getContext();
+			int width = MeasureSpec.getSize(w);
+			int inner = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+			int gap = dp(c, 16);
+			View text = getChildAt(0), control = getChildAt(1);
+			control.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.AT_MOST),
+					MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+			int cw = control.getMeasuredWidth();
+			stacked = inner - cw - gap < dp(c, 150);
+			int tw = stacked ? inner : inner - cw - gap;
+			text.measure(MeasureSpec.makeMeasureSpec(tw, MeasureSpec.EXACTLY),
+					MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+			int content = stacked ? text.getMeasuredHeight() + dp(c, 8) + control.getMeasuredHeight() :
+					Math.max(text.getMeasuredHeight(), control.getMeasuredHeight());
+			setMeasuredDimension(width, Math.max(getMinimumHeight(), content + getPaddingTop() + getPaddingBottom()));
+		}
+
+		@Override
+		protected void onLayout(boolean changed, int l, int t, int r, int b) {
+			View text = getChildAt(0), control = getChildAt(1);
+			int left = getPaddingLeft(), right = r - l - getPaddingRight(), h = b - t;
+			int tw = text.getMeasuredWidth(), th = text.getMeasuredHeight();
+			int cw = control.getMeasuredWidth(), ch = control.getMeasuredHeight();
+			boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+			if (stacked) {
+				int top = (h - th - dp(getContext(), 8) - ch) / 2;
+				text.layout(left, top, left + tw, top + th);
+				int cl = rtl ? right - cw : left;
+				int ct = top + th + dp(getContext(), 8);
+				control.layout(cl, ct, cl + cw, ct + ch);
+			} else {
+				int tl = rtl ? right - tw : left, cl = rtl ? left : right - cw;
+				text.layout(tl, (h - th) / 2, tl + tw, (h - th) / 2 + th);
+				control.layout(cl, (h - ch) / 2, cl + cw, (h - ch) / 2 + ch);
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ stores
+
+	@Nullable
+	private static PreferenceStore findYoutubeStore() {
+		try {
+			FermataAddon a = FermataApplication.get().getAddonManager().getAddon(XfConfig.YOUTUBE_ADDON_CLASS);
+			return a instanceof PreferenceStore s ? s : null;
+		} catch (Throwable unavailable) {
+			return null;
+		}
+	}
+
+	@Nullable
+	private static PreferenceStore findAppStore() {
+		try {
+			return MainActivityPrefs.get();
+		} catch (Throwable unavailable) {
+			return null;
+		}
+	}
+}

@@ -74,6 +74,10 @@ public class FermataApplication extends NetSplitCompatApp {
 			} catch (Throwable ignored) {
 				// AutoCarAppsBackend will be implemented in Task 6; safe reflection fallback
 			}
+			// A process restart has no boot or update broadcast: queue the start on the next Wi-Fi from here too.
+			// Kept inline (deterministic with the install above): one or two quick job-scheduler calls, and only
+			// when paired; the rest returns on a pref read.
+			me.aap.fermata.ui.carapps.CarAppsFeature.onAppStart(this);
 		}
 		diagnostics.recordEssential("application", "application_initialized",
 				DiagnosticPriority.STATE, null, null);

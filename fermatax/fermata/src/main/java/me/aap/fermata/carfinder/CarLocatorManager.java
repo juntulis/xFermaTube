@@ -310,8 +310,7 @@ public final class CarLocatorManager {
 
 		CarFinderPrefs.saveParkingLocation(app, parkedLoc);
 		Log.i("CarFinder: Successfully committed immediate T0 parking anchor (source=", triggerSource,
-				", conf=", result.confidenceLevel, "): lat=", result.latitude, ", lng=", result.longitude,
-				" unc=", result.uncertainty);
+				", conf=", result.confidenceLevel, ", unc=", result.uncertainty, ")");
 
 		if (CarFinderPrefs.isNotifOnDisconnectEnabled(app)) {
 			showParkingReminderNotification(app, parkedLoc);

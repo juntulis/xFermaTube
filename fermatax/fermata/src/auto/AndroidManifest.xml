@@ -5,9 +5,21 @@
 	tools:ignore="MissingLeanbackSupport">
 
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- xFermaTube (YouTube only): DISABLE_KEYGUARD, RECEIVE_BOOT_COMPLETED,
-         FOREGROUND_SERVICE_MEDIA_PROJECTION, WRITE_SECURE_SETTINGS and MANAGE_EXTERNAL_STORAGE are
-         not requested: mirror, car apps over ADB and local files are not reachable in this build. -->
+    <!-- xFermaTube (YouTube only): DISABLE_KEYGUARD, FOREGROUND_SERVICE_MEDIA_PROJECTION and
+         MANAGE_EXTERNAL_STORAGE are not requested: mirror (MirrorService is disabled) and local files are
+         not reachable in this build, and PhoneDimActivity only asks the user to unlock
+         (requestDismissKeyguard, no permission). -->
+    <!-- xFermaTube: "Car sound and Waze" without root. Never asked for in a prompt: the pairing runs
+         "pm grant <app> android.permission.WRITE_SECURE_SETTINGS" through the app's own Wireless debugging
+         (AdbPairing, ServerStarter.withGrant), and Android grants only a permission the app declares.
+         With it the app turns wireless/USB debugging on to start the helper and then gives the user's
+         setting back (AdbRecoveryJob). -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- xFermaTube: after a reboot AdbRecoveryReceiver queues the helper start for the next Wi-Fi; it does
+         nothing unless the phone is paired. BOOT_COMPLETED is not delivered without this. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- xFermaTube: "Fix install source" asks the phone's installer to install the app's own APK
          again. The phone's installer refuses a request from an app that does not declare this, and
          the user has to allow it for the app ("Install unknown apps"). Nothing else is installed. -->
@@ -147,6 +159,19 @@
             android:exported="true"
             android:launchMode="singleInstance" />
 
+        <!-- xFermaTube Projection mode: the car UI (MainCarActivity, hosted like Android Auto
+             hosts it) on the projection's virtual display. -->
+        <service
+            android:name="me.aap.fermata.projection.ProjectionService"
+            tools:node="merge">
+            <meta-data
+                android:name="me.aap.fermata.projection.UI"
+                android:value="me.app.fermatax.auto.XfProjectionUi" />
+            <meta-data
+                android:name="me.aap.fermata.projection.AUDIO"
+                android:value="me.app.fermatax.auto.carapps.XfPhoneSound" />
+        </service>
+
         <activity
             android:name="me.app.fermatax.auto.LauncherActivity"
             android:configChanges="colorMode|keyboard|keyboardHidden|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
@@ -199,6 +224,14 @@
 
         <service
             android:name="me.app.fermatax.auto.carapps.adb.AdbRecoveryJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- xFermaTube: about once a day, on Wi-Fi, one short loopback ADB connection with the app's key, so
+             Android does not revoke it after 7 days without one (adb_allowed_connection_time). Periodic and
+             persisted (RECEIVE_BOOT_COMPLETED above); nothing runs unless the phone is paired. -->
+        <service
+            android:name="me.app.fermatax.auto.carapps.adb.AdbKeepAliveJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 

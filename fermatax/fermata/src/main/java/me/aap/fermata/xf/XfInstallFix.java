@@ -11,6 +11,7 @@ import java.io.File;
 import me.aap.fermata.BuildConfig;
 import me.aap.fermata.R;
 import me.aap.fermata.ui.activity.MainActivityDelegate;
+import me.aap.fermata.ui.carapps.RootProbe;
 import me.aap.utils.log.Log;
 
 /**
@@ -50,6 +51,8 @@ public final class XfInstallFix {
 	private static final String SHELL_FAILED = "shellFailed";
 	/** lastUpdateTime of the install for which the user answered "Not now". */
 	private static final String SKIPPED = "skipped";
+	/** The install-fix ADB key should be gone but could not be deleted: tried again on the next start. */
+	private static final String FORGET_KEY = "forgetKey";
 	private static final long RESULT_WINDOW_MS = 15 * 60 * 1000L;
 	/** A reinstall started by this process is still running: the startup check must not judge it. */
 	private static volatile boolean running;
@@ -186,8 +189,12 @@ public final class XfInstallFix {
 	/**
 	 * Called when the app is opened on the phone. Shows the result of a reinstall that has just
 	 * happened, or offers the fix when the install record is wrong. Returns true if a dialog was shown.
+	 *
+	 * @param skipOffer the guided car setup opens at this start and has the same "Fix" row: the plain "Fix now"
+	 *                  question is not asked (nor remembered as answered), so the setup opens in the same launch.
+	 *                  The result of a reinstall that has just happened is still shown.
 	 */
-	public static boolean checkAtStartup(MainActivityDelegate a) {
+	public static boolean checkAtStartup(MainActivityDelegate a, boolean skipOffer) {
 		if (!XfConfig.YOUTUBE_ONLY || a.isCarActivity() || running) return false;
 		try {
 			Context ctx = a.getContext();
@@ -196,11 +203,8 @@ public final class XfInstallFix {
 			boolean fixed = verdict == Verdict.GOOD;
 			long updated = updated(ctx);
 			long started = sp.getLong(STARTED, 0);
-			// With a good install record the app needs no ADB access, whenever it is opened
-			if (fixed) {
-				forgetAdbKey(ctx);
-				if (simpleFailed(ctx) || shellFailed(ctx)) resetFailed(ctx);
-			}
+			if (fixed && (simpleFailed(ctx) || shellFailed(ctx))) resetFailed(ctx);
+			if (started == 0) forgetFixKeyIfUnused(ctx, verdict, 0, false); // only a delete that failed before
 
 			if (started != 0) {
 				long startedUpdated = sp.getLong(STARTED_UPDATED, updated);
@@ -209,6 +213,7 @@ public final class XfInstallFix {
 				// Reinstalled, and the record is still wrong: that way does not work on this phone.
 				// Remembered however late the app is opened again, so that the next try takes the other way.
 				boolean reinstalled = (updated != 0) && (updated != startedUpdated);
+				forgetFixKeyIfUnused(ctx, verdict, way, reinstalled);
 				boolean ignored = reinstalled && (verdict == Verdict.BAD) && (way != 0);
 				if (ignored) sp.edit().putBoolean((way == WAY_SHELL) ? SHELL_FAILED : SIMPLE_FAILED, true).apply();
 				long age = System.currentTimeMillis() - started;
@@ -228,19 +233,31 @@ public final class XfInstallFix {
 				}
 			}
 
-			if ((verdict != Verdict.BAD) || !available(ctx)) return false;
-			if (sp.getLong(SKIPPED, 0) == updated) return false;
+			if (!shouldOffer(verdict, available(ctx), sp.getLong(SKIPPED, 0) == updated, skipOffer,
+					XfCarMode.available(ctx) && XfCarMode.isProjection(ctx))) {
+				return false;
+			}
 			String from = installer(ctx);
 			String by = initiator(ctx);
 			a.getHandler().post(() -> show(a, R.string.xf_fix_ask_title,
 					ctx.getString(R.string.xf_fix_ask, (from == null) ? "none" : from, (by == null) ? "none" : by),
 					R.string.xf_fix_now, () -> open(ctx),
-					R.string.xf_mic_later, () -> sp.edit().putLong(SKIPPED, updated).apply()));
+					R.string.xf_not_now, () -> sp.edit().putLong(SKIPPED, updated).apply()));
 			return true;
 		} catch (Exception ex) {
 			Log.e(ex, "Install source check failed");
 			return false;
 		}
+	}
+
+	/**
+	 * The plain "Fix now" question at start: only for a known bad record the app can fix, not after "Not now" for this
+	 * install, not when the guided setup opens instead (skipOffer), and not in xFermaTube Projection, which does not
+	 * go through Android Auto (the fix stays in Settings and comes back with the Android Auto mode).
+	 */
+	static boolean shouldOffer(Verdict verdict, boolean available, boolean answeredForThisInstall, boolean skipOffer,
+			boolean projection) {
+		return (verdict == Verdict.BAD) && available && !answeredForThisInstall && !skipOffer && !projection;
 	}
 
 	private static void show(MainActivityDelegate a, int title, String message, int positive,
@@ -259,13 +276,51 @@ public final class XfInstallFix {
 		}
 	}
 
-	/** After the fix the app needs no ADB access: drop the key that Wireless debugging was paired with. */
-	private static void forgetAdbKey(Context ctx) {
+	/**
+	 * The shell way pairs the app with Wireless debugging only to start the reinstall. Once that reinstall has given a
+	 * good record, the key is no longer needed for it, so it is dropped. The same key (files/adb/identity, LocalAdb) is
+	 * also what "Car sound and Waze" starts its helper with: while that is paired the key is kept, otherwise the
+	 * helper would ask for the 6-digit pairing again. A good record alone, on an ordinary start, never drops it.
+	 * Returns true when the key was deleted.
+	 */
+	static boolean forgetFixKeyIfUnused(Context ctx, Verdict verdict, int way, boolean reinstalled) {
+		SharedPreferences sp = prefs(ctx);
+		boolean pending = sp.getBoolean(FORGET_KEY, false);
+		if (!pending && !shouldForgetFixKey(verdict, way, reinstalled, false)) return false;
+		// Paired for "Car sound and Waze" in the meantime: the key is in use, never drop it
+		if (helperPaired(ctx)) {
+			if (pending) sp.edit().remove(FORGET_KEY).apply();
+			return false;
+		}
+		boolean deleted = false;
+		boolean gone = false;
 		try {
 			File key = new File(new File(ctx.getFilesDir(), "adb"), "identity");
-			if (key.isFile() && !key.delete()) Log.w("Failed to delete the ADB key");
+			deleted = key.isFile() && key.delete();
+			gone = deleted || !key.exists();
+			if (!gone) Log.w("Failed to delete the ADB key");
 		} catch (RuntimeException ex) {
 			Log.e(ex, "Failed to delete the ADB key");
+		}
+		if (gone) {
+			if (pending) sp.edit().remove(FORGET_KEY).apply();
+		} else if (!pending) {
+			sp.edit().putBoolean(FORGET_KEY, true).apply(); // tried again on the next start
+		}
+		return deleted;
+	}
+
+	static boolean shouldForgetFixKey(Verdict verdict, int way, boolean reinstalled, boolean helperPaired) {
+		return (verdict == Verdict.GOOD) && (way == WAY_SHELL) && reinstalled && !helperPaired;
+	}
+
+	/** "Car sound and Waze" is paired over the app's own ADB (RootProbe.recordAdbPaired). */
+	private static boolean helperPaired(Context ctx) {
+		try {
+			return ctx.getApplicationContext().getSharedPreferences("fermata", Context.MODE_PRIVATE)
+					.getBoolean(RootProbe.PREF_ADB_PAIRED, false);
+		} catch (RuntimeException ex) {
+			return true; // unknown: keep the key
 		}
 	}
 }

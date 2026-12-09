@@ -17,6 +17,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityEvent;
@@ -32,6 +33,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import me.aap.fermata.R;
+import me.aap.fermata.auto.AutomotiveConnectionState;
 import me.aap.fermata.ui.activity.MainActivityDelegate;
 import me.aap.fermata.ui.glass.theme.GlassDimensions;
 import me.aap.fermata.ui.glass.theme.GlassDrawables;
@@ -70,6 +72,11 @@ public class GlassNavigationRailView extends FrameLayout {
     private FrameLayout grabberHandle;
     private FrameLayout innerGrabberPill;
     private ImageView ivLauncher;
+    // xFermata: greitas Atgal rankenėlės apačioje (tik automobilyje); -1 – jo nėra
+    private static final int XF_BACK_HIT_DP = 64;
+    private int xfBackTop = -1;
+    private FrameLayout xfBackPill;
+    private ImageView xfBackIcon;
     private View[] actionButtons;
     private int[][] xfGroups;    // xFermata: the button groups (indexes of actionButtons), a line is drawn between them
     private android.graphics.Paint xfLinePaint;
@@ -91,6 +98,8 @@ public class GlassNavigationRailView extends FrameLayout {
 
     private boolean isOpen = false;
     private boolean fullscreenHidden = false;
+	private int requestedVisibility = getVisibility();
+	private final ViewTreeObserver.OnGlobalLayoutListener projectionLayout = this::applyProjectionVisibility;
     private View previouslyFocusedView = null;
     private Runnable pendingFocusRunnable = null;
     private ValueAnimator activeAnimator = null;
@@ -178,9 +187,13 @@ public class GlassNavigationRailView extends FrameLayout {
         int hitHeight = GlassDimensions.dpToPx(context, 104);
         int visualWidth = GlassDimensions.dpToPx(context, 44);
         int visualHeight = GlassDimensions.dpToPx(context, 88);
+        // xFermata: automobilyje po rankenėle – greitas Atgal (nereikia kaskart išskleisti juostos)
+        boolean xfBack = isCar && me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY;
+        xfBackTop = xfBack ? hitHeight : -1;
 
         grabberHandle = new FrameLayout(context);
-        LayoutParams handleLp = new LayoutParams(hitWidth, hitHeight);
+        LayoutParams handleLp = new LayoutParams(hitWidth,
+                hitHeight + (xfBack ? GlassDimensions.dpToPx(context, XF_BACK_HIT_DP) : 0));
         handleLp.gravity = (isRight ? Gravity.END : Gravity.START) | Gravity.TOP;
         grabberHandle.setLayoutParams(handleLp);
         grabberHandle.setFocusable(true);
@@ -188,7 +201,8 @@ public class GlassNavigationRailView extends FrameLayout {
 
         innerGrabberPill = new FrameLayout(context);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(visualWidth, visualHeight);
-        pillLp.gravity = (isRight ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL;
+        pillLp.gravity = (isRight ? Gravity.END : Gravity.START) | Gravity.TOP;
+        pillLp.topMargin = (hitHeight - visualHeight) / 2;
         innerGrabberPill.setLayoutParams(pillLp);
         innerGrabberPill.setBackground(GlassDrawables.createGlassGrabberSemicircleDrawable(context, 44f, isNight, isRight));
         innerGrabberPill.setElevation(GlassDimensions.dpToPx(context, 18));
@@ -214,6 +228,7 @@ public class GlassNavigationRailView extends FrameLayout {
         innerGrabberPill.addView(ivLauncher);
 
         grabberHandle.addView(innerGrabberPill);
+        if (xfBack) xfAddBackPill(context, visualWidth);
         grabberHandle.setOnClickListener(v -> expand());
         grabberHandle.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
@@ -280,6 +295,8 @@ public class GlassNavigationRailView extends FrameLayout {
                         ratio = Math.max(0f, Math.min(1f, ratio));
                         saveYRatio(ratio);
                         isDragging = false;
+                    } else if ((xfBackTop >= 0) && (event.getY() >= xfBackTop)) {
+                        xfGoBack();
                     } else {
                         v.performClick();
                     }
@@ -296,6 +313,48 @@ public class GlassNavigationRailView extends FrameLayout {
 
         buildActionButtons(context);
         post(this::wakeGrabber);
+    }
+
+    /**
+     * xFermata: ← rankenėlės apačioje, kad Atgal būtų vienu paspaudimu (GitHub pasiūlymas).
+     * Ji yra rankenėlės dalis, todėl kartu juda tempiant, blėsta ir slepiasi. Paspaudimą apdoroja
+     * rankenėlės lietimo klausytojas (pagal aukštį), tad tempti galima ir už ←.
+     */
+    private void xfAddBackPill(Context context, int visualWidth) {
+        int gravity = (isRight ? Gravity.END : Gravity.START);
+        xfBackPill = new FrameLayout(context);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(visualWidth,
+                GlassDimensions.dpToPx(context, XF_BACK_HIT_DP - 8));
+        lp.gravity = gravity | Gravity.TOP;
+        lp.topMargin = xfBackTop + GlassDimensions.dpToPx(context, 4);
+        xfBackPill.setLayoutParams(lp);
+        xfBackPill.setBackground(GlassDrawables.createGlassGrabberSemicircleDrawable(context, 28f, isNight, isRight));
+        xfBackPill.setElevation(GlassDimensions.dpToPx(context, 18));
+        xfBackPill.setContentDescription(safeGetString(context, R.string.xf_back, "Back"));
+        // Sukamajam valdikliui: fokusuojamas, bet ne spaudžiamas lietimu (lietimą gauna rankenėlė)
+        xfBackPill.setFocusable(true);
+        xfBackPill.setOnKeyListener((v, keyCode, event) -> {
+            if ((event.getAction() == KeyEvent.ACTION_DOWN) && (event.getRepeatCount() == 0) &&
+                    ((keyCode == KeyEvent.KEYCODE_DPAD_CENTER) || (keyCode == KeyEvent.KEYCODE_ENTER))) {
+                xfGoBack();
+                return true;
+            }
+            return false;
+        });
+        xfBackIcon = new ImageView(context);
+        int iconPx = GlassDimensions.dpToPx(context, 24);
+        xfBackIcon.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
+        xfBackIcon.setImageResource(R.drawable.ic_arrow_back);
+        xfBackIcon.setColorFilter(colors.getTextPrimary());
+        xfBackPill.addView(xfBackIcon);
+        grabberHandle.addView(xfBackPill);
+    }
+
+    /** Atgal puslapyje (YouTube, naršyklė), kitur – kaip sistemos Atgal. */
+    private void xfGoBack() {
+        if (activity == null) return;
+        if (activity.getActiveFragment() instanceof me.aap.fermata.xf.XfNavigable n) n.xfBack();
+        else activity.onBackPressed();
     }
 
     private void updateGrabberHandleAccessibility() {
@@ -327,11 +386,8 @@ public class GlassNavigationRailView extends FrameLayout {
 
         if (xf) {
             // The top bar with Back and Refresh is hidden on the car screen, so they are here.
-            actionButtons[5] = createButton(context, R.drawable.ic_arrow_back, R.string.xf_back, false, () -> {
-                if (activity == null) return;
-                if (activity.getActiveFragment() instanceof me.aap.fermata.xf.XfNavigable n) n.xfBack();
-                else activity.onBackPressed();
-            });
+            actionButtons[5] = createButton(context, R.drawable.ic_arrow_back, R.string.xf_back, false,
+                    this::xfGoBack);
             actionButtons[6] = createButton(context, R.drawable.refresh, R.string.refresh, false, () -> {
                 if ((activity != null) && (activity.getActiveFragment() instanceof me.aap.fermata.xf.XfNavigable n))
                     n.xfRefresh();
@@ -862,6 +918,7 @@ public class GlassNavigationRailView extends FrameLayout {
 
     /** Shows the grabber fully, then fades it after a pause; only on the car where it overlaps content. */
     void wakeGrabber() {
+		applyProjectionVisibility();
         if (grabberHandle == null) return;
         removeCallbacks(dimGrabber);
         grabberHandle.animate().cancel();
@@ -898,6 +955,10 @@ public class GlassNavigationRailView extends FrameLayout {
         }
         if (ivLauncher != null) {
             ivLauncher.setColorFilter(colors.getTextPrimary());
+        }
+        if (xfBackPill != null) {
+            xfBackPill.setBackground(GlassDrawables.createGlassGrabberSemicircleDrawable(getContext(), 28f, isNight, isRight));
+            xfBackIcon.setColorFilter(colors.getTextPrimary());
         }
         updateGrabberHandleAccessibility();
         buildActionButtons(getContext());
@@ -1141,8 +1202,29 @@ public class GlassNavigationRailView extends FrameLayout {
         }
     }
 
+	@Override
+	public void setVisibility(int visibility) {
+		requestedVisibility = visibility;
+		applyProjectionVisibility();
+	}
+
+	private void applyProjectionVisibility() {
+		// The Presentation supplies its own handle above both panes. Restore the host's
+		// requested visibility if this rail survives the end of projection.
+		int visibility = AutomotiveConnectionState.get().isOwnProjection() ? GONE : requestedVisibility;
+		if (getVisibility() != visibility) super.setVisibility(visibility);
+	}
+
+	@Override
+	protected void onAttachedToWindow() {
+		super.onAttachedToWindow();
+		applyProjectionVisibility();
+		getViewTreeObserver().addOnGlobalLayoutListener(projectionLayout);
+	}
+
     @Override
     protected void onDetachedFromWindow() {
+		getViewTreeObserver().removeOnGlobalLayoutListener(projectionLayout);
         super.onDetachedFromWindow();
         cancelPendingCallbacks();
         cancelAutoHide();

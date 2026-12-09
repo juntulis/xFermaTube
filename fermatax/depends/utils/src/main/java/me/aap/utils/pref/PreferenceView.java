@@ -872,8 +872,10 @@ public class PreferenceView extends ConstraintLayout {
 		ImageView iconView = getIconView();
 		TextView titleView = getTitleView();
 		TextView subtitleView = getSubtitleView();
+		// A row of text only (a note): no title, no resource 0 to look up.
+		titleView.setVisibility(((opts.ctitle == null) && (opts.title == ID_NULL)) ? GONE : VISIBLE);
 		if (opts.ctitle != null) titleView.setText(opts.ctitle);
-		else titleView.setText(opts.title);
+		else if (opts.title != ID_NULL) titleView.setText(opts.title);
 
 		if (opts.icon == ID_NULL) {
 			iconView.setVisibility(GONE);

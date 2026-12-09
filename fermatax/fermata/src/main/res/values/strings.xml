@@ -15,12 +15,7 @@
     <string name="xf_tool_cc" translatable="false">CC</string>
     <string name="xf_tool_quality" translatable="false">Quality</string>
     <string name="xf_tool_more" translatable="false">More</string>
-    <string name="xf_mic_title" translatable="false">Microphone for auto sync</string>
-    <string name="xf_mic_message" translatable="false">xFermaTube can measure how late the car plays the sound and keep the picture in sync by itself. For that it listens with the phone microphone for a few seconds while a video plays. Only loudness levels are compared on the phone: no audio is saved or sent anywhere.
-
-Android Auto cannot show this request on the car screen, so it is asked here.</string>
-    <string name="xf_mic_allow" translatable="false">Allow</string>
-    <string name="xf_mic_later" translatable="false">Not now</string>
+    <string name="xf_not_now" translatable="false">Not now</string>
     <string name="xf_account_section" translatable="false">YouTube account</string>
     <string name="xf_account_sign_in" translatable="false">Sign in to YouTube</string>
     <string name="xf_account_switch" translatable="false">YouTube account</string>
@@ -33,6 +28,48 @@ Android Auto cannot show this request on the car screen, so it is asked here.</s
     <string name="xf_overlay_pref" translatable="false">Extra help for a frozen car picture</string>
     <string name="xf_overlay_pref_on" translatable="false">On (\"Display over other apps\" is allowed). Normally not needed.</string>
     <string name="xf_overlay_pref_off" translatable="false">Off, normally not needed. Only if the car picture still freezes while the sound goes on: allow xFermaTube in \"Display over other apps\" (Samsung: \"Appear on top\").</string>
+    <string name="xf_car_mode" translatable="false">Car connection</string>
+    <string name="xf_car_mode_aa" translatable="false">Now: Android Auto (the usual way)</string>
+    <string name="xf_car_mode_proj" translatable="false">Now: xFermaTube Projection by cable (instead of Android Auto)</string>
+    <string name="xf_car_mode_proj_wireless" translatable="false">Now: xFermaTube Projection over the car\'s Wi-Fi (instead of Android Auto)</string>
+    <string name="xf_car_mode_choice_aa" translatable="false">Android Auto (the usual way)</string>
+    <string name="xf_car_mode_choice_cable" translatable="false">xFermaTube Projection by cable</string>
+    <string name="xf_car_mode_choice_wireless" translatable="false">xFermaTube Projection over the car\'s Wi-Fi (asks for Bluetooth and Nearby devices)</string>
+    <string name="xf_car_mode_use_aa" translatable="false">Use Android Auto</string>
+    <string name="xf_car_mode_use_aa_sub" translatable="false">The usual, tested way: Android Auto shows xFermaTube in the car. If the Android Auto app is off, turn it on on the next screen.</string>
+    <string name="xf_car_mode_use_proj" translatable="false">Use xFermaTube Projection</string>
+    <string name="xf_car_mode_use_proj_sub" translatable="false">Experimental: the phone drives the car screen itself, by cable or over the car\'s Wi-Fi, with the sound in the car. Turn the Android Auto app off on the next screen.</string>
+    <string name="xf_car_mode_aa_app" translatable="false">Android Auto app</string>
+    <string name="xf_car_mode_aa_app_on" translatable="false">On. Projection needs it off (it would take the car first).</string>
+    <string name="xf_car_mode_aa_app_off" translatable="false">Off. Android Auto needs it on.</string>
+    <string name="xf_car_mode_aa_app_missing" translatable="false">Not installed</string>
+    <string name="xf_car_mode_turn_aa_off" translatable="false">Projection is on. Now tap \"Disable\" for Android Auto.</string>
+    <string name="xf_car_mode_turn_aa_on" translatable="false">Android Auto mode is on. Now tap \"Enable\" for Android Auto.</string>
+    <string name="xf_touch_cal" translatable="false">Calibrate the car\'s touch screen</string>
+    <string name="xf_touch_cal_sub" translatable="false">If touches land beside your finger. With the phone connected to the car, tap here, then touch the marks on the car screen.</string>
+    <string name="xf_touch_cal_started" translatable="false">Now touch the marks on the car screen.</string>
+    <string name="xf_touch_cal_no_car" translatable="false">Connect the phone to the car first (xFermaTube Projection on the car screen).</string>
+    <string name="xf_touch_cal_clear" translatable="false">Remove the touch calibration</string>
+    <string name="xf_cert_title" translatable="false">Phone certificate</string>
+    <string name="xf_cert_none" translatable="false">Self-signed (generated). Some cars reject it.</string>
+    <string name="xf_cert_current" translatable="false">Using: %1$s</string>
+    <string name="xf_cert_import" translatable="false">Import a certificate…</string>
+    <string name="xf_cert_import_sub" translatable="false">Select both files at once: certificate.pem and private-key.pem (long-press the first, then tap the second).</string>
+    <string name="xf_cert_pick_key" translatable="false">The certificate is read. Now choose the private key file (private-key.pem).</string>
+    <string name="xf_cert_pick_cert" translatable="false">The private key is read. Now choose the certificate file (certificate.pem).</string>
+    <string name="xf_cert_import_ok" translatable="false">Certificate imported: %1$s</string>
+    <string name="xf_cert_import_failed" translatable="false">Import failed: %1$s</string>
+    <string name="xf_cert_p12_password" translatable="false">PKCS#12 password</string>
+    <string name="xf_cert_remove" translatable="false">Remove \"%1$s\"</string>
+    <string name="xf_phone_apps" translatable="false">Car sound and Waze</string>
+    <string name="xf_phone_apps_start" translatable="false">Start now</string>
+    <string name="xf_phone_apps_start_sub" translatable="false">Not running. Tap to start it now (needs Wi‑Fi). After a phone restart or an app update it also starts by itself the next time the phone is on Wi‑Fi, then keeps running without Wi‑Fi.</string>
+    <string name="xf_phone_apps_running" translatable="false">Running</string>
+    <string name="xf_phone_apps_running_sub" translatable="false">The car gets the phone\'s sound and the split screen can show Waze.</string>
+    <string name="xf_phone_apps_starting" translatable="false">Starting…</string>
+    <string name="xf_phone_apps_starting_sub" translatable="false">Starting car sound and Waze. This can take up to a minute.</string>
+    <string name="xf_phone_apps_failed_notif_title" translatable="false">Car sound and Waze could not start</string>
+    <string name="xf_phone_apps_failed_notif_text" translatable="false">Tap to fix.</string>
     <string name="xf_aa_check" translatable="false">Android Auto install check</string>
     <string name="xf_aa_check_sub" translatable="false">Shows how the app was installed. Use it when Android Auto shows only the audio entry.</string>
     <string name="xf_share" translatable="false">Share</string>
@@ -496,7 +533,7 @@ Android Auto cannot show this request on the car screen, so it is asked here.</s
     <string name="diagnostics_phone_only">Export diagnostic reports from FermataX Settings on your phone.</string>
     <string name="unlock_phone_and_grant">Unlock your phone, open FermataX and confirm screen sharing to start mirroring.</string>
     <string name="screen_capture_rejected">Screen capture request rejected.</string>
-    <string name="accessibility_dsc">The accessibility service is used by Fermata Mirror to simulate touch screen events.</string>
+    <string name="accessibility_dsc">Used by xFermaTube to control the phone screen from the car and, while you pair Phone Apps, to read the Wireless debugging pairing code from Settings so you don\'t have to type it. Nothing else is read or stored.</string>
 
     <string name="about">About</string>
     <string name="about_html"><![CDATA[<H1 align="center">FermataX</H1>

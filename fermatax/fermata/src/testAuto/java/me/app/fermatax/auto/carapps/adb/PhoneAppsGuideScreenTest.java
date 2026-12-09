@@ -46,6 +46,8 @@ public class PhoneAppsGuideScreenTest {
 	public void setUp() {
 		ctx = RuntimeEnvironment.getApplication();
 		AdbPairing.resetForTesting();
+		AdbPairing.pairingWindow = c -> new me.aap.utils.async.Promise<>();
+		AdbPairingSetup.wifiCheck = c -> true;
 		CarAppsFeature.setAdbPaired(false);
 		CarAppsFeature.setState(RootState.ABSENT);
 		store().removePref(PhoneAppsGuide.PREF_MODE);
@@ -55,6 +57,7 @@ public class PhoneAppsGuideScreenTest {
 	@After
 	public void tearDown() {
 		AdbPairing.resetForTesting();
+		AdbPairingSetup.wifiCheck = AdbPairingSetup::wifiConnected;
 		CarAppsFeature.setAdbPaired(false);
 		CarAppsFeature.setState(RootState.ABSENT);
 		store().removePref(PhoneAppsGuide.PREF_MODE);
@@ -108,6 +111,8 @@ public class PhoneAppsGuideScreenTest {
 		try {
 			AdbSetupActivity a = open(Page.SETUP);
 			View root = a.getWindow().getDecorView();
+			assertNull("no root seen: the root question waits behind Advanced", findButton(root, a.getString(R.string.car_apps_mode_root)));
+			findButton(root, a.getString(R.string.car_apps_mode_advanced)).performClick();
 			findButton(root, a.getString(R.string.car_apps_mode_root)).performClick();
 			assertNotNull(findDescribed(root, a.getString(R.string.car_apps_step_current, a.getString(R.string.car_apps_step_allow_root))));
 			assertTrue(textOf(root).contains(a.getString(R.string.car_apps_setup_root_note)));
@@ -118,6 +123,29 @@ public class PhoneAppsGuideScreenTest {
 		} finally {
 			CarAppsFeature.setBackend(saved);
 		}
+	}
+
+	/** (e) No root seen on Android 13+: one button sets it up on this phone; Choose another way shows the root question. */
+	@Test
+	public void noRootSeenOffersSetUpOnThisPhoneWithTheRootQuestionBehindAdvanced() {
+		Settings.Global.putInt(ctx.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
+		AdbSetupActivity a = open(Page.SETUP);
+		View root = a.getWindow().getDecorView();
+		assertTrue(textOf(root).contains(a.getString(R.string.car_apps_mode_this_phone_note)));
+		assertTrue("debugging stays on, said before anything is done",
+				textOf(root).contains(a.getString(R.string.car_apps_setup_debug_note)));
+		assertNull(findButton(root, a.getString(R.string.car_apps_mode_no_root)));
+		assertNotNull(findButton(root, a.getString(R.string.car_apps_mode_advanced)));
+		assertEquals("nothing posted before the tap", AdbPairing.State.IDLE, AdbPairing.state());
+
+		findButton(root, a.getString(R.string.car_apps_mode_this_phone)).performClick();
+		assertEquals(PhoneAppsGuide.Mode.NO_ROOT, PhoneAppsGuide.mode(store()));
+		assertNotNull(findButton(root, a.getString(R.string.car_apps_setup_open_dev)));
+		assertEquals(AdbPairing.State.WAITING, AdbPairing.state());
+
+		findButton(root, a.getString(R.string.car_apps_mode_change)).performClick();
+		assertNotNull("another way was asked for: the root question", findButton(root, a.getString(R.string.car_apps_mode_root)));
+		assertNotNull(findButton(root, a.getString(R.string.car_apps_mode_no_root)));
 	}
 
 	/** Android 11-12 without root: not supported; the addon is turned off and stays in Addons to turn on again. */

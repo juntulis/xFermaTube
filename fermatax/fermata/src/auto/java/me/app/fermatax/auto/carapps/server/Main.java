@@ -70,6 +70,7 @@ public class Main {
 				System.exit(3);
 			}
 			if (ping != null) watchAppPing(ping, appPackage, appUid, server);
+			watchOwnApk(server);
 
 			Looper.loop();
 		} catch (Throwable t) {
@@ -83,6 +84,42 @@ public class Main {
 			}
 			System.exit(2);
 		}
+	}
+
+	private static final long APK_CHECK_MS = 10_000;
+
+	/**
+	 * An app update removes the APK this process was loaded from (a new /data/app/~~… folder), but a debug build
+	 * keeps its version code, so the app would adopt this old server and its old code. The server ends instead,
+	 * and the app starts one from the new APK (2026-12-09: a server from 16:03 ran all evening's builds).
+	 */
+	private static void watchOwnApk(CarDisplayServerImpl server) {
+		String cp = System.getProperty("java.class.path");
+		if (cp == null || cp.isEmpty()) return;
+		java.io.File apk = new java.io.File(cp.split(":")[0]);
+		if (!apk.exists()) return; // can't see it from here: nothing to compare with
+		Thread t = new Thread(() -> {
+			while (true) {
+				try {
+					Thread.sleep(APK_CHECK_MS);
+				} catch (InterruptedException e) {
+					return;
+				}
+				if (apk.exists()) continue;
+				android.util.Log.i("CarDisplayServer", "app updated: this server's APK is gone, exiting");
+				// On the main looper, like every other release; the shutdown hook restores the panel.
+				new android.os.Handler(Looper.getMainLooper()).post(() -> {
+					try {
+						server.releaseInternal();
+					} catch (Throwable ignored) {
+					}
+					System.exit(0);
+				});
+				return;
+			}
+		}, "fermatax-apk-watch");
+		t.setDaemon(true);
+		t.start();
 	}
 
 	/** The ADB channel adds "persist": the server must not idle-exit, see CarDisplayServerImpl. */

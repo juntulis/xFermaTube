@@ -66,6 +66,20 @@ final class CarVirtualDevice {
 		return display;
 	}
 
+	/**
+	 * VirtualDevice.goToSleep / wakeUp (android16 VirtualDeviceImpl): only this device's trusted displays, by display id,
+	 * never the phone's own screen. False if this Android has neither (the caller then tries the plain display way).
+	 */
+	boolean setAwake(boolean awake) {
+		try {
+			method(device, awake ? "wakeUp" : "goToSleep").invoke(device);
+			return true;
+		} catch (Throwable t) {
+			Log.w(TAG, "VirtualDevice " + (awake ? "wakeUp" : "goToSleep") + " failed", t);
+			return false;
+		}
+	}
+
 	void close() {
 		try {
 			display.release();
@@ -140,6 +154,11 @@ final class CarVirtualDevice {
 				.newInstance(name, w, h, dpi);
 		builderClass.getMethod("setFlags", int.class).invoke(builder, flags);
 		builderClass.getMethod("setSurface", Surface.class).invoke(builder, s);
+		try {
+			builderClass.getMethod("setRequestedRefreshRate", float.class).invoke(builder, VirtualDisplays.REFRESH_HZ);
+		} catch (NoSuchMethodException ignored) {
+			// Before Android 14 the display follows the phone panel.
+		}
 		Object config = builderClass.getMethod("build").invoke(builder);
 
 		Object callback = asInterface("android.hardware.display.IVirtualDisplayCallback", new Binder());

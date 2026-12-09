@@ -537,4 +537,9 @@
     <string name="glass_signal_desc">Ampel in %1$d Metern</string>
     <string name="glass_road_data">Tempolimit- &amp; Ampeldaten</string>
     <string name="glass_road_data_sub">Lädt Kartendaten für häufig besuchte Orte über WLAN herunter. © OpenStreetMap-Mitwirkende</string>
+    <string name="speed_only_video">Nur dieses Video</string>
+    <string name="speed_only_folder">Nur dieser Ordner</string>
+    <string name="speed_scope_hint">Nicht angehakt: Diese Geschwindigkeit gilt für alle Videos</string>
+    <string name="speed_reset">Geschwindigkeit zurücksetzen</string>
+    <string name="speed_reset_hint">Normale Geschwindigkeit (1x) für alle Videos</string>
 </resources>

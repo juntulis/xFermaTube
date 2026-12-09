@@ -83,6 +83,8 @@ public final class BackNavigationPolicy {
 
 		ActivityFragment f = a.getActiveFragment();
 		if ((f != null) && f.onBackPressed()) return;
+		// xFermata car UI: Settings' root page goes back to the screen it was opened from.
+		if ((f != null) && (f.getFragmentId() == R.id.settings_fragment) && a.xfReturnFromSettings()) return;
 		// xFermata: automobilyje YouTube yra vienintelis šakninis ekranas, todėl „Atgal“ jame uždaro programą.
 		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY && (f != null) && a.isCarActivity() &&
 				(f.getFragmentId() == R.id.youtube_fragment)) {

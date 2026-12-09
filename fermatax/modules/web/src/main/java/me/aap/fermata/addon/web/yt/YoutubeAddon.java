@@ -110,6 +110,7 @@ public class YoutubeAddon extends WebBrowserAddon
 	private final YoutubeNavigationGeneration navigationGeneration =
 			new YoutubeNavigationGeneration();
 	private final YoutubeRuntime runtime = new YoutubeRuntime(this);
+	private final YoutubeContinueSource continueSource = new YoutubeContinueSource(this);
 
 	@NonNull
 	@Override
@@ -164,6 +165,7 @@ public class YoutubeAddon extends WebBrowserAddon
 				.remove("YT_RESUME_VIDEO_ID")
 				.apply();
 		reconcilePinnedItems();
+		me.aap.fermata.xf.XfContinueSource.set(continueSource);
 		if (AUTO) xfKeepOpenOnCarOff();
 		xfInstallCalibrationOffer();
 	}
@@ -362,6 +364,86 @@ public class YoutubeAddon extends WebBrowserAddon
 			o.subtitle = me.aap.fermata.R.string.xf_more_sync_sub;
 			o.icon = me.aap.fermata.R.drawable.xf_ic_tune;
 		});
+		xfAddBadgePlaceAndSignal(more);
+	}
+
+	@Override
+	public void xfOpenCamSync(MainActivityDelegate a) {
+		if ((a != null) && !a.isCarActivity()) XfCamSync.show(a, this, false);
+	}
+
+	@Override
+	public void xfContributeBadgeSettings(Context ctx, PreferenceSet set) {
+		set.addBooleanPref(o -> {
+			o.store = getPreferenceStore();
+			o.pref = XF_SYNC_BADGE;
+			o.title = R.string.xf_sync_badge;
+			o.subtitle = R.string.xf_sync_badge_sub;
+			o.icon = me.aap.fermata.R.drawable.timer;
+		});
+		xfAddBadgePlaceAndSignal(set);
+	}
+
+	@Override
+	public void xfContributeQualitySettings(Context ctx, PreferenceSet set) {
+		xfRegisterListeners();
+		set.addBooleanPref(o -> {
+			o.store = getPreferenceStore();
+			o.pref = YT_AUTO_HIGHEST_QUALITY;
+			o.title = R.string.auto_highest_video_quality;
+			o.icon = me.aap.fermata.R.drawable.xf_ic_hd;
+		});
+		// The limit applies only while the highest quality is picked (YoutubeWebView)
+		var highest = me.aap.utils.pref.PrefCondition.create(getPreferenceStore(), YT_AUTO_HIGHEST_QUALITY);
+		set.addListPref(o -> {
+			o.store = getPreferenceStore();
+			o.pref = XF_MAX_QUALITY;
+			o.title = R.string.xf_max_quality;
+			o.subtitle = R.string.xf_max_quality_sub;
+			o.formatSubtitle = true;
+			o.icon = R.drawable.video_quality;
+			o.values = new int[]{R.string.xf_max_quality_720, R.string.xf_max_quality_1080,
+					R.string.xf_max_quality_none};
+			o.visibility = highest.copy();
+		});
+	}
+
+	@Override
+	public CharSequence xfQualitySummary(Context ctx) {
+		if (!autoHighestQuality()) return ctx.getString(me.aap.fermata.R.string.xf_set_quality_auto);
+		int i = getPreferenceStore().getIntPref(XF_MAX_QUALITY);
+		int[] names = {R.string.xf_max_quality_720, R.string.xf_max_quality_1080, R.string.xf_max_quality_none};
+		String limit = ctx.getString(names[((i < 0) || (i >= names.length)) ? 1 : i]);
+		return ctx.getString(me.aap.fermata.R.string.xf_set_quality_highest, limit);
+	}
+
+	@Override
+	public void xfContributePageSettings(Context ctx, PreferenceSet set) {
+		PreferenceStore store = FermataApplication.get().getPreferenceStore();
+		ChangeableCondition visibility = me.aap.utils.pref.PrefCondition.create(store, getInfo().enabledPref);
+		super.contributeSettings(ctx, store, set, visibility);
+		xfRegisterListeners();
+		YoutubePlayerPreferences.contributeAutoFullscreenSetting(getPreferenceStore(), set, visibility);
+		if (AUTO) {
+			set.addBooleanPref(o -> {
+				o.store = getPreferenceStore();
+				o.pref = YT_SKIP_ADD;
+				o.title = R.string.try_to_skip_ad;
+				o.icon = me.aap.fermata.R.drawable.xf_ic_block;
+				o.visibility = visibility.copy();
+			});
+		}
+		YoutubeSponsorBlock.contributeSettings(getPreferenceStore(), set, visibility);
+	}
+
+	private void xfRegisterListeners() {
+		getPreferenceStore().addBroadcastListener(this);
+		MainActivityPrefs.get().addBroadcastListener(this);
+		FermataApplication.get().getPreferenceStore().addBroadcastListener(this);
+	}
+
+	/** ⏱ place (YouTube, and Web when there is one) and the sync signal. */
+	private void xfAddBadgePlaceAndSignal(PreferenceSet more) {
 		xfAddBadgePosPref(more, XF_BADGE_POS_YT, R.string.xf_badge_pos_yt);
 		if (me.aap.fermata.xf.XfConfig.WEB_PROTO)
 			xfAddBadgePosPref(more, XF_BADGE_POS_WEB, R.string.xf_badge_pos_web);
@@ -436,9 +518,7 @@ public class YoutubeAddon extends WebBrowserAddon
 	public void contributeSettings(Context ctx, PreferenceStore store, PreferenceSet set,
 																 ChangeableCondition visibility) {
 		super.contributeSettings(ctx, store, set, visibility);
-		getPreferenceStore().addBroadcastListener(this);
-		MainActivityPrefs.get().addBroadcastListener(this);
-		FermataApplication.get().getPreferenceStore().addBroadcastListener(this);
+		xfRegisterListeners();
 
 		set.addBooleanPref(o -> {
 			o.store = getPreferenceStore();
@@ -501,6 +581,8 @@ public class YoutubeAddon extends WebBrowserAddon
 
 	@Override
 	public void uninstall() {
+		if (me.aap.fermata.xf.XfContinueSource.get() == continueSource)
+			me.aap.fermata.xf.XfContinueSource.set(null);
 		stopOwnedPlayback();
 		getPreferenceStore().removeBroadcastListener(this);
 		MainActivityPrefs.get().removeBroadcastListener(this);
@@ -717,6 +799,7 @@ public class YoutubeAddon extends WebBrowserAddon
 				YoutubeItemCodec.encode(retained));
 		updatePinnedItem(merged);
 		updateCachedHistoryItem(merged);
+		if (!merged.equals(existing)) me.aap.fermata.xf.XfContinueSource.notifyChanged();
 
 		if (stored.size() == retained.size()) return;
 		List<YoutubeItem> evicted = new ArrayList<>();
@@ -785,6 +868,25 @@ public class YoutubeAddon extends WebBrowserAddon
 
 	List<YoutubeItem> getYoutubeItems() {
 		return decodePreference(YT_ITEM_HISTORY).items();
+	}
+
+	/**
+	 * xFermaTube Continue watching: the playback position (and the duration, when known) of a video
+	 * already in the history. Only the history entry changes (no Recent / pinned / cache updates),
+	 * so the periodic writes stay cheap.
+	 */
+	void storePlaybackPosition(String videoId, long positionMillis, long durationMillis) {
+		if ((videoId == null) || (positionMillis < 0L)) return;
+		YoutubeItemCodec.DecodeResult storedResult = decodePreference(YT_ITEM_HISTORY);
+		if (storedResult.isUnsupported()) return;
+		List<YoutubeItem> stored = new ArrayList<>(storedResult.items());
+		YoutubeItem existing = findYoutubeItem(stored, videoId);
+		if (existing == null) return;
+		YoutubeItem updated = existing.withPosition(positionMillis, durationMillis);
+		if (updated.equals(existing)) return;
+		stored.set(stored.indexOf(existing), updated);
+		getPreferenceStore().applyStringPref(YT_ITEM_HISTORY, YoutubeItemCodec.encode(stored));
+		me.aap.fermata.xf.XfContinueSource.notifyChanged();
 	}
 
 	private void updatePinnedItem(YoutubeItem item) {
@@ -888,8 +990,11 @@ public class YoutubeAddon extends WebBrowserAddon
 				update.thumbnailUrl();
 		long duration = (update.durationMillis() > 0L) ? update.durationMillis() :
 				existing.durationMillis();
+		// The position is only written by storePlaybackPosition: a descriptor carried around by
+		// playback (loaded with an older position) must not overwrite a newer one.
 		return new YoutubeItem(update.videoId(), update.pageUrl(), title, thumbnail, duration,
-				Math.max(existing.lastPlayedAtMillis(), update.lastPlayedAtMillis()));
+				Math.max(existing.lastPlayedAtMillis(), update.lastPlayedAtMillis()),
+				existing.positionMillis());
 	}
 
 	boolean autoHighestQualityChanged(List<Pref<?>> prefs) {

@@ -37,6 +37,11 @@ allprojects {
 }
 
 subprojects {
+    // :aap is the pure Kotlin/JVM Android Auto projection engine vendored from
+    // AARE (GPL-3). It is not an Android module, so it must not receive the
+    // Android plugins or the shared android{} configuration below.
+    if ('aap'.equals(name)) return
+
     def isDynFeature = false
 
     if ('fermata'.equals(name)) {

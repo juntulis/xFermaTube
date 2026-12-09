@@ -1,0 +1,124 @@
+package me.aap.fermata.projection.video
+
+import me.aap.fermata.projection.video.BitrateController.Companion.DOWN_COOLDOWN_MS
+import me.aap.fermata.projection.video.BitrateController.Companion.RECOVER_AFTER_MS
+import me.aap.fermata.projection.video.BitrateController.Companion.REPEAT_WINDOW_MS
+import me.aap.fermata.projection.video.BitrateController.Companion.SLOW_TICKS
+import me.aap.fermata.projection.video.BitrateController.Companion.TICK_MS
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BitrateControllerTest {
+    private val start = 8_000_000
+
+    @Test
+    fun aSingleCongestionDoesNotLowerTheRate() {
+        val c = BitrateController(start, 0)
+        assertNull(c.onCongestion(1_000))
+        assertNull(c.onCongestion(1_000 + REPEAT_WINDOW_MS + 1))
+        assertEquals(start, c.current)
+    }
+
+    @Test
+    fun repeatedCongestionStepsDownWithACooldownAndAFloor() {
+        val c = BitrateController(start, 0)
+        c.onCongestion(1_000)
+        assertEquals(5_600_000, c.onCongestion(2_000))
+        // Within the cooldown: no further step.
+        assertNull(c.onCongestion(2_000 + DOWN_COOLDOWN_MS - 1))
+        var t = 2_000L
+        repeat(20) { t += DOWN_COOLDOWN_MS; c.onCongestion(t) }
+        assertEquals(c.floor, c.current)
+        assertEquals(3_200_000, c.floor)
+    }
+
+    @Test
+    fun sustainedSlowTicksStepDownButAFewDoNot() {
+        val c = BitrateController(start, 0)
+        var t = 0L
+        repeat(SLOW_TICKS - 1) { t += TICK_MS; assertNull(c.onTick(t, true)) }
+        // A clean tick resets the count.
+        t += TICK_MS; assertNull(c.onTick(t, false))
+        repeat(SLOW_TICKS - 1) { t += TICK_MS; assertNull(c.onTick(t, true)) }
+        t += TICK_MS
+        assertEquals(5_600_000, c.onTick(t, true))
+    }
+
+    @Test
+    fun recoversSlowlyAfterACleanStretchUpToTheStart() {
+        val c = BitrateController(start, 0)
+        c.onCongestion(0)
+        c.onCongestion(1_000)
+        assertEquals(5_600_000, c.current)
+        var t = 1_000L
+        // Not before a clean stretch.
+        t += TICK_MS; assertNull(c.onTick(t, false))
+        t = 1_000 + RECOVER_AFTER_MS
+        val up = c.onTick(t, false)
+        assertEquals(6_440_000, up)
+        // The next step waits another stretch.
+        assertNull(c.onTick(t + TICK_MS, false))
+        repeat(10) { t += RECOVER_AFTER_MS; c.onTick(t, false) }
+        assertEquals(start, c.current)
+    }
+
+    @Test
+    fun thermalSevereCapsAtOnceAndCoolingRecoversGradually() {
+        val c = BitrateController(start, 0)
+        assertNull(c.onThermal(2, 0))
+        assertEquals(4_800_000, c.onThermal(3, 1_000))
+        // Hot: no recovery above the cap.
+        assertNull(c.onTick(1_000 + 2 * RECOVER_AFTER_MS, false))
+        assertNull(c.onThermal(0, 50_000))
+        val up = c.onTick(50_000 + RECOVER_AFTER_MS, false)
+        assertTrue(up != null && up > 4_800_000 && up < start)
+    }
+
+    @Test
+    fun aRefusedRateChangesNothingAndIsTriedAgain() {
+        var accept = false
+        val applied = mutableListOf<Int>()
+        val c = BitrateController(start, 0) { bps -> if (accept) applied.add(bps); accept }
+        c.onCongestion(0)
+        assertNull(c.onCongestion(1_000))
+        assertEquals(start, c.current)
+        // No cooldown started by the refused step: the next congestion retries at once.
+        accept = true
+        assertEquals(5_600_000, c.onCongestion(1_001))
+        assertEquals(listOf(5_600_000), applied)
+    }
+
+    @Test
+    fun aRefusedThermalCapIsRetriedOnTheNextTick() {
+        var accept = false
+        val c = BitrateController(start, 0) { accept }
+        assertNull(c.onThermal(3, 0))
+        assertEquals(start, c.current)
+        accept = true
+        assertEquals(4_800_000, c.onTick(TICK_MS, false))
+    }
+
+    @Test
+    fun stepsDownNeverGoAboveTheThermalCap() {
+        var accept = true
+        val c = BitrateController(start, 0) { accept }
+        accept = false
+        c.onThermal(3, 0)
+        accept = true
+        c.onCongestion(1_000)
+        // 8 Mb/s × 0.7 = 5.6 Mb/s is above the 4.8 Mb/s cap: the step goes to the cap.
+        assertEquals(4_800_000, c.onCongestion(2_000))
+    }
+
+    @Test
+    fun floorNeverExceedsALowStart() {
+        assertEquals(1_000_000, BitrateController.floorFor(1_000_000))
+        assertEquals(1_500_000, BitrateController.floorFor(2_000_000))
+        val c = BitrateController(1_000_000, 0)
+        c.onCongestion(0)
+        assertNull(c.onCongestion(1))
+        assertEquals(1_000_000, c.current)
+    }
+}
