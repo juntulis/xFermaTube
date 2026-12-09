@@ -12,6 +12,8 @@
   <b><a href="../../releases/latest">Download the latest APK</a></b> · <a href="#install">How to install</a>
 </p>
 
+> **New: [1.3.0-alpha.1](../../releases/tag/v1.3.0-alpha.1) (early alpha).** Projection mode: the phone drives the car screen itself, with its own dashboard, split screen with Waze, car sound and the car's voice button for Gemini. Plus a guided car setup and regrouped phone settings. Code and README on the [`alpha` branch](../../tree/alpha). It's rough, so 1.2.3 below stays the stable version, and the app will not update itself to the alpha.
+
 ## Why this exists
 
 I wanted to watch YouTube on the car screen while parked or charging. Every Android Auto video app I tried had the same problem: the sound came about 300 ms after the picture. Android Auto buffers audio on its way to the car, and the player on the phone doesn't know about it, so lips and voices never match. A few apps had an "audio delay" setting, but it didn't help with Android Auto, and they're closed source, so I couldn't fix them.
