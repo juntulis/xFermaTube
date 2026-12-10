@@ -233,7 +233,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		a.onStart();
 		a.onResume();
 		a.onPostResume();
-		me.aap.fermata.xf.XfLog.i(TAG, "car UI started (" + info.getWidth() + "x" + info.getHeight() + ", " +
+		me.aap.fermata.ui.policy.BackNavigationPolicy.setCarRootBack(rootBack);
+		me.aap.fermata.xf.XfLog.i(TAG, "car UI started ("+ info.getWidth() + "x" + info.getHeight() + ", " +
 				info.getDensityDpi() + "dpi, pad l" + l.getPadLeft() + " t" + l.getPadTop() + " r" + l.getPadRight() +
 				" b" + l.getPadBottom() + ", split " + (splitOpen ? splitFraction : "closed") + ")");
 	}
@@ -358,10 +359,14 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		teardown();
 	}
 
+	/** Back with nowhere left on a page: this car UI's dashboard (BackNavigationPolicy hook). */
+	private final Runnable rootBack = this::showDashboard;
+
 	private void teardown() {
 		MainCarActivity a = activity;
 		if (a == null) return;
 		finishing = true;
+		me.aap.fermata.ui.policy.BackNavigationPolicy.clearCarRootBack(rootBack);
 		try {
 			if (focused) {
 				focused = false;
@@ -555,10 +560,26 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		if (c != null) {
 			// Our car UI back before the dashboard goes (its first frame is then ready under it).
 			c.removeCallbacks(coverCheck);
+			boolean wasHidden = c.getVisibility() != View.VISIBLE;
 			c.setVisibility(View.VISIBLE);
+			// d9f186: a page hidden under the dashboard may keep the layout of an older width (the split
+			// opened/closed meanwhile, a fullscreen video view kept its bounds): lay it out again.
+			if (wasHidden) c.post(() -> relayout(c));
 		}
 		XfProjDashboard d = dashboard;
 		if (d != null) d.setVisibility(View.GONE);
+	}
+
+	/** Lays out [v]'s subtree again and tells its pages their window was resized. */
+	private static void relayout(View v) {
+		v.forceLayout();
+		v.requestLayout();
+		v.invalidate();
+		if (v instanceof android.webkit.WebView w) {
+			w.evaluateJavascript("window.dispatchEvent(new Event('resize'));", null);
+		} else if (v instanceof ViewGroup g) {
+			for (int i = 0; i < g.getChildCount(); i++) relayout(g.getChildAt(i));
+		}
 	}
 
 	/** Our car UI goes INVISIBLE once the dashboard fully covers it (after any entry animation). */

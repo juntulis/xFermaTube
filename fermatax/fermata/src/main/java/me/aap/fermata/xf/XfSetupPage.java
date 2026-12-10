@@ -147,8 +147,21 @@ public final class XfSetupPage {
 		if (closed) return;
 		set = target;
 		Context ctx = activity.getContext();
-		List<XfSetupWizard.Row> rows = XfSetupProbe.rows(ctx);
-		Set<String> skipped = XfSetupProbe.skips(ctx, rows);
+		List<XfSetupWizard.Row> rows;
+		Set<String> skipped;
+		try {
+			rows = XfSetupProbe.rows(ctx);
+			skipped = XfSetupProbe.skips(ctx, rows);
+		} catch (RuntimeException ex) {
+			// One system check throwing must not crash the whole page (entry() and statusCard() guard the same).
+			Log.e(ex, "Car setup checks failed");
+			XfLog.w("XfSetup", "setup checks failed: " + ex.getClass().getSimpleName());
+			target.addButton(o -> {
+				o.title = R.string.xf_setup_title;
+				o.csubtitle = "Couldn't check the setup (" + ex.getClass().getSimpleName() + "). Copy the report from Help & diagnostics.";
+			});
+			return;
+		}
 		// What is red now has been seen: only a row that turns red later opens the guided setup again
 		if (onScreen) XfSetupProbe.markShown(ctx, rows);
 

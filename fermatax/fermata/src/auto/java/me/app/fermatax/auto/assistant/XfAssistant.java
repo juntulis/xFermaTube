@@ -150,6 +150,9 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	/** The car UI is going away. */
 	public void dispose() {
 		if (disposed) return;
+		XfCallState.setAssistantListening(false);
+		XfCallState.setAssistantLiveShown(false);
+		releaseVoiceRoute();
 		controller.dispose();
 		disposed = true;
 		XfCallState.get().removeAssistantListener(this);
@@ -172,6 +175,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	@Override
 	public void onAssistantLiveChanged(boolean live, @Nullable PendingIntent end) {
 		if (disposed) return;
+		XfCallState.setAssistantLiveShown(live);
 		liveEnd = live ? end : null;
 		XfLog.i(TAG, "gemini live " + (live ? "on" : "off") + (live && end == null ? " (no end action)" : ""));
 		if (live && abandonedStart >= 0 && controller.state() == AssistantController.State.IDLE
@@ -245,6 +249,8 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		geminiStarting = true;
 		abandonedStart = -1;
 		XfLog.i(TAG, "gemini start");
+		XfCallState.setAssistantListening(true);
+		voiceOnPhone(true);
 		onBg(() -> {
 			int code = (!disposed && serverReady() && !disposed) ? CarDisplayClient.get().startGeminiLive() : -1;
 			String trace = (code == -1) ? "" : CarDisplayClient.get().lastGeminiTrace();
@@ -275,8 +281,216 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 			}
 		}
 		XfLog.i(TAG, "gemini stop");
+		XfCallState.setAssistantListening(false);
+		voiceOnPhone(false);
+		main.removeCallbacks(logAudioAfterStop);
+		main.postDelayed(logAudioAfterStop, 5_000);
 		// Not behind a start in the queue: the server stops a start in progress when this comes.
 		new Thread(() -> CarDisplayClient.get().stopHiddenAssistant(), "xf-assistant-stop").start();
+	}
+
+	/** Whether this assistant asked Android to keep voice-call audio on the phone (main thread). */
+	private boolean voiceOnPhone;
+
+	/**
+	 * a4784a: with the car's Bluetooth "Phone calls" connected, Gemini Live's voice (communication audio) went
+	 * to the car's HFP channel (narrowband, and the car took our sound's focus). On the desk, without HFP, it
+	 * stayed on the phone, where our bridge captures it and it sounded right. While Live runs ask for the
+	 * phone's speaker as the communication device: a call app that owns the audio mode and picks its own
+	 * device (a real call) still wins. Undone when Live stops or the car UI goes.
+	 */
+	private void voiceOnPhone(boolean on) {
+		if (android.os.Build.VERSION.SDK_INT < 31 || voiceOnPhone == on) return;
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		try {
+			if (on) {
+				// Android honours our device only while our app plays or records something: in the morning
+				// auto sync's microphone did that, once it left the microphone to Gemini the voice went to
+				// the earpiece (device type 1, 2026-12-10), which the car bridge does not hear.
+				routeKeeper.start();
+				voiceOnPhone = toSpeaker(am);
+				voiceRouteFixes = 0;
+				XfLog.i(TAG, "gemini voice on the phone: " + voiceOnPhone);
+				if (voiceOnPhone) {
+					watchRoute(am, true);
+					main.postDelayed(this::logVoiceRoute, 8_000);
+				} else {
+					routeKeeper.stop();
+				}
+			} else {
+				// The watcher stays until the car UI goes: after Live the route is logged, and a Bluetooth
+				// "call" channel with no call is turned back (see onVoiceRoute).
+				voiceOnPhone = false;
+				scoGuards = 0;
+				routeKeeper.stop();
+				am.clearCommunicationDevice();
+				XfLog.i(TAG, "gemini voice route given back");
+			}
+		} catch (RuntimeException e) {
+			XfLog.w(TAG, "gemini voice route failed: " + e.getClass().getSimpleName());
+		}
+	}
+
+	/** Asks for the phone's speaker as the communication device; false when there is none or Android said no. */
+	@androidx.annotation.RequiresApi(31)
+	private static boolean toSpeaker(android.media.AudioManager am) {
+		for (android.media.AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+			if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return am.setCommunicationDevice(d);
+		}
+		return false;
+	}
+
+	/** Times the voice was taken back to the speaker during this Live (a few at most: no tug of war). */
+	private int voiceRouteFixes;
+	private static final int MAX_VOICE_ROUTE_FIXES = 3;
+
+	/**
+	 * While Live runs: the voice moved off the speaker (Gemini asked for its own device, or ours lapsed). Back to the
+	 * speaker, a few times at most; not in a real call (the call app owns the route then).
+	 */
+	private final android.media.AudioManager.OnCommunicationDeviceChangedListener routeWatch = this::onVoiceRoute;
+
+	/** The route watcher is registered (main thread). */
+	private boolean routeWatched;
+	/** Times a Bluetooth call channel with no call was turned back after Live. */
+	private int scoGuards;
+
+	private void watchRoute(android.media.AudioManager am, boolean on) {
+		if (android.os.Build.VERSION.SDK_INT < 31 || routeWatched == on) return;
+		routeWatched = on;
+		if (on) am.addOnCommunicationDeviceChangedListener(ContextCompat.getMainExecutor(app), routeWatch);
+		else am.removeOnCommunicationDeviceChangedListener(routeWatch);
+	}
+
+	/** The car UI goes: stop watching, give back anything still held. */
+	private void releaseVoiceRoute() {
+		if (android.os.Build.VERSION.SDK_INT < 31) return;
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		try {
+			boolean held = voiceOnPhone || scoGuards > 0;
+			voiceOnPhone = false;
+			watchRoute(am, false);
+			routeKeeper.stop();
+			if (held) am.clearCommunicationDevice();
+		} catch (RuntimeException e) {
+			XfLog.w(TAG, "gemini voice route failed: " + e.getClass().getSimpleName());
+		}
+	}
+
+	private void onVoiceRoute(@Nullable android.media.AudioDeviceInfo d) {
+		if (android.os.Build.VERSION.SDK_INT < 31) return;
+		int type = (d == null) ? -1 : d.getType();
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		if (!voiceOnPhone) {
+			// After Live (2026-12-10: no car sound after Gemini, which had asked for the car's Bluetooth call channel):
+			// that channel with no call going on is taken back to the speaker, held until the car UI goes.
+			int mode = am.getMode();
+			boolean sco = type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO;
+			if (sco && mode == android.media.AudioManager.MODE_NORMAL && scoGuards < MAX_VOICE_ROUTE_FIXES) {
+				scoGuards++;
+				routeKeeper.start();
+				try {
+					XfLog.i(TAG, "after gemini: Bluetooth call channel with no call, speaker taken: " + toSpeaker(am));
+				} catch (RuntimeException e) {
+					XfLog.w(TAG, "gemini voice route failed: " + e.getClass().getSimpleName());
+				}
+			} else {
+				XfLog.i(TAG, "communication device type " + type + " (mode " + mode + ")");
+			}
+			return;
+		}
+		if (type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return;
+		if (am.getMode() == android.media.AudioManager.MODE_IN_CALL || voiceRouteFixes >= MAX_VOICE_ROUTE_FIXES) {
+			XfLog.i(TAG, "gemini voice moved to device type " + type + ", left there (mode " + am.getMode() + ")");
+			return;
+		}
+		voiceRouteFixes++;
+		try {
+			XfLog.i(TAG, "gemini voice moved to device type " + type + ", back to the speaker: " + toSpeaker(am));
+		} catch (RuntimeException e) {
+			XfLog.w(TAG, "gemini voice route failed: " + e.getClass().getSimpleName());
+		}
+	}
+
+	/** Keeps our app "playing" while Live runs, so Android keeps our speaker request (see voiceOnPhone). */
+	private final SilentVoiceTrack routeKeeper = new SilentVoiceTrack();
+
+	/**
+	 * A silent communication-audio track looped in place: Android follows an app's communication device only while
+	 * that app has audio running. Silent and on the voice path, so nothing reaches the car or the phone's speaker.
+	 */
+	private static final class SilentVoiceTrack {
+		private static final int RATE = 16_000;
+		@Nullable private android.media.AudioTrack track;
+
+		void start() {
+			if (track != null) return;
+			try {
+				int frames = RATE / 2; // 0.5 s of silence, looped
+				android.media.AudioTrack t = new android.media.AudioTrack.Builder()
+						.setAudioAttributes(new android.media.AudioAttributes.Builder()
+								.setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+								.setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+						.setAudioFormat(new android.media.AudioFormat.Builder()
+								.setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE)
+								.setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+						.setTransferMode(android.media.AudioTrack.MODE_STATIC)
+						.setBufferSizeInBytes(frames * 2).build();
+				t.write(new short[frames], 0, frames);
+				t.setLoopPoints(0, frames, -1);
+				t.play();
+				track = t;
+			} catch (RuntimeException e) {
+				XfLog.w(TAG, "gemini voice keeper failed: " + e.getClass().getSimpleName());
+			}
+		}
+
+		void stop() {
+			android.media.AudioTrack t = track;
+			track = null;
+			if (t == null) return;
+			try {
+				t.stop();
+			} catch (RuntimeException ignored) {
+			}
+			t.release();
+		}
+	}
+
+	/**
+	 * For the car log, 5 s after a stop (2026-12-10: no sound anywhere after Gemini): is something still
+	 * recording (Live left running) or playing, and in which audio mode. Usages and sources only, no apps.
+	 */
+	private final Runnable logAudioAfterStop = this::logAudioAfterStop;
+
+	private void logAudioAfterStop() {
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		StringBuilder play = new StringBuilder(), rec = new StringBuilder();
+		try {
+			for (android.media.AudioPlaybackConfiguration c : am.getActivePlaybackConfigurations())
+				play.append(play.length() == 0 ? "" : ",").append(c.getAudioAttributes().getUsage());
+			for (android.media.AudioRecordingConfiguration c : am.getActiveRecordingConfigurations())
+				rec.append(rec.length() == 0 ? "" : ",").append(c.getClientAudioSource())
+						.append(c.isClientSilenced() ? "(silenced)" : "");
+		} catch (RuntimeException e) {
+			play.append("?");
+		}
+		android.media.AudioDeviceInfo dev = (android.os.Build.VERSION.SDK_INT >= 31) ? am.getCommunicationDevice() : null;
+		XfLog.i(TAG, "after gemini: mode " + am.getMode() + ", communication device type " + ((dev == null) ? -1 : dev.getType()) +
+				", playing usages [" + play + "], recording sources [" + rec + "], live " + (liveEnd != null ? "still on" : "off"));
+	}
+
+	/** For the car log: where communication audio actually goes once Live runs (a device type, no names). */
+	private void logVoiceRoute() {
+		if (!voiceOnPhone || android.os.Build.VERSION.SDK_INT < 31) return;
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		android.media.AudioDeviceInfo d = am.getCommunicationDevice();
+		XfLog.i(TAG, "gemini voice route: mode " + am.getMode() + ", device type " + ((d == null) ? -1 : d.getType()));
 	}
 
 	@Override

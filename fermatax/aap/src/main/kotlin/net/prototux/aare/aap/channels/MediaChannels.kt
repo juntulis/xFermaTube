@@ -83,6 +83,9 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
         private set
     @Volatile var maxAckGapMs = 0L
         private set
+    /** Acks that came more than [SLOW_ACK_MS] after the one before while frames were out (link hiccups). */
+    @Volatile var slowAcks = 0
+        private set
     /** The head unit's latest playback statistics (MEDIA_STATS), for diagnostics; null until one comes. */
     @Volatile var mediaStats: MediaStats? = null
         private set
@@ -115,7 +118,11 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
                 }
                 sinceAck.set(0)
                 ackSeen = true
-                if (unacked.get() > 0) maxAckGapMs = maxOf(maxAckGapMs, (now - lastAckNs) / 1_000_000)
+                if (unacked.get() > 0) {
+                    val gap = (now - lastAckNs) / 1_000_000
+                    maxAckGapMs = maxOf(maxAckGapMs, gap)
+                    if (gap > SLOW_ACK_MS) slowAcks++
+                }
                 streamAcks++
                 lastAckNs = now
                 // Acks are back: let the car pace us again (its window is its flow control).
@@ -218,7 +225,7 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
         unacked.set(0)
         sinceAck.set(0)
         lastAckNs = System.nanoTime()
-        streamSent = 0; streamAcks = 0; maxAckGapMs = 0
+        streamSent = 0; streamAcks = 0; maxAckGapMs = 0; slowAcks = 0
         val start = Start.newBuilder().setSessionId(mediaSession).setConfigurationIndex(configIndex)
         if (dropsOverflow) {
             start.setAckMode(ACK_MODE_DROP_OVERFLOW).setMediaOptions(startMediaOptions())
@@ -298,6 +305,9 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
     companion object {
         /** The most messages one ack may be for. */
         const val MAX_ACKED = 4096
+
+        /** An ack later than this after the previous one, with frames out, is a link hiccup (a visible freeze). */
+        const val SLOW_ACK_MS = 150L
 
         /** START field 3 for a stream the head unit paces by dropping, not by holding acks back. */
         const val ACK_MODE_DROP_OVERFLOW = 2
@@ -495,6 +505,8 @@ class VideoChannel(
             // stream so it can tear its decoder down cleanly; we re-START when projection returns.
             // A transient native (a brief overlay) keeps the stream open; we just stop feeding it.
             stopStream()
+            // Frames still waiting must not follow the STOP (a late ack would pump them out).
+            synchronized(lock) { while (pending.isNotEmpty()) pending.removeFirst().let { it.recycle(it.buf) }; pendingFrames = 0 }
         }
         if (changed || projected) listener.onVideoFocus(projected)
     }
@@ -504,7 +516,7 @@ class VideoChannel(
      * a car that takes them and shows something else from one that ignores them (#39).
      */
     fun report(): String = "sent $streamSent, $streamAcks acks, window $maxUnacked, in flight ${unacked.get()}, " +
-        "waiting $pendingFrames, dropped $droppedFrames, longest ack wait $maxAckGapMs ms, last latency $ackLatencyMs ms" +
+        "waiting $pendingFrames, dropped $droppedFrames, longest ack wait $maxAckGapMs ms, $slowAcks waits over $SLOW_ACK_MS ms, last latency $ackLatencyMs ms" +
         (if (ackless) ", no acks from the car, sending unpaced" else "") +
         (if (!started) ", stopped" else "") + if (!focused) ", no focus" else ""
 
@@ -544,7 +556,8 @@ class VideoChannel(
                 // A key frame supersedes everything still waiting.
                 while (pending.isNotEmpty()) { pending.removeFirst().let { it.recycle(it.buf) }; droppedFrames++ }
                 needKeyFrame = false
-            } else if (pending.size >= MAX_PENDING) {
+            } else if (pending.size >= MAX_PENDING ||
+                (pending.size >= MIN_PENDING && ptsUs - pending.first().ptsUs > MAX_PENDING_US)) {
                 // The head unit can't keep up: drop the backlog and resync on a key frame.
                 while (pending.isNotEmpty()) { pending.removeFirst().let { it.recycle(it.buf) }; droppedFrames++ }
                 recycle(buf); droppedFrames++
@@ -570,7 +583,7 @@ class VideoChannel(
     }
 
     private fun pump() {
-        while (pending.isNotEmpty() && canSend()) {
+        while (started && pending.isNotEmpty() && canSend()) {
             val p = pending.removeFirst()
             val t = System.nanoTime()
             if (ackless) sentAt.clear() else sentAt.addLast(t)
@@ -595,8 +608,16 @@ class VideoChannel(
     }
 
     companion object {
-        /** About a quarter second at 30 fps: more than that and we're just adding latency. */
-        const val MAX_PENDING = 8
+        /**
+         * The backlog is measured in time, not frames: 8 frames were a quarter second at 30 fps but
+         * only 133 ms at 60, so a short Wi-Fi stall dropped everything and froze the picture until
+         * the next key frame. More than [MAX_PENDING_US] waiting and we're just adding latency.
+         */
+        const val MAX_PENDING_US = 300_000L
+        /** Fewer frames than this never count as a backlog (a gap in a still picture isn't one). */
+        const val MIN_PENDING = 4
+        /** A hard cap whatever the timestamps say. */
+        const val MAX_PENDING = 30
         /** How long a WAIT Config waits for a READY one before the stream starts anyway. */
         const val WAIT_CONFIG_START_MS = 500L
         /** The longest a UI config reply waits for a frame with the new layout. */

@@ -29,8 +29,15 @@ import me.aap.utils.log.Log;
 public final class XfMicRecorder {
 	private static final int BIN_MS = 10;
 	static volatile boolean busy;   // ir kameros testui (XfCamSync): mikrofonas vienas
+	/** Why a measurement is not made / was dropped while the voice assistant listens. */
+	public static final String ASSISTANT = "voice assistant listening";
 
 	private XfMicRecorder() {
+	}
+
+	/** The voice assistant (Gemini Live) listens or just ended: the microphone is all its (XfCallState). */
+	private static boolean assistantNear() {
+		return me.aap.fermata.xf.XfCallState.assistantNear();
 	}
 
 	/**
@@ -50,6 +57,10 @@ public final class XfMicRecorder {
 	public static void record(FermataWebView web, String arg,
 			@androidx.annotation.Nullable java.util.function.BooleanSupplier deliver) {
 		if (busy) return;
+		if (assistantNear()) {
+			refuse(web, ASSISTANT);
+			return;
+		}
 		String secondsArg = (arg == null) ? "" : arg;
 		int sep = secondsArg.indexOf(';');
 		if (sep >= 0) {
@@ -220,6 +231,7 @@ public final class XfMicRecorder {
 
 			for (int i = 0; i < bins; i++) {
 				if ((cancel != null) && cancel.get()) return "cancelled";
+				if (assistantNear()) return ASSISTANT;
 				int got = 0;
 				while (got < bin) {
 					int n = rec.read(buf, got, bin - got);

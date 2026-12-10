@@ -12,7 +12,7 @@
   <b><a href="../../releases/latest">Download the latest APK</a></b> · <a href="#install">How to install</a>
 </p>
 
-> **This is the `alpha` branch (1.3.0-alpha.1): Projection, the car dashboard, car sound and Waze.** Early and rough. Get its APK from the [v1.3.0-alpha.1 pre-release](../../releases/tag/v1.3.0-alpha.1), not from "latest". The stable version is [v1.2.3](../../releases/tag/v1.2.3) on `main`, and it will not update itself to this alpha. Installing the alpha over 1.2.3 is fine; to go back, install 1.2.3 again.
+> **This is the `alpha` branch (1.3.0-alpha.2): Projection, the car dashboard, car sound and Waze.** Early and rough. Get its APK from the [v1.3.0-alpha.2 pre-release](../../releases/tag/v1.3.0-alpha.2), not from "latest". The stable version is [v1.2.3](../../releases/tag/v1.2.3) on `main`, and it will not update itself to this alpha. Installing the alpha over 1.2.3 is fine; to go back, install 1.2.3 again.
 
 ## Why this exists
 

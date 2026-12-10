@@ -26,7 +26,42 @@ import me.aap.fermata.projection.audio.PcmSource;
 public final class XfPhoneSound implements PcmSource.Factory {
 	private static final String TAG = "XfPhoneSound";
 	private static final long START_EVERY_MS = 60_000;
+	/** The gap between helper starts doubles after each one that brought no sound, up to this. */
+	private static final long START_EVERY_MAX_MS = 10 * 60_000;
 	private static volatile long lastStartMs;
+	private static volatile long startGapMs = START_EVERY_MS;
+	/** The source whose sound actually flows from the phone to the car (not just "the helper is up"). */
+	@Nullable
+	private static volatile Object capturing;
+	private static final java.util.Set<Runnable> listeners = new java.util.concurrent.CopyOnWriteArraySet<>();
+
+	/** Whether the phone's sound is being captured for the car right now (dashboard "Car sound ✓"). */
+	public static boolean isCapturing() {
+		return capturing != null;
+	}
+
+	/** [l] runs (any thread) when [isCapturing] changes. */
+	public static void addListener(Runnable l) {
+		listeners.add(l);
+	}
+
+	public static void removeListener(Runnable l) {
+		listeners.remove(l);
+	}
+
+	/**
+	 * [src] started (on) or stopped capturing. An old session's late stop doesn't clear a newer source's mark.
+	 */
+	private static void setCapturing(Object src, boolean on) {
+		boolean was;
+		synchronized (listeners) {
+			was = capturing != null;
+			if (on) capturing = src;
+			else if (capturing == src) capturing = null;
+			else return;
+		}
+		if (was != (capturing != null)) for (Runnable l : listeners) l.run();
+	}
 
 	@Nullable
 	@Override
@@ -55,10 +90,12 @@ public final class XfPhoneSound implements PcmSource.Factory {
 				// A server started over adb outlives the app: ask it to hand its binder over again.
 				CarDisplayClient.pingServer(context);
 				// Nothing else starts one when the split screen is not shown. Not more often than once a
-				// minute: a start may switch wireless debugging on for its command.
+				// minute, and less often after each one that did not help (1, 2, 4, 8, 10 min): a start may
+				// switch wireless debugging on for its command and so bring Android's "Allow" dialog back.
 				long now = SystemClock.elapsedRealtime();
 				if ((state != CarDisplayClient.State.STARTING) && (state != CarDisplayClient.State.RETRYING)
-						&& ((lastStartMs == 0) || (now - lastStartMs > START_EVERY_MS))) {
+						&& ((lastStartMs == 0) || (now - lastStartMs > startGapMs))) {
+					if (lastStartMs != 0) startGapMs = Math.min(startGapMs * 2, START_EVERY_MAX_MS);
 					lastStartMs = now;
 					new Handler(Looper.getMainLooper()).post(() -> client.ensureRunning(context, "projection_sound"));
 				}
@@ -71,6 +108,9 @@ public final class XfPhoneSound implements PcmSource.Factory {
 				return false;
 			}
 			in = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+			startGapMs = START_EVERY_MS; // the helper works: the next outage starts with a 1 min gap again
+			lastStartMs = 0;
+			setCapturing(this, true);
 			ProjLog.i(TAG, "capturing the phone's sound " + sampleRate + " Hz x" + channels);
 			return true;
 		}
@@ -83,6 +123,10 @@ public final class XfPhoneSound implements PcmSource.Factory {
 			try {
 				n = s.read(buf, off, len);
 			} catch (IOException e) {
+				n = -1;
+			}
+			if (n < 0) {
+				setCapturing(this, false);
 				return -1;
 			}
 			if (n > 0) delay(buf, off, n);
@@ -135,7 +179,10 @@ public final class XfPhoneSound implements PcmSource.Factory {
 			InputStream s = in;
 			in = null;
 			if (s != null) {
-				CarDisplayClient.get().stopAudioCapture();
+				setCapturing(this, false);
+				// Only our end of the pipe: the server's pump stops on the broken pipe (ShellAudioCapture). A
+				// stopAudioCapture() here stopped whatever capture was current, and an old session's late
+				// release (after a quick reconnect) cut the new session's sound.
 				try {
 					s.close();
 				} catch (IOException ignored) {

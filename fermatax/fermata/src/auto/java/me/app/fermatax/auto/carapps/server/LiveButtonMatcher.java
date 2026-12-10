@@ -18,7 +18,8 @@ public final class LiveButtonMatcher {
 	/** Whole labels (or the start of one, followed by another word) that open Live. Lower case, single spaces. */
 	static final String[] PHRASES = {
 			"live", "gemini live", "start live", "go live", "talk live", "start gemini live", "open gemini live",
-			"talk to gemini live", "live su gemini", "tiesiogiai", "pradėti live", "pradėti gemini live"};
+			"talk to gemini live", "live su gemini", "tiesiogiai", "pradėti live", "pradėti gemini live", "open live",
+			"atidaryti live", "atidaryti gemini live"};
 	/** Words naming Live in a longer, short label ("Pradėti „Gemini Live“"). */
 	private static final Set<String> LIVE_WORDS = new HashSet<>(Arrays.asList("live", "tiesiogiai"));
 	/** Whole words that mean leaving or stopping. */
@@ -65,8 +66,13 @@ public final class LiveButtonMatcher {
 		for (String p : PHRASES) {
 			if (label.startsWith(p + " ") && words.size() <= MAX_LABEL_WORDS) return 2;
 		}
+		if (words.size() > MAX_LABEL_WORDS) return 0;
+		// The brand name in a short label ("Atidaryti „Gemini Live“"): Gemini's Compose button is not marked clickable.
+		for (int i = 0; i + 1 < words.size(); i++) {
+			if (words.get(i).equals("gemini") && words.get(i + 1).equals("live")) return 2;
+		}
 		// A mention in a short label counts only on something tappable, never in plain text (a chat message).
-		if (clickable && words.size() <= MAX_LABEL_WORDS) {
+		if (clickable) {
 			for (String w : words) {
 				if (LIVE_WORDS.contains(w)) return 1;
 			}

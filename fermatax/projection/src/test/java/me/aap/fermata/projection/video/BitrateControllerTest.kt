@@ -1,5 +1,6 @@
 package me.aap.fermata.projection.video
 
+import me.aap.fermata.projection.video.BitrateController.Companion.CEILING_RELAX_MS
 import me.aap.fermata.projection.video.BitrateController.Companion.DOWN_COOLDOWN_MS
 import me.aap.fermata.projection.video.BitrateController.Companion.RECOVER_AFTER_MS
 import me.aap.fermata.projection.video.BitrateController.Companion.REPEAT_WINDOW_MS
@@ -60,8 +61,30 @@ class BitrateControllerTest {
         assertEquals(6_440_000, up)
         // The next step waits another stretch.
         assertNull(c.onTick(t + TICK_MS, false))
-        repeat(10) { t += RECOVER_AFTER_MS; c.onTick(t, false) }
+        // Up to the ceiling (85 % of the 8 Mb/s the congestion happened at), not higher for now.
+        repeat(5) { t += RECOVER_AFTER_MS; c.onTick(t, false) }
+        assertEquals(6_800_000, c.current)
+        // A long congestion-free stretch lets it climb back to the start.
+        repeat(20) { t += CEILING_RELAX_MS; c.onTick(t, false) }
         assertEquals(start, c.current)
+    }
+
+    @Test
+    fun aCongestionSetsACeilingBelowItsRate() {
+        val c = BitrateController(start, 0)
+        // A single congestion at the start rate: the rate stays, but it won't come back after a step down.
+        assertNull(c.onCongestion(0))
+        assertEquals(start, c.current)
+        var t = 0L
+        repeat(3) { t += TICK_MS; c.onTick(t, true) }
+        assertEquals(5_600_000, c.current)
+        repeat(10) { t += RECOVER_AFTER_MS; c.onTick(t, false) }
+        assertEquals(6_800_000, c.current)
+        // Another congestion at 6.8 Mb/s lowers the ceiling again.
+        t += 1; c.onCongestion(t)
+        t += DOWN_COOLDOWN_MS; c.onCongestion(t)
+        repeat(10) { t += RECOVER_AFTER_MS; c.onTick(t, false) }
+        assertEquals(5_780_000, c.current)
     }
 
     @Test

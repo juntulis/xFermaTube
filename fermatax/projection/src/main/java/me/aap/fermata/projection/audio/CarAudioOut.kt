@@ -107,6 +107,7 @@ class CarAudioOut(
                 if (got < chunk) continue
                 val now = SystemClock.elapsedRealtime()
                 if (!isSilent(buf, 10, chunk)) lastSound = now
+                if (channel.started) streamPeak = maxOf(streamPeak, peak(buf, 10, chunk))
                 val ts = clockStartUs + frames * 1_000_000L / rate
                 frames += chunk / (2 * channels)
                 if (!playing && lastSound == now) {
@@ -126,6 +127,7 @@ class CarAudioOut(
                     channel.startPlayback()
                     if (!channel.started) { queue(ts); continue }
                     startedAtMs = now
+                    streamPeak = 0
                     // Media keeps only a little of what waited, or it would lag the video all stream long.
                     while (queued.size > baseBacklog) queued.removeFirst()
                     priming = true
@@ -153,6 +155,8 @@ class CarAudioOut(
             }
         } catch (e: Exception) {
             Log.w(TAG, "car audio stopped", e)
+            // Not our stop(): the session must start the sound again, as after a source's end.
+            died = running
         } finally {
             if (playing) {
                 runCatching { logStream(SystemClock.elapsedRealtime()); channel.stopPlayback() }
@@ -171,8 +175,11 @@ class CarAudioOut(
         val delay = channel.mediaStats?.takeIf { it.hasAudioDelayUs() }?.audioDelayUs?.avg
         Log.i(TAG, "stream ${(now - startedAtMs) / 1000.0} s: sent ${channel.streamSent}, ${channel.streamAcks} acks, " +
             "window ${channel.maxUnacked}, longest ack wait ${channel.maxAckGapMs} ms, dropped ${channel.droppedChunks}, " +
-            "underflows ${channel.underflows}" + (delay?.let { ", car audio delay $it us" } ?: ""))
+            "underflows ${channel.underflows}, peak ${peakDb(streamPeak)} dB" + (delay?.let { ", car audio delay $it us" } ?: ""))
     }
+
+    /** The loudest sample sent on this stream (0..32768): tells "we sent silence" from "the car did not play it". */
+    @Volatile private var streamPeak = 0
 
     companion object {
         private const val TAG = "XfCarAudio"
@@ -186,6 +193,22 @@ class CarAudioOut(
 
         /** Android Auto's message size: 2048 samples at 44.1/48 kHz, 1024 otherwise. */
         fun chunkBytes(rate: Int, channels: Int): Int = (if (rate == 44_100 || rate == 48_000) 2048 else 1024) * channels * 2
+
+        /** The loudest of every 4th 16-bit sample in [b]. */
+        fun peak(b: ByteArray, off: Int, len: Int): Int {
+            var p = 0
+            var i = off
+            val end = off + len - 1
+            while (i < end) {
+                val s = abs(((b[i].toInt() and 0xff) or (b[i + 1].toInt() shl 8)).toShort().toInt())
+                if (s > p) p = s
+                i += 8
+            }
+            return p
+        }
+
+        /** [peak] in dB of full scale, rounded; -99 for silence. */
+        fun peakDb(peak: Int): Int = if (peak <= 0) -99 else Math.round(20 * Math.log10(peak / 32768.0)).toInt()
 
         /** Digital silence or noise floor (the capture gives zeros when nothing plays). */
         fun isSilent(b: ByteArray, off: Int, len: Int): Boolean {

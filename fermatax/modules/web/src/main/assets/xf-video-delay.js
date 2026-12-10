@@ -44,7 +44,7 @@
   var MAX_PENDING = 3;       // kiek createImageBitmap gali vykti vienu metu; daugiau = kadras praleidžiamas
   var GEOM_MS = 250;         // video vietos/dydžio tikrinimo intervalas (ne kiekviename kadre)
   var CAP_MIN_MS = 28;       // ne daugiau ~30 kadrų/s kopijuojama (60 fps video – kas antras)
-  var capAt = 0;             // paskutinio kopijuoto kadro laikas (expectedDisplayTime)
+  var capMt = -1;            // paskutinio kopijuoto kadro media laikas (s)
   var delayMs = parseInt((siteMs != null ? siteMs : stored('xf_video_delay_ms')) || '0', 10) || 0;
 
   var video = null, canvas = null, ctx = null, ui = null, label = null, diag = null;
@@ -483,7 +483,7 @@
     b.addEventListener('click', function (e) {
       e.stopPropagation(); e.preventDefault();
       // Ranka paleistas 🎤 – laukiam jo; tylų auto matavimą nutraukiam, kad ±10 veiktų visada.
-      if (measuring) { if (!measQuiet) return; if (measCancel) measCancel(); }
+      if (measuring && !measQuiet) return;
       if (testVid) shiftCorr(step); else manualSet(delayMs + step);
       openUi();
     }, true);
@@ -494,7 +494,6 @@
   // (mikrofono kelio ir AA vaizdo delsa), kad auto režimas toliau taikytų „🎤 − korekcija“.
   // Korekcija skaičiuojama iš paskutinių matavimų medianos, ne iš vieno (vienas turi ±20–30 ms triukšmo).
   function manualSet(ms) {
-    stopRamp();
     api.set(ms);
     if (WEB) { siteMs = String(delayMs); localStorage.setItem(SITE_KEY, siteMs); }
     var med = recentMedian(LEARN_MS);
@@ -510,7 +509,6 @@
   function shiftCorr(ms) {
     ms = Math.round(ms) || 0;
     if (!ms) return;
-    stopRamp();
     var prevOff = micOffset;
     api.set(delayMs + ms);
     var med = recentMedian(LEARN_MS);
@@ -683,9 +681,20 @@
     return String(Math.round(s / env.length * 10000) / 10000);
   }
 
+  function allZero(env) {
+    if (!env || !env.length) return false;
+    for (var i = 0; i < env.length; i++) if (env[i] !== 0) return false;
+    return true;
+  }
+
   function measure(opts) {
     opts = opts || {};
     var fake = opts.fakeDelayMs != null, quiet = !!opts.auto;
+    if (!quiet && manualPaused) {
+      manualPaused = false; autoOn = true;
+      autoSchedule(AUTO_EVERY_MS);
+      updateLabel();
+    }
     if (measuring) { if (!quiet) showMeas('🎤 already measuring…'); return; }
     function fail(err) {
       showMeas('🎤 ' + err, quiet && err !== NO_PERM);   // be leidimo – rodom visada
@@ -728,6 +737,7 @@
     var refE = [], fakeE = [], accR = 0, accF = 0, n = 0, samples = 0, r0perf = Infinity;
 
     function done(text, res, err) {
+      if (!measuring || measGen !== myGen) return;
       measuring = false; micCb = null; measCancel = null; clearTimeout(timer);
       // Matuojant pasikeitė video: rezultatas sumaišytas iš dviejų video, netinka.
       if (res && myVid !== vidGen) { res = null; err = 'video changed'; text = '🎤 video changed'; }
@@ -752,6 +762,9 @@
     function finish() {
       if (!refDone || !micRes) return;
       if (micRes.err) { done('🎤 ' + micRes.err, null, micRes.err); return; }
+      // Visi mėginiai lygiai 0: Android nutildė mūsų įrašą (mikrofonas fone neleistas), o ne tyla mašinoje.
+      // 2026-12-09: taip 6 min. „unreliable … level …/0“, o bandymų tarpai išaugo iki 120 s.
+      if (allZero(micRes.env)) { done('🎤 ' + MIC_MUTED, null, MIC_MUTED); return; }
       var dev = micRes.dev || '?', r, sig = micRes.probe;
       if (probeOnly) {
         r = fromSignal(sig, micRes);
@@ -767,9 +780,11 @@
         if (sig && sig.ok) {
           // Abu girdimi: išmokstam signalo konstantą K (🎤 − signalas), kurią naudoja negirdimos svetainės.
           var edgeR = !r.err && (r.ms <= 0 || r.ms >= MAX_LAG_MS);
-          if (!r.err) { r.sig = Math.round(sig.ms); if (r.ok && !r.kept && !fake && !edgeR && myVid === vidGen) learnK(r.ms - sig.ms); }
+          if (!r.err) { r.sig = Math.round(sig.ms); if (r.ok && !r.kept && !fake && !edgeR && !PROJ && myVid === vidGen) learnK(r.ms - sig.ms); }
           // 🎤 šįkart nepatikimas (tyla, ritmas, delsos šuolis, paieškos kraštas), o signalas aiškus: delsa iš signalo.
-          if ((r.err || !r.ok || edgeR) && kKnown()) {
+          // Projekcija: automobilio delsa (~1,0–1,4 s) už paieškos ribos (MAX_LAG_MS), tad „ok“ koreliacija ten –
+          // klaidinga smailė (2026-12-09: 🎤 42 ms prieš aiškų signalą 1035 → kandidatas −439). Balsuoja signalas.
+          if (PROJ || ((r.err || !r.ok || edgeR) && kKnown())) {
             var why = r.err || (r.ms + ' ms ' + r.conf + '/' + r.ratio);
             r = fromSignal(sig, micRes); r.instead = why;
           }
@@ -828,6 +843,7 @@
     var mute = ac.createGain(); mute.gain.value = 0;   // procesorius turi būti prijungtas, bet tylus
     merger.connect(proc); proc.connect(mute); mute.connect(ac.destination);
     ac.resume().then(function () {
+      if (!measuring || measGen !== myGen) return;
       // „;ask“ = ranka paleistas matavimas: telefone be leidimo programa parodo leidimo užklausą.
       if (!fake) window.Fermata.event(JS_XF_MIC, String(secs + MIC_EXTRA_SEC) + (quiet ? '' : ';ask'));
       timer = setTimeout(function () {
@@ -865,6 +881,9 @@
   // kai pataisai ranka.
   var AUTO_KEY = 'xf_auto' + SFX, OFF_KEY = 'xf_mic_offset_ms' + SFX;
   var NO_PERM = 'no microphone permission', NO_APP = 'works only in the app', NO_HEAR = 'cannot capture audio';
+  var MIC_MUTED = 'microphone silenced by Android', MUTED_RETRY_MS = 10000;
+  // = XfMicRecorder.ASSISTANT
+  var ASSISTANT_ERR = 'voice assistant listening', ASSISTANT_RETRY_MS = 15000, assistantSaid = false;
   var AUTO_FIRST_MS = 2500, AUTO_START_MS = 4000, AUTO_STALL_MS = 3000;
   var AUTO_SEC = 6, AUTO_PARTS = 2;            // auto matavimo trukmė ir į kiek dalių jis dalijamas patikrai
   var AUTO_GAP_MS = 500;                       // tarpas tarp matavimų, kol delsa gaudoma
@@ -923,11 +942,12 @@
   // Telefone (be AA) auto numatytai išjungtas: ten garsas su vaizdu ir taip sutampa.
   var autoStored = localStorage.getItem(AUTO_KEY);
   var autoOn = autoStored != null ? autoStored !== '0' : CONN !== 'phone';
+  var manualPaused = false;
   var micOffset = parseInt(stored('xf_mic_offset_ms') || '0', 10) || 0;
   var autoTimer = 0, autoBlocked = false, stalled = false, rampTimer = 0, autoBtn = null;
   // Web: svetainė neleidžia paimti video garso (kitos kilmės srautas, DRM), o sinchronizavimo signalas
   // išjungtas: 🎤 neturi su kuo lyginti. Šiam video auto nebematuoja (naujas video bando dar kartą), delsa – tik ranka.
-  var noHear = false, noHearSaid = false;
+  var noHear = false, noHearSaid = false, mutedSaid = false;
   var autoFake = null;   // testui naršyklėje: imituojama delsa (ms) vietoj mikrofono
   var autoLog = [];      // paskutiniai auto įvykiai (diagnostikai)
 
@@ -981,8 +1001,8 @@
     try { localStorage.setItem(K_KEY, String(kMed)); } catch (e) {}
     if (was !== kMed) reportState();
   }
-  // 🎤 rezultatas iš signalo (be puslapio garso). Toks matavimas aiškus (vienas aiškus smaigalys), todėl
-  // balsuoja kaip labai aiškus 🎤 (dvigubas balsas).
+  // 🎤 rezultatas iš signalo (be puslapio garso). Balsuoja vienu balsu (autoResult): delsą keičia tik du
+  // sutampantys matavimai, ne vienas signalas.
   function fromSignal(sig, m) {
     if (!sig || !sig.ok) return null;
     var ms = Math.round(sig.ms + linkK());
@@ -1020,14 +1040,34 @@
 
   function stopRamp() { clearInterval(rampTimer); rampTimer = 0; }
 
+  function pauseForManualSet() {
+    if (autoOn) {
+      autoOn = false; manualPaused = true;
+      logAuto('auto paused by manual delay');
+    }
+    stopRamp();
+    clearTimeout(autoTimer); autoTimer = 0;
+    if (measQuiet && measCancel) measCancel();
+  }
+
+  function applyDelay(ms) {
+    delayMs = Math.max(MIN_MS, Math.min(3000, Math.round(ms) || 0));
+    if (noDelay === 'mse' && window.__xfMse) window.__xfMse.set(Math.max(0, delayMs));
+    localStorage.setItem(KEY, String(delayMs));
+    reportState();
+    updateLabel();
+    if (delayMs > 0) start(); else stop();
+    return delayMs;
+  }
+
   function rampTo(target) {
     stopRamp();
     // Didelis pokytis pritaikomas ne ilgiau kaip per ~1 s (žingsnis didesnis), mažas – po RAMP_STEP.
     var step = Math.max(RAMP_STEP, Math.ceil(Math.abs(target - delayMs) / 10));
     rampTimer = setInterval(function () {
       var d = target - delayMs;
-      if (Math.abs(d) <= step) { stopRamp(); api.set(target); return; }
-      api.set(delayMs + (d > 0 ? step : -step));
+      if (Math.abs(d) <= step) { stopRamp(); applyDelay(target); return; }
+      applyDelay(delayMs + (d > 0 ? step : -step));
     }, 100);
   }
 
@@ -1048,6 +1088,20 @@
   function autoResult(res, err) {
     if (!autoOn) return;   // išjungta, kol vyko matavimas
     if (err === NO_PERM || err === NO_APP) { autoBlocked = true; logAuto('stopped: ' + err); updateLabel(); return; }
+    if (err === MIC_MUTED) {
+      // Ne nepavykęs bandymas: mikrofonas grįš (servisas jį gaus), tad tarpas neauga, o žurnale – kartą.
+      if (!mutedSaid) { mutedSaid = true; logAuto(MIC_MUTED + ', asking every ' + MUTED_RETRY_MS / 1000 + ' s'); }
+      autoSchedule(MUTED_RETRY_MS);
+      return;
+    }
+    mutedSaid = false;
+    if (err === ASSISTANT_ERR) {
+      // Gemini klausosi: mikrofonas jo (programa matavimą atmetė / nutraukė). Ne nesėkmė – bandom vėliau, tarpas neauga.
+      if (!assistantSaid) { assistantSaid = true; logAuto('paused: ' + ASSISTANT_ERR + ', asking every ' + ASSISTANT_RETRY_MS / 1000 + ' s'); }
+      autoSchedule(ASSISTANT_RETRY_MS);
+      return;
+    }
+    if (assistantSaid) { assistantSaid = false; logAuto('resumed: voice assistant done'); }
     if (WEB && err === NO_HEAR) {
       // Svetainė video garso neduoda, o sinchronizavimo signalas nustatymuose išjungtas: kartoti nėra
       // prasmės. Kitos signalo klaidos laikinos – jas kartoja įprastas retėjantis bandymas.
@@ -1091,7 +1145,9 @@
     if (noHear) { noHear = false; updateLabel(); }
     // Svetainė girdima: auto pats randa delsą, ranka įsiminta šios svetainės reikšmė nebereikalinga.
     if (WEB && siteMs != null) { localStorage.removeItem(SITE_KEY); siteMs = null; }
-    var w = res.ok && ((split && res.conf >= VOTE_CONF) || (res.conf >= CLEAR_CONF && res.ratio >= CLEAR_RATIO)) ? 2 : 1;
+    // Signalo rezultatas – visada vienas balsas: jo „aiškumas“ (conf 0.9) sugalvotas, o automobilyje signalas
+    // šokinėja (2026-12-09 Taycan: −90…2465 ms per minutę; vienas −90 pakeitė teisingą 212 į −239).
+    var w = !res.signal && res.ok && ((split && res.conf >= VOTE_CONF) || (res.conf >= CLEAR_CONF && res.ratio >= CLEAR_RATIO)) ? 2 : 1;
     recent.push({ ms: res.ms, at: now, w: w, n: tryN });
     if (recent.length > POOL_N) recent.shift();
     var grp = near(res.ms, AGREE_MS), W = weight(grp), med = voteMedian(grp), target = clamp(med - micOffset);
@@ -1165,6 +1221,7 @@
   }
 
   function setAuto(on) {
+    manualPaused = false;
     autoOn = !!on;
     localStorage.setItem(AUTO_KEY, autoOn ? '1' : '0');
     autoBlocked = false; stableN = 0;
@@ -1467,10 +1524,12 @@
     // ir visi vėlesni būdavo atmetami (t <= lastT), vaizdas sustingdavo iki prasukimo.
     if (!(t > nowMs - 1000 && t < nowMs + 1000)) t = nowMs;
     // 60 fps video (720p60): automobilio ekranas rodo ~30 fps, o kiekvieno kadro kopija ir piešimas dvigubina
-    // darbą ir kaitina telefoną. Imamas kadras ne dažniau kaip kas CAP_MIN_MS (30 fps video – visi kadrai).
-    if (!testVid && t > capAt && t - capAt < CAP_MIN_MS) return;
-    capAt = t;
+    // darbą ir kaitina telefoną. Imamas kadras ne dažniau kaip kas CAP_MIN_MS video laiko (30 fps video – visi
+    // kadrai). Matuojama media laiku, ne ekrano laiku: expectedDisplayTime pririštas prie vsync, todėl 30 fps
+    // kadras, pavėlavęs vienu vsync, duodavo 16 ms tarpą ir kitas būdavo atmetamas (~15 fps vietoj 30).
     var mt = meta ? meta.mediaTime : video.currentTime;
+    if (!testVid && mt > capMt && (mt - capMt) * 1000 / (video.playbackRate || 1) < CAP_MIN_MS) return;
+    capMt = mt;
     var g0 = gen, t0 = nowMs, pg = pgen;
     if (pending === 0) pendingAt = nowMs;
     pending++;
@@ -1758,13 +1817,8 @@
     // Kaip ⏱ −/+ (ranka): sustabdo auto žingsnius, Web – ir šios svetainės delsa (automobilio ekrano skydelis).
     manual: function (ms) { manualSet(Math.max(MIN_MS, Math.min(3000, Math.round(ms) || 0))); return delayMs; },
     set: function (ms) {
-      delayMs = Math.max(MIN_MS, Math.min(3000, Math.round(ms) || 0));
-      if (noDelay === 'mse' && window.__xfMse) window.__xfMse.set(Math.max(0, delayMs));
-      localStorage.setItem(KEY, String(delayMs));
-      reportState();
-      updateLabel();
-      if (delayMs > 0) start(); else stop();
-      return delayMs;
+      pauseForManualSet();
+      return applyDelay(ms);
     },
     attach: function () {
       var v = activeVideo();

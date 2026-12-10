@@ -75,6 +75,15 @@ public class LiveButtonMatcherTest {
 		assertTrue(LiveButtonMatcher.matches(null, "Gemini Live", null, false));
 	}
 
+	/** Gemini's button as seen on 2026-12-09 (Lithuanian, a Compose node that is not marked clickable). */
+	@Test
+	public void geminiOpenLiveButtonMatchesWhenNotClickable() {
+		assertTrue(LiveButtonMatcher.matches(null, "Atidaryti „Gemini Live“", null, false));
+		assertTrue(LiveButtonMatcher.matches(null, "Open Gemini Live", null, false));
+		assertFalse(LiveButtonMatcher.matches(null, "Uždaryti „Gemini Live“", null, false));
+		assertFalse(LiveButtonMatcher.matches(null, null, "Ar galiu kalbėtis su Gemini Live automobilyje", false));
+	}
+
 	@Test
 	public void surerMatchesScoreHigher() {
 		int idAndExact = LiveButtonMatcher.score("x:id/live_button", "Live", null, true);

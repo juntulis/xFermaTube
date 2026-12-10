@@ -13,6 +13,10 @@ import kotlin.math.roundToInt
  * every dropped frame was encoded and copied for nothing. One overflow is not enough to act (a single
  * Wi-Fi hiccup); a second within [REPEAT_WINDOW_MS], or the link staying slow for [SLOW_TICKS] ticks,
  * steps down. Thermal SEVERE caps the rate too (less to encode and to send over Wi-Fi).
+ *
+ * A congestion also sets a ceiling a step below the rate it happened at: climbing back to the same
+ * rate only repeats it (on Wi-Fi it looped every few minutes: up to 8 Mb/s, congestion, drop, up
+ * again). The ceiling rises a step only after [CEILING_RELAX_MS] without a congestion.
  */
 class BitrateController(
     val start: Int,
@@ -33,6 +37,9 @@ class BitrateController(
     private var lastChangeMs = NEVER
     private var cleanSinceMs = nowMs
     private var slowTicks = 0
+    /** The highest rate the link has carried without a congestion: see the class comment. */
+    private var ceiling = start
+    private var ceilingSinceMs = nowMs
 
     /** The channel dropped its backlog (and asks for a key frame): call before requesting it. */
     @Synchronized
@@ -40,6 +47,8 @@ class BitrateController(
         val repeated = nowMs - lastCongestionMs <= REPEAT_WINDOW_MS
         lastCongestionMs = nowMs
         cleanSinceMs = nowMs
+        ceiling = minOf(ceiling, maxOf(floor, (current * CEILING).roundToInt()))
+        ceilingSinceMs = nowMs
         return if (repeated) stepDown(nowMs) else null
     }
 
@@ -58,9 +67,14 @@ class BitrateController(
             return stepDown(nowMs)
         }
         slowTicks = 0
-        if (current >= cap) return null
+        if (ceiling < start && nowMs - ceilingSinceMs >= CEILING_RELAX_MS) {
+            ceiling = minOf(start, (ceiling * UP).roundToInt())
+            ceilingSinceMs = nowMs
+        }
+        val top = minOf(cap, ceiling)
+        if (current >= top) return null
         if (nowMs - cleanSinceMs < RECOVER_AFTER_MS || nowMs - lastChangeMs < RECOVER_AFTER_MS) return null
-        return change(minOf(cap, (current * UP).roundToInt()), nowMs)
+        return change(minOf(top, (current * UP).roundToInt()), nowMs)
     }
 
     /** Thermal status (PowerManager.THERMAL_STATUS_*): from SEVERE on, the rate is capped. */
@@ -100,6 +114,10 @@ class BitrateController(
         const val RECOVER_AFTER_MS = 20_000L
         const val DOWN = 0.7
         const val UP = 1.15
+        /** The ceiling after a congestion: this share of the rate it happened at. */
+        const val CEILING = 0.85
+        /** Congestion-free time before the ceiling rises a step. */
+        const val CEILING_RELAX_MS = 300_000L
         /** Share of the start rate allowed while the phone is hot. */
         const val HOT_CAP = 0.6
         /** PowerManager.THERMAL_STATUS_SEVERE. */

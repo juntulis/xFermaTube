@@ -78,8 +78,11 @@ class ProjectionSession(
     private val maxVideoHeight: Int = 1080,
     /** The phone's sound for the car's media channel; null leaves the sound on the phone. */
     private val audioSource: PcmSource.Factory? = null,
-    /** Wireless links: the phone sends pings and tells its stable id, as Android Auto does. */
-    wireless: Boolean = false,
+    /**
+     * Wireless links: the phone sends pings and tells its stable id, as Android Auto does. The
+     * video prefers 30 fps there (see [chooseVideo]).
+     */
+    private val wireless: Boolean = false,
     instanceId: String? = null,
 ) : AapSession.Callbacks {
 
@@ -259,18 +262,27 @@ class ProjectionSession(
         @Volatile private var wanted = false
         @Volatile private var asks = 0
         @Volatile private var closed = false
-        private val retry = Runnable { checkAnswer() }
+        private val retry = Runnable { synchronized(lock) { checkAnswer() } }
 
         override val granted: Boolean get() = carGranted || (wanted && asks > FOCUS_ASKS)
 
-        override fun request(playing: Boolean) {
+        /** The car's last answer was a plain LOSS (not transient): it won't hand the focus back by itself. */
+        @Volatile private var lostForGood = false
+        private val lock = Any()
+
+        override fun request(playing: Boolean) = synchronized(lock) { ask(playing) }
+
+        private fun ask(playing: Boolean) {
             wanted = playing
             main.removeCallbacks(retry)
             if (closed) return
             if (playing) {
                 answered = false
                 asks = 1
-                aap.requestAudioFocus(AudioFocusRequestType.AUDIO_FOCUS_GAIN, Priority.CONTROL)
+                // Same priority as the RELEASE (queued behind the stream's STOP): a CONTROL-priority GAIN
+                // could overtake a RELEASE still waiting behind a big video frame, and the car would answer
+                // the late RELEASE with LOSS, leaving the sound silent until the next 3 s pause.
+                aap.requestAudioFocus(AudioFocusRequestType.AUDIO_FOCUS_GAIN, Priority.AUDIO)
                 main.postDelayed(retry, FOCUS_RETRY_MS)
             } else {
                 // After the stream's STOP and its last data.
@@ -288,8 +300,21 @@ class ProjectionSession(
             main.postDelayed(retry, FOCUS_RETRY_MS)
         }
 
-        fun onCar(n: AudioFocusNotification) {
+        /**
+         * Main thread. The user is back on our screen while our sound still plays but the car took the focus
+         * (its radio, a call, the assistant): ask again, as a phone app would when the user presses play.
+         */
+        fun regain() = synchronized(lock) {
+            // Only after a plain LOSS (the user chose the radio, say): a transient one (a call, the car's
+            // assistant) the car ends itself, and asking then would cut into it.
+            if (closed || !wanted || carGranted || asks > 0 || !lostForGood) return@synchronized
+            Log.i(TAG, "back on our screen while our sound plays: asking the car for the audio focus again")
+            ask(true)
+        }
+
+        fun onCar(n: AudioFocusNotification): Unit = synchronized(lock) {
             answered = true
+            lostForGood = n.focusState == AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS
             carGranted = when (n.focusState) {
                 AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN, AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN_MEDIA_ONLY,
                 AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN_TRANSIENT,
@@ -300,15 +325,19 @@ class ProjectionSession(
             if (!carGranted) asks = 0
             Log.i(TAG, "car audio focus ${n.focusState.name.removePrefix("AUDIO_FOCUS_STATE_")}" +
                 if (n.unsolicited) " (car's own)" else "")
+            Unit
         }
 
-        fun close() {
+        fun close() = synchronized(lock) {
             closed = true
             main.removeCallbacks(retry)
         }
     }
 
     // ------------------------------------------------------------------ video
+
+    /** Main thread: the car shows our picture (the last video focus was projected). */
+    private var videoProjected = true
 
     private val videoListener = object : VideoChannel.Listener {
         override fun chooseConfiguration(configs: List<VideoConfiguration>, preferred: List<Int>): Int {
@@ -317,7 +346,7 @@ class ProjectionSession(
                 val (w, h) = resolution(c.codecResolution)
                 "${w}x$h@${fps(c)} ${c.density}dpi m${c.widthMargin}x${c.heightMargin}"
             } + " preferred $preferred")
-            return chooseVideo(configs, preferred, maxVideoHeight)
+            return chooseVideo(configs, preferred, maxVideoHeight, prefer60 = !wireless)
         }
 
         override fun onVideoStart(index: Int, config: VideoConfiguration) {
@@ -338,7 +367,11 @@ class ProjectionSession(
             main.post {
                 encoder?.setSuspended(!projected)
                 lastFrameMs = SystemClock.elapsedRealtime()
+                val back = projected && !videoProjected
+                videoProjected = projected
                 if (projected) {
+                    // Only coming back from the car's own screen, not on a repeated "projected".
+                    if (back) focus.regain()
                     encoder?.requestKeyFrame()
                     display?.invalidate()
                     // The stall check sleeps while the car shows its own screen.
@@ -355,6 +388,7 @@ class ProjectionSession(
         override fun onKeyFrameNeeded() {
             // The backlog was dropped: a lower rate first, so the resync key frame is smaller too.
             rate?.onCongestion(SystemClock.elapsedRealtime())?.let { logBitrate(it, "congestion") }
+            Log.i(TAG, "video backlog dropped: ${video?.report()}")
             encoder?.requestKeyFrame()
             display?.invalidate()
         }
@@ -363,8 +397,10 @@ class ProjectionSession(
     private fun startProjection(config: VideoConfiguration) {
         teardownVideo()
         val (w, h) = resolution(config.codecResolution)
-        val fps = fps(config)
-        val dpi = if (config.density > 0) config.density else defaultDensity(minOf(w, h))
+        // On Wi-Fi at most 30 frames a second, also when the car offers only 60 fps configs (Taycan,
+        // 2026-12-10): videos are 25-30 fps anyway, and 60 doubled the frames the car's link must carry.
+        val fps = if (wireless) minOf(30, fps(config)) else fps(config)
+        val dpi =if (config.density > 0) config.density else defaultDensity(minOf(w, h))
         val layout = ProjectionLayout.of(config, w, h)
         Log.i(TAG, "projection ${w}x$h@$fps ${dpi}dpi${layout.describe()}")
         val ch = video ?: return
@@ -388,8 +424,8 @@ class ProjectionSession(
                 windowBytes += length
                 val span = now - windowStart
                 if (span >= FRAME_STATS_MS) {
-                    Log.i(TAG, "video: %.1f fps, %d kB/s over %d min".format(java.util.Locale.ROOT,
-                        windowFrames * 1000.0 / span, windowBytes / span, span / 60_000))
+                    Log.i(TAG, "video: %.1f fps, %d kB/s over %d min; %s".format(java.util.Locale.ROOT,
+                        windowFrames * 1000.0 / span, windowBytes / span, span / 60_000, ch.report()))
                     windowStart = now
                     windowFrames = 0
                     windowBytes = 0
@@ -701,9 +737,10 @@ class ProjectionSession(
         /**
          * The largest H.264 configuration whose visible short side fits [maxHeight], among the head
          * unit's preferred ones when it gave any; the wider visible picture wins a tie (the car's
-         * real shape), then 60 fps.
+         * real shape), then 60 fps, or 30 when not [prefer60]: on Wi-Fi 60 fps doubled the frames
+         * (most of them repeats of 30 fps video) and the link congested.
          */
-        fun chooseVideo(configs: List<VideoConfiguration>, preferred: List<Int>, maxHeight: Int): Int {
+        fun chooseVideo(configs: List<VideoConfiguration>, preferred: List<Int>, maxHeight: Int, prefer60: Boolean = true): Int {
             fun h264(i: Int) = !configs[i].hasVideoCodecType() || configs[i].videoCodecType == MediaCodecType.MEDIA_CODEC_VIDEO_H264_BP
             val all = configs.indices.filter { preferred.isEmpty() || it in preferred }.ifEmpty { configs.indices.toList() }
             val candidates = all.filter(::h264).ifEmpty { configs.indices.filter(::h264) }.ifEmpty { all }
@@ -714,7 +751,7 @@ class ProjectionSession(
                 val s = minOf(vw, vh)
                 val fits = s <= maxHeight
                 return (if (fits) 1_000_000_000L else 0L) + (if (fits) s else -s) * 100_000L + maxOf(vw, vh) * 10L +
-                    (if (configs[i].frameRate == VideoFrameRateType.VIDEO_FPS_60) 1 else 0)
+                    (if ((configs[i].frameRate == VideoFrameRateType.VIDEO_FPS_60) == prefer60) 1 else 0)
             }
             return candidates.filter { portrait(it) == shape }.maxByOrNull(::score) ?: 0
         }

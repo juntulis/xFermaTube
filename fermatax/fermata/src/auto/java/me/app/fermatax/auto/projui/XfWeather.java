@@ -2,6 +2,7 @@ package me.app.fermatax.auto.projui;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -51,7 +52,8 @@ final class XfWeather {
 	/** Older than one refresh (plus a minute of slack): the tile says when it was updated. */
 	static final long STALE_AFTER_MS = REFRESH_MS + 60_000L;
 	/** A forecast older than this is dropped, even when no new one could be fetched (may be another town). */
-	static final long MAX_AGE_MS = 2 * 3600_000L;
+	static final long MAX_AGE_MS = 3 * 3600_000L;
+	private static final String CACHE_PREFS = "xf_weather_cache";
 	// Only the worker writes these; the main thread reads nextFetch to schedule the next refresh.
 	// Failed attempts also get a cooldown.
 	private static volatile long nextFetch;
@@ -140,7 +142,7 @@ final class XfWeather {
 
 	/** Parses an Open-Meteo answer (package-private for tests). */
 	static XfWeather parse(String json) throws JSONException {
-		return new XfWeather(new JSONObject(json));
+		return new XfWeather(new JSONObject(json), System.currentTimeMillis(), SystemClock.elapsedRealtime());
 	}
 
 	/** Milliseconds since the forecast was fetched. */
@@ -162,9 +164,9 @@ final class XfWeather {
 		return ageMs <= MAX_AGE_MS;
 	}
 
-	private XfWeather(JSONObject forecast) throws JSONException {
-		updatedAt = System.currentTimeMillis();
-		fetchedElapsed = SystemClock.elapsedRealtime();
+	private XfWeather(JSONObject forecast, long updatedAt, long fetchedElapsed) throws JSONException {
+		this.updatedAt = updatedAt;
+		this.fetchedElapsed = fetchedElapsed;
 		JSONObject current = forecast.getJSONObject("current");
 		degrees = rounded(current.getDouble("temperature_2m"));
 		feelsLike = rounded(current.getDouble("apparent_temperature"));
@@ -211,17 +213,43 @@ final class XfWeather {
 				// Permission taken away: forget where we were, and fetch at once when it comes back.
 				cached = null;
 				nextFetch = 0;
+				app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().apply();
 				status = Status.NO_PERMISSION;
 			} else {
-				result = read(app);
+				SharedPreferences prefs = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
+				if (nextFetch == 0) {
+					cached = restore(prefs);
+					if (cached != null) deliver(ref, cached, Status.READY);
+				}
+				result = read(app, prefs);
 				status = result == null ? Status.UNAVAILABLE : Status.READY;
 			}
-			XfWeather weather = result;
-			MAIN.post(() -> {
-				Callback c = ref.get();
-				if (c != null) c.accept(weather, status);
-			});
+			deliver(ref, result, status);
 		});
+	}
+
+	private static void deliver(WeakReference<Callback> ref, @Nullable XfWeather weather, Status status) {
+		MAIN.post(() -> {
+			Callback c = ref.get();
+			if (c != null) c.accept(weather, status);
+		});
+	}
+
+	@Nullable
+	private static XfWeather restore(SharedPreferences prefs) {
+		try {
+			long updated = prefs.getLong("updated", 0);
+			long age = System.currentTimeMillis() - updated;
+			if (updated <= 0 || age < 0 || age >= MAX_AGE_MS) return null;
+			String json = prefs.getString("forecast", null);
+			if (json == null) return null;
+			XfWeather weather = new XfWeather(new JSONObject(json), updated, SystemClock.elapsedRealtime() - age);
+			weather.place = prefs.getString("place", null);
+			return weather;
+		} catch (JSONException | ClassCastException invalid) {
+			prefs.edit().clear().apply();
+			return null;
+		}
 	}
 
 	private static boolean permitted(Context app) {
@@ -235,7 +263,7 @@ final class XfWeather {
 	 * old; the caller shows its age.
 	 */
 	@Nullable
-	private static XfWeather read(Context app) {
+	private static XfWeather read(Context app, SharedPreferences prefs) {
 		if (SystemClock.elapsedRealtime() < nextFetch) return usable();
 		boolean fetched = false;
 		try {
@@ -255,8 +283,9 @@ final class XfWeather {
 					newest = fix;
 				}
 			}
-			// Nothing remembered (or hours old): ask the phone once for a fresh approximate fix.
-			if (newest == null || SystemClock.elapsedRealtimeNanos() - newest.getElapsedRealtimeNanos() > 3 * 3600_000_000_000L) {
+			// Nothing remembered (or hours old): ask the phone once for a fresh approximate fix (8 s at most).
+			if (newest == null || SystemClock.elapsedRealtimeNanos() - newest.getElapsedRealtimeNanos()
+					>= TimeUnit.HOURS.toNanos(3)) {
 				Location fresh = current(lm, enabled);
 				if (fresh != null) newest = fresh;
 				// A fix from days ago may be another town: better no weather than the wrong one.
@@ -264,8 +293,17 @@ final class XfWeather {
 						> 24 * 3600_000_000_000L) newest = null;
 			}
 			if (newest != null) {
-				XfWeather fresh = fetch(newest);
-				fresh.place = place(app, newest);
+				String json = fetch(newest);
+				XfWeather fresh = parse(json);
+				float lat = (float) newest.getLatitude(), lon = (float) newest.getLongitude();
+				SharedPreferences.Editor entry = prefs.edit().putString("forecast", json)
+						.putLong("updated", fresh.updatedAt).putFloat("latitude", lat).putFloat("longitude", lon);
+				fresh.place = nearbyPlace(prefs, newest);
+				if (fresh.place == null) {
+					fresh.place = place(app, newest);
+					entry.putString("place", fresh.place).putFloat("placeLat", lat).putFloat("placeLon", lon);
+				}
+				entry.apply();
 				cached = fresh;
 				fetched = true;
 			}
@@ -287,12 +325,14 @@ final class XfWeather {
 		return c;
 	}
 
-	/** A single fresh fix, waiting up to 10 s; null when the phone can't tell. */
+	/** Wait up to eight seconds across all providers. */
 	@Nullable
 	private static Location current(LocationManager lm, List<String> enabled) {
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+		long deadline = SystemClock.elapsedRealtime() + 8000;
 		for (String provider : new String[]{"network", "fused"}) {
 			if (!enabled.contains(provider)) continue;
+			if (SystemClock.elapsedRealtime() >= deadline) break;
 			CountDownLatch done = new CountDownLatch(1);
 			Location[] fix = new Location[1];
 			CancellationSignal cancel = new CancellationSignal();
@@ -301,7 +341,10 @@ final class XfWeather {
 					fix[0] = l;
 					done.countDown();
 				});
-				if (!done.await(10, TimeUnit.SECONDS)) cancel.cancel();
+				if (!done.await(deadline - SystemClock.elapsedRealtime(), TimeUnit.MILLISECONDS)) {
+					cancel.cancel();
+					return null;
+				}
 			} catch (SecurityException | IllegalArgumentException unavailable) {
 				continue;
 			} catch (InterruptedException e) {
@@ -312,6 +355,17 @@ final class XfWeather {
 			if (fix[0] != null) return fix[0];
 		}
 		return null;
+	}
+
+	@Nullable
+	private static String nearbyPlace(SharedPreferences prefs, Location fix) {
+		// Compare with the actual lookup, not successive nearby fixes: the name must not drift.
+		String name = prefs.getString("place", null);
+		if (name == null || !prefs.contains("placeLat") || !prefs.contains("placeLon")) return null;
+		float[] distance = new float[1];
+		Location.distanceBetween(prefs.getFloat("placeLat", 0), prefs.getFloat("placeLon", 0),
+				fix.getLatitude(), fix.getLongitude(), distance);
+		return distance[0] <= 2000 ? name : null;
 	}
 
 	/** The fix's town by the phone's own geocoder (same 2-decimal rounding as the forecast); null if it can't tell. */
@@ -333,7 +387,7 @@ final class XfWeather {
 		return null;
 	}
 
-	private static XfWeather fetch(Location fix) throws IOException, JSONException {
+	private static String fetch(Location fix) throws IOException {
 		URL url = new URL(String.format(Locale.US, "https://api.open-meteo.com/v1/forecast"
 				+ "?latitude=%.2f&longitude=%.2f&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m"
 				+ "&hourly=temperature_2m,weather_code,is_day,precipitation_probability"
@@ -354,7 +408,7 @@ final class XfWeather {
 					if (json.length() + n > 32 * 1024) throw new IOException("Weather answer too big");
 					json.append(buf, 0, n);
 				}
-				return new XfWeather(new JSONObject(json.toString()));
+				return json.toString();
 			}
 		} finally {
 			connection.disconnect();

@@ -31,7 +31,6 @@ final class LiveButtonClicker {
 	static final int NOT_FOUND = 0;
 	static final int UNAVAILABLE = -4;
 	private static final int MAX_NODES = 3000;
-	private static final int MAX_ANCESTORS = 4;
 	private static final int WINDOW_READS = 3;
 	private static final long WINDOW_READ_GAP_MS = 150;
 
@@ -170,11 +169,10 @@ final class LiveButtonClicker {
 			Log.i(TAG, "Live button not found, windows " + windows.size() + ", nodes " + seen);
 			return NOT_FOUND;
 		}
-		// A label inside the button: its nearest clickable ancestor, but not a far one (a whole panel).
+		// Gemini's Live button is a Compose node that is not marked clickable, inside clickable input panels: clicking
+		// such an ancestor focuses the text field (the keyboard comes up) instead. Tap its own middle then.
 		AccessibilityNodeInfo target = best;
-		for (int up = 0; target != null && !target.isClickable() && up < MAX_ANCESTORS; up++) target = target.getParent();
-		if (target == null || !target.isClickable() || !isGemini(target.getPackageName())) target = best;
-		boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+		boolean ok = best.isClickable() && best.performAction(AccessibilityNodeInfo.ACTION_CLICK);
 		// Gemini's Live button is a Compose node that is not marked clickable: tap its middle on that display instead.
 		String why = ok ? "" : tapMiddle(target, displayId);
 		boolean tapped = !ok && why.isEmpty();

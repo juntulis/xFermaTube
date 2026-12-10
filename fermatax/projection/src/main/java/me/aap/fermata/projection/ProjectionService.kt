@@ -52,6 +52,8 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     /** The microphone type was asked for (once per service; see micForeground()). */
     private var micFgs = false
     private var micTries = 0
+    /** The pending microphone retry of the current session, if any (main thread only). */
+    private var micRetry: Runnable? = null
 
     /** A class named in this service's manifest entry (meta-data [key]: [META_UI], [META_AUDIO]). */
     private fun metaClass(key: String): String? = try {
@@ -227,6 +229,7 @@ class ProjectionService : Service(), ProjectionSession.Listener {
             cls?.let { c -> { newUi(c) } }, audioSource = audioSource(), wireless = wireless,
             instanceId = WirelessConnector.instanceId(this))
         micRelease() // a new session gets its own microphone tries
+        wifiLocks(wireless)
         session = s
         sessionFromAdb = adb
         // The adb desk test runs over the cable too.
@@ -248,23 +251,41 @@ class ProjectionService : Service(), ProjectionSession.Listener {
      * Android 14+ may refuse the type from the background: then the sync is set by hand, as before.
      */
     private fun micForeground() {
-        if (micFgs || micTries >= 3 || Build.VERSION.SDK_INT < 30) return
+        // One retry chain at a time: each status used to start its own, and ~6 statuses burned all the tries
+        // in 10 s while the phone was still locked (2026-12-09 21:31, auto sync deaf the whole drive).
+        if (micFgs || micRetry != null || micTries >= MIC_TRIES || Build.VERSION.SDK_INT < 30) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         micTries++
         try {
             startForeground(NOTIFICATION_ID, notification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             micFgs = true
-            Log.i(TAG, "microphone kept for auto sync")
+            Log.i(TAG, "microphone kept for auto sync" + if (micTries > 1) " (try $micTries)" else "")
         } catch (e: Exception) {
-            // Tried again on the next status (the car UI may not be up yet), at most 3 times a session.
-            Log.w(TAG, "microphone not allowed in the background (${e.javaClass.simpleName}): auto sync can't listen")
+            // The statuses come before the car UI is up (2026-12-09, right after a phone restart all of them
+            // failed and auto sync heard silence the whole drive): try again a few times after that too.
+            val s = session
+            if (micTries < MIC_TRIES) {
+                val r = object : Runnable {
+                    override fun run() {
+                        // A stale chain (an older session) must not touch the current one's retry.
+                        if (micRetry !== this) return
+                        micRetry = null
+                        if (s != null && s === session) micForeground()
+                    }
+                }
+                micRetry = r
+                main.postDelayed(r, MIC_RETRY_MS)
+            }
+            else Log.w(TAG, "microphone not allowed in the background (${e.javaClass.simpleName}): auto sync can't listen")
         }
     }
 
     /** The session ended but the service waits for the next one: give the microphone back. */
     private fun micRelease() {
         micTries = 0
+        micRetry?.let { main.removeCallbacks(it) }
+        micRetry = null
         if (!micFgs) return
         micFgs = false
         goForeground()
@@ -273,6 +294,7 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     override fun onEnded(session: ProjectionSession, reason: String) {
         if (session !== this.session) return
         this.session = null
+        wifiLocks(false)
         CarLinkState.disconnected(session)
         var why = reason
         val refusal = session.certificateRefusal
@@ -310,7 +332,37 @@ class ProjectionService : Service(), ProjectionSession.Listener {
                 .build())
     }
 
+    /**
+     * Wi-Fi projection: the phone's Wi-Fi power save (and its low-latency mode off) held frames back for a moment
+     * every few seconds, a short freeze of the whole car picture, map included (2026-12-10). Android Auto keeps
+     * Wi-Fi awake the same way while it projects. Low latency counts only while our car UI is in the foreground,
+     * high performance (no power save) covers the rest.
+     */
+    private var wifiLocks: List<android.net.wifi.WifiManager.WifiLock> = emptyList()
+
+    @Suppress("DEPRECATION")
+    private fun wifiLocks(on: Boolean) {
+        if (on == wifiLocks.isNotEmpty()) return
+        if (!on) {
+            wifiLocks.forEach { runCatching { if (it.isHeld) it.release() } }
+            wifiLocks = emptyList()
+            Log.i(TAG, "Wi-Fi kept awake: off")
+            return
+        }
+        val wm = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java) ?: return
+        val modes = buildList {
+            add(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF)
+            if (Build.VERSION.SDK_INT >= 29) add(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY)
+        }
+        wifiLocks = modes.mapNotNull { mode ->
+            runCatching { wm.createWifiLock(mode, "xf:projection").apply { setReferenceCounted(false); acquire() } }
+                .onFailure { Log.w(TAG, "Wi-Fi lock $mode failed: ${it.javaClass.simpleName}") }.getOrNull()
+        }
+        Log.i(TAG, "Wi-Fi kept awake: ${wifiLocks.size} of ${modes.size} locks")
+    }
+
     private fun stopEverything() {
+        wifiLocks(false)
         wireless?.cancel(); wireless = null
         session?.let { CarLinkState.disconnected(it) }
         session?.stop(); session = null
@@ -321,6 +373,7 @@ class ProjectionService : Service(), ProjectionSession.Listener {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        wifiLocks(false)
         wireless?.cancel(); wireless = null
         session?.let { CarLinkState.disconnected(it) }
         session?.stop(); session = null
@@ -374,6 +427,9 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         const val EXTRA_ADDRESS = "address"
         private const val CHANNEL = "xf_projection"
         private const val NOTIFICATION_ID = 0x5850
+        /** Microphone foreground tries a session, one every [MIC_RETRY_MS] (~2 min: a locked phone gets unlocked). */
+        private const val MIC_TRIES = 24
+        private const val MIC_RETRY_MS = 5_000L
         private const val RESULT_NOTIFICATION_ID = 0x5851
         private const val TAG = "XfProjectionService"
         /** More than this many sessions within [CHURN_WINDOW_MS] pause new ones for [CHURN_PAUSE_MS]. */

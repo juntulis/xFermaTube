@@ -237,6 +237,36 @@ public final class XfCallState {
 	}
 
 	/** The packages that post Gemini Live's notification, and its channel. */
+	/** The car's voice assistant (Gemini Live) was started and not stopped yet: the microphone is all its. */
+	private static volatile boolean assistantListening;
+	/** Until when (elapsedRealtime) the microphone stays left alone after the assistant ended. */
+	private static volatile long assistantQuietUntil;
+	private static final long ASSISTANT_AFTER_MS = 8_000;
+
+	/** From the car UI's assistant: started (true) or stopped (false). */
+	public static void setAssistantListening(boolean on) {
+		assistantListening = on;
+		if (!on) assistantQuietUntil = android.os.SystemClock.elapsedRealtime() + ASSISTANT_AFTER_MS;
+	}
+
+	/**
+	 * The assistant listens now or ended moments ago: auto sync's microphone measurements wait
+	 * (2026-12-10: a measurement during Gemini Live, and Gemini did not hear the driver).
+	 */
+	public static boolean assistantNear() {
+		return assistantListening || assistantLiveShown
+				|| (android.os.SystemClock.elapsedRealtime() < assistantQuietUntil);
+	}
+
+	/** Gemini Live's own notification is up: it still listens, whatever our start/stop said. */
+	private static volatile boolean assistantLiveShown;
+
+	/** From the car UI's assistant: Live's notification came (true) or went (false). */
+	public static void setAssistantLiveShown(boolean on) {
+		if (assistantLiveShown && !on) assistantQuietUntil = android.os.SystemClock.elapsedRealtime() + ASSISTANT_AFTER_MS;
+		assistantLiveShown = on;
+	}
+
 	public static final String GSA_PKG = "com.google.android.googlequicksearchbox";
 	public static final String BARD_PKG = "com.google.android.apps.bard";
 	public static final String LIVE_CHANNEL = "convmode_notification_channel_id";

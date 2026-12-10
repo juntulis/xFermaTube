@@ -69,6 +69,22 @@ public final class BackNavigationPolicy {
 		return NavReselectionAction.UNHANDLED;
 	}
 
+	/**
+	 * xFermaTube Projection: where Back goes once the page has nowhere left to go back to (its dashboard).
+	 * Set by the projected car UI while it runs; main thread.
+	 */
+	@androidx.annotation.Nullable
+	private static Runnable carRootBack;
+
+	public static void setCarRootBack(@androidx.annotation.Nullable Runnable r) {
+		carRootBack = r;
+	}
+
+	/** Clears the hook only if it is still [r] (an old car UI's teardown must not clear a newer one's). */
+	public static void clearCarRootBack(Runnable r) {
+		if (carRootBack == r) carRootBack = null;
+	}
+
 	public static void handleActivityBack(MainActivityDelegate a) {
 		if (a.getGlassRailController().onBackPressed()) return;
 
@@ -83,6 +99,13 @@ public final class BackNavigationPolicy {
 
 		ActivityFragment f = a.getActiveFragment();
 		if ((f != null) && f.onBackPressed()) return;
+		// Projection: the page had nowhere left to go, so the dashboard; never another root page (Back from
+		// an app's settings opened YouTube) and never finish (that closed the whole car UI).
+		Runnable rootBack = carRootBack;
+		if ((rootBack != null) && a.isCarActivity()) {
+			rootBack.run();
+			return;
+		}
 		// xFermata car UI: Settings' root page goes back to the screen it was opened from.
 		if ((f != null) && (f.getFragmentId() == R.id.settings_fragment) && a.xfReturnFromSettings()) return;
 		// xFermata: automobilyje YouTube yra vienintelis šakninis ekranas, todėl „Atgal“ jame uždaro programą.

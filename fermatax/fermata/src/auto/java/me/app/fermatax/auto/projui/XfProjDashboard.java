@@ -49,6 +49,7 @@ import me.aap.fermata.ui.carapps.PhoneAppsStatus;
 import me.aap.fermata.xf.XfCallState;
 import me.aap.fermata.xf.XfNotifState;
 import me.app.fermatax.auto.carapps.CarDisplayClient;
+import me.app.fermatax.auto.carapps.XfPhoneSound;
 
 import static me.app.fermatax.auto.projui.XfProjDashboardViews.*;
 
@@ -291,7 +292,8 @@ public final class XfProjDashboard extends FrameLayout {
 		leftCol.addView(groups, FULL, WRAP);
 		Tiles sync = section("Play here · sound synced", ROLE_SYNC);
 		phones = section("Phone apps · open beside", ROLE_PHONES);
-		youtubeTile = tile(sync, "YouTube", "youtube", null, null, host::openYoutube);
+		// d9f186: with a video loaded the tile goes back to it as it is (fullscreen), not to YouTube's home.
+		youtubeTile = tile(sync, "YouTube", "youtube", null, null, this::youtubeHeroTap);
 		webTile = tile(sync, "Web", "web", null, null, host::openWeb);
 		tile(sync, "History", "history", null, null, host::openYoutubeHistory);
 		tile(sync, "Bookmarks", "bookmarks", null, null, host::openWebBookmarks);
@@ -1060,6 +1062,7 @@ public final class XfProjDashboard extends FrameLayout {
 				: app.registerReceiver(batteryReceiver, filter);
 		onBattery(sticky);
 		CarDisplayClient.get().addStateListener(helperListener);
+		XfPhoneSound.addListener(soundListener);
 		CarLinkState.addListener(linkListener);
 		XfNotifState.get().addListener(notifListener);
 		XfCallState.get().addMissedListener(badgeUpdate);
@@ -1080,6 +1083,7 @@ public final class XfProjDashboard extends FrameLayout {
 			// Already gone.
 		}
 		CarDisplayClient.get().removeStateListener(helperListener);
+		XfPhoneSound.removeListener(soundListener);
 		CarLinkState.removeListener(linkListener);
 		XfNotifState.get().removeListener(notifListener);
 		XfCallState.get().removeMissedListener(badgeUpdate);
@@ -1105,6 +1109,7 @@ public final class XfProjDashboard extends FrameLayout {
 
 	/** The helper's state changes on its own threads: shown on the main one. */
 	private final Consumer<CarDisplayClient.State> helperListener = s -> post(this::refreshStatus);
+	private final Runnable soundListener = () -> post(this::refreshStatus);
 	private final Runnable linkListener = () -> post(this::onLinkChanged);
 
 	/** USB / Wi‑Fi or the car's day / night changed. */
@@ -1159,15 +1164,18 @@ public final class XfProjDashboard extends FrameLayout {
 		helper.setVisibility(state == HELPER_HIDDEN ? GONE : VISIBLE);
 		int color = state == HELPER_OK ? live : state == HELPER_FAILED ? DANGER : ORANGE;
 		((GradientDrawable) helperDot.getBackground()).setColor(color);
-		// Mockup: "Car sound ✓", the mark in the state's colour and bold.
+		// Mockup: "Car sound ✓", the mark in the state's colour and bold. ✓ only while the phone's sound is
+		// really captured for the car: a ready helper alone showed ✓ with a silent car (2026-12-09).
+		boolean flowing = state == HELPER_OK && XfPhoneSound.isCapturing();
+		int soundColor = flowing ? live : state == HELPER_FAILED ? DANGER : ORANGE;
 		SpannableStringBuilder sound = new SpannableStringBuilder("Car sound ");
 		int at = sound.length();
-		sound.append(state == HELPER_OK ? "✓" : state == HELPER_FAILED ? "✕" : "…");
-		sound.setSpan(new ForegroundColorSpan(color), at, sound.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		sound.append(flowing ? "✓" : state == HELPER_FAILED ? "✕" : "…");
+		sound.setSpan(new ForegroundColorSpan(soundColor), at, sound.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 		sound.setSpan(new StyleSpan(Typeface.BOLD), at, sound.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 		helperText.setText(sound);
 		helper.setContentDescription("Car sound and Waze helper: "
-				+ (state == HELPER_OK ? "running" : state == HELPER_FAILED ? "failed" : "waiting"));
+				+ (flowing ? "running" : state == HELPER_FAILED ? "failed" : "waiting"));
 		battery.setText(batteryPct < 0 ? "" : batteryPct + " %");
 		batteryItem.setVisibility(batteryPct < 0 ? GONE : VISIBLE);
 		batteryItem.setContentDescription(batteryPct < 0 ? null : "Phone battery " + batteryPct + " percent");
