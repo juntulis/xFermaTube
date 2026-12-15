@@ -42,6 +42,11 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     private var offeredCert: PhoneCertificates.Entry? = null
     /** A wireless connect in progress (main thread; the connecting thread compares against it). */
     @Volatile private var wireless: WirelessConnector? = null
+    /** The car of the last wireless start, for a reconnect over its kept Bluetooth link. */
+    private var wirelessAddress: String? = null
+    /** When the wireless connect in progress began, and whether its thread still works on it. */
+    private var wirelessSince = 0L
+    @Volatile private var wirelessOver: WirelessConnector? = null
     private var status = "Waiting for a head unit"
     /** Show the test pattern instead of the app (extra "test" on any start command). */
     private var testPattern = false
@@ -133,9 +138,22 @@ class ProjectionService : Service(), ProjectionSession.Listener {
             Log.i(TAG, "wireless start ignored: a head unit is connected already")
             return
         }
+        // Our own RFCOMM connect brings the car's Bluetooth link up, which arrives here as a new start: it must
+        // not cancel the very attempt that caused it (Taycan, 2026-12-10: every second try was cancelled this way,
+        // also the one that would have asked the car to start).
+        // Not for good: a connect that gave up a moment ago, or one that hangs, gives way to the new start.
+        val running = wireless
+        val now = SystemClock.elapsedRealtime()
+        if (running != null && wirelessOver !== running && now - wirelessSince < WIRELESS_SERIES_MAX_MS &&
+            wirelessAddress.equals(address, ignoreCase = true)) {
+            Log.i(TAG, "wireless start ignored: already connecting to this car")
+            return
+        }
         wireless?.cancel()
         val c = WirelessConnector(this)
         wireless = c
+        wirelessAddress = address
+        wirelessSince = now
         setStatus("Connecting to the car over Wi-Fi")
         Thread({
             var attempt = 0
@@ -153,10 +171,13 @@ class ProjectionService : Service(), ProjectionSession.Listener {
                     val delay = if (wireless === c) c.retryDelayMs(e) else null
                     Log.w(TAG, "wireless attempt $attempt failed" + (delay?.let { ", again in $it ms" } ?: ", giving up"), e)
                     if (delay == null) {
+                        wirelessOver = c // from here on a new start for this car is taken, not ignored
                         main.post {
                             if (wireless !== c) return@post
                             wireless = null
-                            if (session == null) projectionEnded("Wireless connection failed: ${e.message}")
+                            if (session != null) return@post
+                            if (CarLinkState.carJustLeft(SystemClock.elapsedRealtime())) carGone()
+                            else projectionEnded("Wireless connection failed: ${e.message}")
                         }
                         return@Thread
                     }
@@ -227,7 +248,9 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         Log.i(TAG, "offering the phone certificate: " + (cert?.let { "imported " + Log.p("${it.name} (${it.subject})") } ?: PhoneCertificates.GENERATED))
         val s = ProjectionSession(this, transport, cert?.identity ?: identity(this), { ctx, info -> TestPatternView(ctx, info) }, this,
             cls?.let { c -> { newUi(c) } }, audioSource = audioSource(), wireless = wireless,
-            instanceId = WirelessConnector.instanceId(this))
+            instanceId = WirelessConnector.instanceId(this), maxFps = ProjectionPrefs.fps(this))
+        // The car is back: the "disconnected" note of the last drive is stale.
+        getSystemService(NotificationManager::class.java).cancel(GONE_NOTIFICATION_ID)
         micRelease() // a new session gets its own microphone tries
         wifiLocks(wireless)
         session = s
@@ -292,10 +315,25 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     }
 
     override fun onEnded(session: ProjectionSession, reason: String) {
-        if (session !== this.session) return
+        if (session !== this.session) {
+            // Stopped on purpose (or replaced): its Bluetooth link is not kept for another session.
+            WirelessConnector.releaseKept()
+            return
+        }
         this.session = null
         wifiLocks(false)
         CarLinkState.disconnected(session)
+        // The car answered in this session: a connect that fails soon after it is the car leaving ([carGone]).
+        if (!sessionFromAdb && session.headUnitName.isNotEmpty()) CarLinkState.lastSessionEnd = SystemClock.elapsedRealtime()
+        // A Wi-Fi session that dropped (not a bye-bye): a new one over the Bluetooth link it kept, as
+        // Android Auto does. Closing that link made the Taycan drop the phone's Bluetooth, calls included.
+        val address = wirelessAddress
+        if (session.failed && address != null && WirelessConnector.isKept(address)) {
+            Log.i(TAG, "wireless session dropped ($reason): reconnecting over the kept Bluetooth link")
+            startWireless(address)
+            return
+        }
+        WirelessConnector.releaseKept()
         var why = reason
         val refusal = session.certificateRefusal
         val cert = offeredCert
@@ -333,6 +371,24 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     }
 
     /**
+     * A connect right after a session found the car gone (its ignition off, the phone carried away): that is
+     * leaving the car, not a failure, and is said so. Before (2026-12-12) a drive the car ended without a bye-bye
+     * left "Projection ended: Wireless connection failed: cannot reach the Android Auto service…" on the phone.
+     * The reason is in the log; the note is quiet and goes away by itself.
+     */
+    private fun carGone() {
+        Log.i(TAG, "the car is gone after its session: no error shown")
+        stopEverything()
+        getSystemService(NotificationManager::class.java).notify(GONE_NOTIFICATION_ID,
+            Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow)
+                .setContentTitle("Disconnected from the car")
+                .setAutoCancel(true)
+                .setTimeoutAfter(GONE_NOTE_MS)
+                .build())
+    }
+
+    /**
      * Wi-Fi projection: the phone's Wi-Fi power save (and its low-latency mode off) held frames back for a moment
      * every few seconds, a short freeze of the whole car picture, map included (2026-12-10). Android Auto keeps
      * Wi-Fi awake the same way while it projects. Low latency counts only while our car UI is in the foreground,
@@ -366,6 +422,7 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         wireless?.cancel(); wireless = null
         session?.let { CarLinkState.disconnected(it) }
         session?.stop(); session = null
+        WirelessConnector.releaseKept()
         adbServer?.stop(); adbServer = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -377,6 +434,7 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         wireless?.cancel(); wireless = null
         session?.let { CarLinkState.disconnected(it) }
         session?.stop(); session = null
+        WirelessConnector.releaseKept()
         adbServer?.stop(); adbServer = null
         super.onDestroy()
     }
@@ -431,10 +489,15 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         private const val MIC_TRIES = 24
         private const val MIC_RETRY_MS = 5_000L
         private const val RESULT_NOTIFICATION_ID = 0x5851
+        /** "Disconnected from the car" ([carGone]): its own id, a new session takes it away. */
+        private const val GONE_NOTIFICATION_ID = 0x5852
+        private const val GONE_NOTE_MS = 10 * 60_000L
         private const val TAG = "XfProjectionService"
         /** More than this many sessions within [CHURN_WINDOW_MS] pause new ones for [CHURN_PAUSE_MS]. */
         private const val CHURN_MAX_STARTS = 5
         private const val CHURN_WINDOW_MS = 30_000L
+        /** A wireless connect with all its retries ends well within this; one that has not is taken to hang. */
+        private const val WIRELESS_SERIES_MAX_MS = 240_000L
         private const val CHURN_PAUSE_MS = 20_000L
         private const val CHURN_PAUSE_MAX_MS = 300_000L
         private const val CHURN_FORGET_MS = 120_000L

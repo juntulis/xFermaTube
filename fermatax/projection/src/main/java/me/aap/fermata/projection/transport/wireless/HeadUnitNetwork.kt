@@ -17,6 +17,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.os.SystemClock
 import me.aap.fermata.projection.ProjLog
 import net.prototux.aare.aap.AapLog
 import net.prototux.aare.aap.wireless.JoinResult
@@ -57,6 +58,7 @@ internal class HeadUnitNetwork(
     @Volatile private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var pending: CompletableFuture<JoinResult>? = null
     @Volatile private var released = false
+    private val prefs = context.getSharedPreferences("xf_car_wifi", Context.MODE_PRIVATE)
 
     /** Blocks until the phone has an IPv4 address on the head unit's network, or fails. */
     fun join(credentials: WifiCredentials): JoinResult {
@@ -87,11 +89,20 @@ internal class HeadUnitNetwork(
             .build()
         val result = CompletableFuture<JoinResult>()
         pending = result
+        val hint = channelHint(credentials)
+        val asked = SystemClock.elapsedRealtime()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(n: Network) {
-                log.i("wireless: the car's Wi-Fi available as $n")
+                log.i("wireless: the car's Wi-Fi available as $n after ${SystemClock.elapsedRealtime() - asked} ms" +
+                    if (hint > 0 && Build.VERSION.SDK_INT >= 35) " (looked on $hint MHz first)" else "")
                 network = n
                 connectivity.getLinkProperties(n)?.let { if (ipv4(it) != null) result.complete(joined(it)) }
+            }
+
+            // Where the car's Wi-Fi is, for the next join: Android then looks there first.
+            override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
+                val mhz = (caps.transportInfo as? WifiInfo)?.frequency ?: return
+                if (n == network && mhz > 0 && mhz != hint) rememberChannel(credentials, mhz)
             }
 
             // onAvailable can come before DHCP results are visible; wait for an IPv4 address.
@@ -108,7 +119,9 @@ internal class HeadUnitNetwork(
             override fun onLost(n: Network) {
                 if (n != network) return
                 log.w("wireless: lost the head unit's network")
-                if (!result.isDone) network = null else onLost?.invoke()
+                // Null either way: a link kept for the next session waits for onAvailable to bring it back.
+                network = null
+                if (result.isDone) onLost?.invoke()
             }
         }
         callback = cb
@@ -146,8 +159,26 @@ internal class HeadUnitNetwork(
             WifiSecurity.WPA3_PERSONAL -> builder.setWpa3Passphrase(c.password)
             WifiSecurity.UNSUPPORTED -> throw IllegalArgumentException("security mode ${c.securityMode} is not supported")
         }
+        // Without it Android scans every channel before it joins: 2..29 s in the 2026-12-10/11 logs.
+        // Only a preference: a car that moved to another channel is still found by the full scan.
+        val mhz = channelHint(c)
+        if (mhz > 0 && Build.VERSION.SDK_INT >= 35) {
+            runCatching { builder.setPreferredChannelsFrequenciesMhz(intArrayOf(mhz)) }
+                .onFailure { log.w("wireless: channel hint $mhz MHz not taken: ${it.message}") }
+        }
         return builder.build()
     }
+
+    /** The frequency this car's Wi-Fi had at the last join, 0 if unknown. Keyed by a hash: no names stored. */
+    private fun channelHint(c: WifiCredentials) = runCatching { prefs.getInt(channelKey(c), 0) }.getOrDefault(0)
+
+    private fun rememberChannel(c: WifiCredentials, mhz: Int) {
+        if (prefs.getInt(channelKey(c), 0) == mhz) return
+        prefs.edit().putInt(channelKey(c), mhz).apply()
+        log.i("wireless: the car's Wi-Fi is on $mhz MHz, remembered for the next join")
+    }
+
+    private fun channelKey(c: WifiCredentials) = "mhz." + Integer.toHexString((c.ssid + "/" + (c.bssid ?: "")).lowercase().hashCode())
 
     /**
      * If the phone already is on that SSID (and BSSID, when given), reuse that network: a specifier
@@ -168,7 +199,7 @@ internal class HeadUnitNetwork(
             object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
                 override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
                     val info = caps.transportInfo as? WifiInfo ?: return
-                    if (unquote(info.ssid) == ssid && bssidMatches(info.bssid, wantBssid)) found.complete(n)
+                    if (unquote(info.ssid) == ssid && bssidMatches(info.bssid, wantBssid)) onExistingFound(n, found, this)
                 }
                 override fun onLost(n: Network) = onExistingLost(n, found)
             }
@@ -177,7 +208,7 @@ internal class HeadUnitNetwork(
                 @Suppress("DEPRECATION") // the only way to read the SSID on Android 10/11
                 override fun onAvailable(n: Network) {
                     val info = wifi?.connectionInfo
-                    if (unquote(info?.ssid) == ssid && bssidMatches(info?.bssid, wantBssid)) found.complete(n)
+                    if (unquote(info?.ssid) == ssid && bssidMatches(info?.bssid, wantBssid)) onExistingFound(n, found, this)
                 }
                 override fun onLost(n: Network) = onExistingLost(n, found)
             }
@@ -197,9 +228,18 @@ internal class HeadUnitNetwork(
         return joined(lp)
     }
 
+    /** The first match ends the lookup; a later one (the car's Wi-Fi back after a loss) becomes [network]. */
+    private fun onExistingFound(n: Network, found: CompletableFuture<Network>, cb: ConnectivityManager.NetworkCallback) {
+        if (found.complete(n) || callback !== cb || released || n == network) return
+        log.i("wireless: the car's Wi-Fi is back as $n")
+        network = n
+    }
+
     private fun onExistingLost(n: Network, found: CompletableFuture<Network>) {
         if (n != network || !found.isDone) return
         log.w("wireless: lost the head unit's network")
+        // Null either way: a link kept for the next session waits for the network to come back.
+        network = null
         onLost?.invoke()
     }
 

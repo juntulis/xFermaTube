@@ -345,6 +345,13 @@ class VideoChannel(
         fun onKeyFrameNeeded()
 
         /**
+         * The head unit takes frames again after a stall that began with [onKeyFrameNeeded]. With [keyFrameNeeded]
+         * the key frame asked for then came while the window was still full and was dropped: send another now.
+         * [stalledMs] is the time from the backlog drop, [dropped] the frames dropped in it.
+         */
+        fun onVideoResumed(stalledMs: Long, dropped: Long, keyFrameNeeded: Boolean) {}
+
+        /**
          * The head unit changed the UI layout (insets, margins) of the running stream: lay the
          * projection out with [config], then call [applied]. The head unit gets its reply once a
          * frame has followed.
@@ -389,6 +396,22 @@ class VideoChannel(
     @Volatile var sendLatencyMs = 0L
         private set
     private val sentAt = ArrayDeque<Long>()
+    /**
+     * The backlog was dropped and the head unit's window is still full (0: no stall). Until it has room again
+     * nothing is queued, key frames included: a key frame that only waits is dropped by the next backlog check
+     * 300 ms later and asked for again, the whole stall long (Taycan 2026-12-10: 30 drops in a 12 s stall, every
+     * one a key frame encoded for nothing and a step down of the bitrate).
+     */
+    private var stalledSinceNs = 0L
+    private var stallDropBase = 0L
+    private var stallKeyDropped = false
+
+    /**
+     * How long the oldest frame in flight has waited for its ack (0 with none). Unlike [ackLatencyMs], which
+     * only changes when an ack comes, this grows during a stall, so the bitrate sees the stall while it lasts.
+     */
+    val oldestUnackedMs: Long
+        get() = synchronized(lock) { sentAt.firstOrNull()?.let { (System.nanoTime() - it) / 1_000_000 } ?: 0L }
 
     override val openPriority = 0
     override val dataPriority = Priority.VIDEO
@@ -426,7 +449,7 @@ class VideoChannel(
         chosen = configs[index]
         startIndex = index
         focusHeard = false
-        synchronized(lock) { sentAt.clear() }
+        synchronized(lock) { sentAt.clear(); endStall(notify = false) }
         startStream(index)
         listener.onVideoStart(index, configs[index])
         earlyUiRequest?.let { earlyUiRequest = null; onUiConfigRequest(it) }
@@ -496,8 +519,13 @@ class VideoChannel(
             // Some head units throw their decoder away while they show their own screen (the
             // reverse camera on LG GEN5, #109) and only build a new one on a START: if we stopped
             // the stream for a full native focus, start a fresh session now so the picture returns.
-            if (!started) startStream(startIndex)
-            synchronized(lock) { needKeyFrame = true; while (pending.isNotEmpty()) pending.removeFirst().let { it.recycle(it.buf) } }
+            // A fresh stream has nothing in flight: old send times would read as a stall until its first ack.
+            if (!started) { synchronized(lock) { sentAt.clear() }; startStream(startIndex) }
+            synchronized(lock) {
+                needKeyFrame = true
+                while (pending.isNotEmpty()) pending.removeFirst().let { it.recycle(it.buf) }
+                endStall(notify = false)
+            }
             // Resend the codec config after the (re)start, the same as at connection.
             codecConfig?.let { sendCodecConfigData(it, 0, it.size, Priority.VIDEO) }
         } else if (mode == VideoFocusMode.VIDEO_FOCUS_NATIVE) {
@@ -519,6 +547,27 @@ class VideoChannel(
         "waiting $pendingFrames, dropped $droppedFrames, longest ack wait $maxAckGapMs ms, $slowAcks waits over $SLOW_ACK_MS ms, last latency $ackLatencyMs ms" +
         (if (ackless) ", no acks from the car, sending unpaced" else "") +
         (if (!started) ", stopped" else "") + if (!focused) ", no focus" else ""
+
+    // Since the last [windowReport]: how long the car took to confirm a frame, and the link to take one.
+    private var winAckSum = 0L
+    private var winAcks = 0
+    private var winAckMax = 0L
+    @Volatile private var winSendMax = 0L
+    private var winDropBase = 0L
+
+    /**
+     * The car's side of a slow picture since the last call, apart from [report]'s totals: with few frames
+     * from the encoder and short times here the phone makes too few; long times here mean the car or the
+     * link holds them back. (The "waits over" count in [report] cannot tell: frames that come unevenly
+     * give long waits between acks too.)
+     */
+    fun windowReport(): String = synchronized(lock) {
+        val avg = if (winAcks > 0) winAckSum / winAcks else 0
+        val s = "frame to ack $avg ms on average, $winAckMax ms at most, to the socket $winSendMax ms at most, " +
+            "${droppedFrames - winDropBase} dropped"
+        winAckSum = 0; winAcks = 0; winAckMax = 0; winSendMax = 0; winDropBase = droppedFrames
+        s
+    }
 
     /** [report] as the session ended; the state it describes is reset then. */
     @Volatile var closingReport: String? = null
@@ -552,6 +601,13 @@ class VideoChannel(
                 recycle(buf)
                 return
             }
+            if (keyFrame && stalledSinceNs != 0L && !canSend()) {
+                // Still no room: one key frame goes when the window opens (onAcked), not one every 300 ms.
+                droppedFrames++
+                stallKeyDropped = true
+                recycle(buf)
+                return
+            }
             if (keyFrame) {
                 // A key frame supersedes everything still waiting.
                 while (pending.isNotEmpty()) { pending.removeFirst().let { it.recycle(it.buf) }; droppedFrames++ }
@@ -563,6 +619,11 @@ class VideoChannel(
                 recycle(buf); droppedFrames++
                 congestionDrops++; pendingFrames = 0
                 needKeyFrame = true
+                if (stalledSinceNs == 0L) {
+                    stalledSinceNs = System.nanoTime()
+                    stallDropBase = droppedFrames
+                    stallKeyDropped = false
+                }
                 listener.onKeyFrameNeeded()
                 return
             }
@@ -577,9 +638,25 @@ class VideoChannel(
             // newest of those gives the latency.
             var acked = -1L
             while (sentAt.size > unacked.get()) acked = sentAt.removeFirst()
-            if (acked >= 0) ackLatencyMs = (System.nanoTime() - acked) / 1_000_000
+            if (acked >= 0) {
+                val ms = (System.nanoTime() - acked) / 1_000_000
+                ackLatencyMs = ms
+                winAckSum += ms; winAcks++
+                if (ms > winAckMax) winAckMax = ms
+            }
             pump()
+            if (stalledSinceNs != 0L && canSend()) endStall(notify = true)
         }
+    }
+
+    /** The window has room again (or the stream starts over): the stall is over. Under [lock]. */
+    private fun endStall(notify: Boolean) {
+        val since = stalledSinceNs
+        if (since == 0L) return
+        stalledSinceNs = 0
+        val keyDropped = stallKeyDropped
+        stallKeyDropped = false
+        if (notify) listener.onVideoResumed((System.nanoTime() - since) / 1_000_000, droppedFrames - stallDropBase, keyDropped)
     }
 
     private fun pump() {
@@ -588,7 +665,9 @@ class VideoChannel(
             val t = System.nanoTime()
             if (ackless) sentAt.clear() else sentAt.addLast(t)
             sendData(p.buf, p.offset, p.length, p.ptsUs, Priority.VIDEO) {
-                sendLatencyMs = (System.nanoTime() - t) / 1_000_000
+                val ms = (System.nanoTime() - t) / 1_000_000
+                sendLatencyMs = ms
+                if (ms > winSendMax) winSendMax = ms
                 p.recycle(p.buf)
             }
             // Layout changes applied since the last frame are confirmed behind this one.
@@ -604,7 +683,7 @@ class VideoChannel(
         focused = false
         configured = false; waitTimer = false; generation++
         uiReplies.clear(); earlyUiRequest = null
-        synchronized(lock) { while (pending.isNotEmpty()) pending.removeFirst().let { it.recycle(it.buf) }; sentAt.clear(); pendingFrames = 0 }
+        synchronized(lock) { while (pending.isNotEmpty()) pending.removeFirst().let { it.recycle(it.buf) }; sentAt.clear(); pendingFrames = 0; endStall(notify = false) }
     }
 
     companion object {
@@ -685,6 +764,12 @@ class AudioChannel(
      */
     /** Whether [sendPcm] would send a chunk now rather than drop it. */
     val hasRoom: Boolean get() = started && (ackless || unacked.get() < maxUnacked + SLACK)
+
+    /**
+     * Chunks sent and not acked yet. The car acks a chunk when it has played it, so this is the
+     * sound it still holds unplayed; -1 when it does not ack.
+     */
+    val inFlight: Int get() = if (ackless) -1 else unacked.get()
 
     fun sendPcm(buf: ByteArray, offset: Int, length: Int, timestampUs: Long): Boolean {
         if (!started) return false

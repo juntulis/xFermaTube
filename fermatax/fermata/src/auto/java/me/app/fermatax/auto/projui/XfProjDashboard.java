@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -35,6 +36,7 @@ import androidx.annotation.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,6 +49,8 @@ import java.util.function.Supplier;
 import me.aap.fermata.projection.CarLinkState;
 import me.aap.fermata.ui.carapps.PhoneAppsStatus;
 import me.aap.fermata.xf.XfCallState;
+import me.aap.fermata.xf.XfDayNight;
+import me.aap.fermata.xf.XfLog;
 import me.aap.fermata.xf.XfNotifState;
 import me.app.fermatax.auto.carapps.CarDisplayClient;
 import me.app.fermatax.auto.carapps.XfPhoneSound;
@@ -56,19 +60,24 @@ import static me.app.fermatax.auto.projui.XfProjDashboardViews.*;
 /**
  * The car screen's dashboard, after the dashboard mockup (docs/proto/dashboard-ideas.html, sizes in dp):
  * <ul>
- * <li>header: clock over a status line (link, car sound, phone battery), the audio delay chip, the
- * day / night button and the settings button;</li>
+ * <li>header: clock over a status line (link, car sound, phone battery), the audio delay chip, the voice
+ * assistant, the day / night button and the settings button;</li>
  * <li>two hero cards (YouTube with its mini player, Web), 262 dp high; on screens at most 560 dp high
  * (compact) 150 dp, with tighter spacing, so the tile row shows without scrolling;</li>
  * <li>below: the tiles with Continue watching under them, and the navigation card over the weather:
  * stacked under 1000 dp wide, beside the tiles from there, and in two columns of their own (three in
  * all) from 1100 dp on a 1920 px wide screen. The rest scrolls, with a "scroll" fade at the bottom.</li>
  * </ul>
+ * Two palettes (mockup docs/proto/dashboard-light.html): light by day, night after sunset or 20:30
+ * ({@link XfDayNight}), unless Settings → Look → Colours or the moon / sun button says otherwise.
  */
 @SuppressLint("ViewConstructor")
 public final class XfProjDashboard extends FrameLayout {
+	private static final String TAG = "XfProjDashboard";
 	/** App tiles (dp): wide enough for a 16 sp label. */
 	private static final int TILE_W = 104, TILE_H = 96, TILE_GAP = 8;
+	/** The delay chip in the header: off, the delay is set in YouTube / Web and Settings (see showChip). */
+	private static final boolean SHOW_DELAY_CHIP = false;
 	/** Delay chip: 10 ms a tap, 50 ms a repeat while held; folds after 5 s untouched. */
 	private static final int STEP_MS = 10, REPEAT_STEP_MS = 50;
 	private static final long REPEAT_EVERY_MS = 150, CHIP_IDLE_MS = 5000;
@@ -76,15 +85,24 @@ public final class XfProjDashboard extends FrameLayout {
 	static final int COMPACT_MAX_H = 560, NARROW_W = 1000, WIDE_W = 1100, WIDE_PX = 1900;
 	/** Helper states for the status line's dot. */
 	static final int HELPER_HIDDEN = 0, HELPER_OK = 1, HELPER_WAIT = 2, HELPER_FAILED = 3;
-	/** What the night palette changes on a view (see {@link #style}). */
+	/** What the palette changes on a view (see {@link #style}). */
 	private static final int ROLE_TEXT = 0, ROLE_MUTED = 1, ROLE_STATUS = 2, ROLE_SYNC = 3, ROLE_PHONES = 4,
-			ROLE_FILTER = 5, ROLE_TILE = 6, ROLE_TILE_CURRENT = 7, ROLE_CTL = 8, ROLE_CUTOUT = 9;
-	/** The day / night button's choice, until the car's own signal changes (process-wide, like the car link). */
-	@Nullable private static Boolean nightOverride, overrideCar;
+			ROLE_FILTER = 5, ROLE_TILE = 6, ROLE_TILE_CURRENT = 7, ROLE_CTL = 8, ROLE_CUTOUT = 9,
+			ROLE_TILE_EDIT = 10, ROLE_EDIT_ICON = 11;
+	/** Who chose the palette, as the log names it. */
+	private static final String BY_AUTO = "auto", BY_BUTTON = "button", BY_SETTINGS = "settings";
+	/**
+	 * The moon / sun button's choice and what the Auto rule said when it was made: the choice holds until
+	 * the rule's answer changes (sunset, 20:30, morning) or Settings' Colours does. Process-wide, like the car link.
+	 */
+	@Nullable private static Boolean nightOverride, overrideAuto;
+	/** The last "colours: …" line logged, and the dashboard the pages beside it take their colours from. */
+	@Nullable private static String loggedColours;
+	@Nullable private static WeakReference<XfProjDashboard> painter;
 
 	private final XfProjHost host;
 	private final ScrollView scroll;
-	private final LinearLayout body, header, launchers, bottom, leftCol, groups, statusArea, side;
+	private final LinearLayout body, header, hello, launchers, bottom, leftCol, groups, statusArea, side;
 	private final Hero resume;
 	private final ImageView gear, moon, mic;
 	private final TextView resumeTitle;
@@ -94,6 +112,7 @@ public final class XfProjDashboard extends FrameLayout {
 	private final FrameLayout continueSlot;
 	private final XfProjMiniPlayer miniPlayer;
 	private final FrameLayout fold;
+	private final TextView foldLabel;
 	private boolean foldOn;
 	/** The heroes' height last set while measuring (-1: not yet). */
 	private int heroPx = -1;
@@ -121,6 +140,8 @@ public final class XfProjDashboard extends FrameLayout {
 	// The delay chip.
 	private final LinearLayout chip, chipBody;
 	private final TextView chipLabel, profile, value, minus, plus, done;
+	private final View chipDot;
+	private final ImageView chipTune;
 	private boolean chipOpen;
 	@Nullable private View repeating;
 	private int repeatSign;
@@ -144,12 +165,13 @@ public final class XfProjDashboard extends FrameLayout {
 
 	private final Map<String, Badge> badges = new HashMap<>();
 	@Nullable private String dialer;
+	/** The palette shown: night, else light (what a view is built in). */
 	private boolean night;
+	private String coloursBy = BY_AUTO;
 
 	public XfProjDashboard(Context c, XfProjHost host) {
 		super(c);
 		this.host = host;
-		setBackground(ambient(c, false));
 		setClickable(true);
 		scroll = new ScrollView(c);
 		scroll.setVerticalScrollBarEnabled(false);
@@ -163,7 +185,7 @@ public final class XfProjDashboard extends FrameLayout {
 		header.setGravity(Gravity.CENTER_VERTICAL);
 		header.setMinimumHeight(d(64));
 		body.addView(header, FULL, WRAP);
-		LinearLayout hello = column(c);
+		hello = column(c);
 		header.addView(hello, WRAP, WRAP);
 		TextClock clock = new TextClock(c);
 		// The phone's 12/24-hour choice (TextClock picks the pattern by DateFormat.is24HourFormat).
@@ -193,7 +215,7 @@ public final class XfProjDashboard extends FrameLayout {
 		batteryItem = new LinearLayout(c);
 		batteryItem.setGravity(Gravity.CENTER_VERTICAL);
 		ImageView batteryView = new ImageView(c);
-		batteryIcon = new BatteryIcon(STATUS);
+		batteryIcon = new BatteryIcon(LIGHT_STATUS);
 		batteryView.setImageDrawable(batteryIcon);
 		LinearLayout.LayoutParams bip = new LinearLayout.LayoutParams(d(22), d(12));
 		bip.rightMargin = d(6);
@@ -210,46 +232,44 @@ public final class XfProjDashboard extends FrameLayout {
 		chipBody.setFocusable(true);
 		feedback(chipBody, 24);
 		chipBody.setOnClickListener(v -> setChipOpen(true));
-		View chipDot = new View(c);
+		chipDot = new View(c);
 		GradientDrawable grey = new GradientDrawable();
 		grey.setShape(GradientDrawable.OVAL);
-		grey.setColor(DASH_MUTED);
 		chipDot.setBackground(grey);
 		LinearLayout.LayoutParams cdp = new LinearLayout.LayoutParams(d(8), d(8));
 		cdp.rightMargin = d(10);
 		chipBody.addView(chipDot, cdp);
-		chipLabel = text(c, "", 15.5f, TEXT);
+		chipLabel = text(c, "", 15.5f, LIGHT_TEXT);
 		chipLabel.setSingleLine();
 		register(chipLabel, ROLE_TEXT);
 		chipBody.addView(chipLabel, WRAP, WRAP);
-		ImageView tune = new ImageView(c);
-		tune.setImageDrawable(new LineIcon(TUNE, 0xffcbd5e1));
+		chipTune = new ImageView(c);
 		LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(d(18), d(18));
 		tp.leftMargin = d(8);
-		chipBody.addView(tune, tp);
+		chipBody.addView(chipTune, tp);
 		chip.addView(chipBody, WRAP, d(48));
-		profile = text(c, "", 12, 0xff9ff0c9);
+		// The chip's colours come with the palette (paintChip).
+		profile = text(c, "", 12, LIGHT_LIVE);
 		profile.setTypeface(Typeface.DEFAULT_BOLD);
 		profile.setLetterSpacing(.1f);
 		profile.setGravity(Gravity.CENTER);
 		profile.setPadding(d(11), 0, d(11), 0);
-		profile.setBackground(shape(c, 0x1f3ee6a0, 15, 0x553ee6a0));
 		LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(WRAP, d(30));
 		pp.leftMargin = d(8);
 		chip.addView(profile, pp);
-		minus = chipButton(c, "−", 0x14ffffff, TEXT, "Less audio delay");
+		minus = chipButton(c, "−", "Less audio delay");
 		stepper(minus, -1);
 		chip.addView(minus, d(48), d(48));
-		value = text(c, "", T_BODY, TEXT);
+		value = text(c, "", T_BODY, LIGHT_TEXT);
 		value.setTypeface(Typeface.DEFAULT_BOLD);
 		value.setGravity(Gravity.CENTER);
 		value.setMinWidth(d(78));
 		value.setFontFeatureSettings("tnum");
 		chip.addView(value, WRAP, d(48));
-		plus = chipButton(c, "+", 0x14ffffff, TEXT, "More audio delay");
+		plus = chipButton(c, "+", "More audio delay");
 		stepper(plus, 1);
 		chip.addView(plus, d(48), d(48));
-		done = chipButton(c, "✓", LIVE, 0xff06261a, "Done");
+		done = chipButton(c, "✓", "Done");
 		done.setTextSize(T_BODY);
 		done.setTypeface(Typeface.DEFAULT_BOLD);
 		done.setOnClickListener(v -> setChipOpen(false));
@@ -260,11 +280,12 @@ public final class XfProjDashboard extends FrameLayout {
 		statusArea.setPadding(d(16), 0, 0, 0);
 		header.addView(statusArea, new LinearLayout.LayoutParams(0, WRAP, 1));
 		statusArea.addView(chip, WRAP, WRAP);
-		// The voice assistant, as the car's voice key ("Where to?" with the assistant Off).
-		mic = control(header, new LineIcon(MIC, 0xffe6ebf2), 52, "Voice assistant", host::startVoiceAssistant);
-		moon = control(header, new LineIcon(MOON, 0xffe6ebf2), 52, "Switch to night colours", this::toggleNight);
-		gear = control(header, new XfProjMenuIcon("settings", 0xffe6ebf2), 64, "Settings",
-				() -> host.showSettings(null));
+		// The voice assistant, as the car's voice key (with the assistant Off: only a short note that it is off).
+		// The three icons are drawn in the palette's ink (paint).
+		mic = control(header, 52, "Voice assistant", host::startVoiceAssistant);
+		moon = control(header, 52, "Switch to night colours", this::toggleNight);
+		if (ONE_LOOK) moon.setVisibility(GONE);
+		gear = control(header, 64, "Settings", () -> host.showSettings(null));
 
 		launchers = new LinearLayout(c);
 		body.addView(launchers, spaced(16));
@@ -311,22 +332,23 @@ public final class XfProjDashboard extends FrameLayout {
 		side.addView(weather, FULL, WRAP);
 		bottom.addView(side, FULL, WRAP);
 
-		// More below the fold: a dark fade and "scroll" at the bottom edge (touches go through).
+		// More below the fold: a fade into the background and "scroll" at the bottom edge (touches go through).
 		fold = new FrameLayout(c);
-		fold.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0, 0xa8000000}));
 		fold.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 		fold.setAlpha(0f);
-		TextView more = text(c, "Scroll", 11, 0xa0ffffff);
-		more.setTypeface(Typeface.DEFAULT_BOLD);
-		more.setLetterSpacing(.14f);
-		more.setAllCaps(true);
+		foldLabel = text(c, "Scroll", 11, LIGHT_MUTED);
+		foldLabel.setTypeface(Typeface.DEFAULT_BOLD);
+		foldLabel.setLetterSpacing(.14f);
+		foldLabel.setAllCaps(true);
 		LayoutParams mp = new LayoutParams(WRAP, WRAP, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
 		mp.bottomMargin = d(8);
-		fold.addView(more, mp);
+		fold.addView(foldLabel, mp);
 		addView(fold, new LayoutParams(FULL, d(56), Gravity.BOTTOM));
 		scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> updateFold());
 
 		pressReduced = XfMotion.reduced(c);
+		// Built light; the palette that holds now is put on by refresh (applyNight) when it is night.
+		paint();
 		setChipOpen(false);
 		refresh();
 	}
@@ -340,23 +362,22 @@ public final class XfProjDashboard extends FrameLayout {
 	}
 
 	private TextView statusText(Context c) {
-		TextView t = text(c, "", 13.5f, STATUS);
+		TextView t = text(c, "", 13.5f, LIGHT_STATUS);
 		t.setSingleLine();
 		register(t, ROLE_STATUS);
 		return t;
 	}
 
 	/** A round header button (mockup .ctl: 64 dp, or 52 for .ctl.sm) with a 28 dp icon. */
-	private ImageView control(LinearLayout header, Drawable icon, int size, String label, Runnable action) {
+	private ImageView control(LinearLayout header, int size, String label, Runnable action) {
 		ImageView image = new ImageView(getContext());
-		image.setImageDrawable(icon);
 		int p = d((size - 28) / 2f);
 		image.setPadding(p, p, p, p);
 		GradientDrawable bg = new GradientDrawable();
 		bg.setShape(GradientDrawable.OVAL);
 		image.setBackground(bg);
-		register(image, ROLE_CTL);
 		feedback(image, size / 2);
+		register(image, ROLE_CTL);
 		image.setContentDescription(label);
 		image.setFocusable(true);
 		image.setOnClickListener(v -> action.run());
@@ -381,29 +402,30 @@ public final class XfProjDashboard extends FrameLayout {
 		pressables.add(view);
 	}
 
-	// ------------------------------------------------------------------ night palette
+	// ------------------------------------------------------------------ light / night palette
 
 	private void register(View v, int role) {
 		roles.put(v, role);
 		style(v, role);
 	}
 
-	/** Applies the day or night palette to one view, by its role. */
+	/** Applies the light or night palette to one view, by its role. */
 	private void style(View v, int role) {
 		boolean n = night;
 		switch (role) {
 			case ROLE_TEXT:
-				((TextView) v).setTextColor(n ? NIGHT_TEXT : TEXT);
+				((TextView) v).setTextColor(n ? NIGHT_TEXT : LIGHT_TEXT);
 				break;
 			case ROLE_MUTED:
-				((TextView) v).setTextColor(n ? NIGHT_MUTED : DASH_MUTED);
+				((TextView) v).setTextColor(n ? NIGHT_MUTED : LIGHT_MUTED);
 				break;
 			case ROLE_STATUS:
-				((TextView) v).setTextColor(n ? NIGHT_STATUS : STATUS);
+				((TextView) v).setTextColor(n ? NIGHT_STATUS : LIGHT_STATUS);
 				break;
 			case ROLE_SYNC:
 			case ROLE_PHONES: {
-				int color = role == ROLE_SYNC ? (n ? NIGHT_SYNC_LABEL : ORANGE_SOFT) : (n ? NIGHT_PHONE_LABEL : BLUE_SOFT);
+				int color = role == ROLE_SYNC ? (n ? NIGHT_SYNC_LABEL : LIGHT_SYNC_LABEL)
+						: (n ? NIGHT_PHONE_LABEL : LIGHT_PHONE_LABEL);
 				LinearLayout row = (LinearLayout) v;
 				((GradientDrawable) row.getChildAt(0).getBackground()).setColor(color);
 				((TextView) row.getChildAt(1)).setTextColor(color);
@@ -414,71 +436,147 @@ public final class XfProjDashboard extends FrameLayout {
 				break;
 			case ROLE_TILE:
 			case ROLE_TILE_CURRENT: {
+				// Light: an almost white card behind a hairline; night: faint glass.
 				GradientDrawable g = (GradientDrawable) v.getBackground();
-				g.setColor(n ? NIGHT_GLASS : DASH_GLASS);
-				g.setStroke(d(1), role == ROLE_TILE_CURRENT ? BLUE_SOFT : n ? NIGHT_LINE : BORDER);
+				g.setColor(n ? NIGHT_GLASS : LIGHT_CARD);
+				g.setStroke(d(1), role == ROLE_TILE_CURRENT ? (n ? BLUE_SOFT : LIGHT_PHONE_LABEL) : n ? NIGHT_LINE : LIGHT_LINE);
+				rippleOn(v, !n);
 				break;
 			}
+			case ROLE_TILE_EDIT:
+				// Mockup .tile.edit: no fill, a 1.5 dp dashed outline.
+				((GradientDrawable) v.getBackground()).setStroke(Math.max(1, d(1.5f)), n ? 0x40ffffff : 0x52000000, d(5), d(4));
+				rippleOn(v, !n);
+				break;
+			case ROLE_EDIT_ICON:
+				((ImageView) v).setImageDrawable(new XfProjMenuIcon("edit", n ? 0xffcbd5e1 : LIGHT_MUTED));
+				break;
 			case ROLE_CTL: {
 				GradientDrawable g = (GradientDrawable) v.getBackground();
-				g.setColor(n ? 0x08ffffff : DASH_GLASS);
-				g.setStroke(d(1), n ? NIGHT_LINE : BORDER);
+				g.setColor(n ? 0x08ffffff : LIGHT_GLASS);
+				g.setStroke(d(1), n ? NIGHT_LINE : LIGHT_LINE);
+				rippleOn(v, !n);
 				break;
 			}
 			case ROLE_CUTOUT:
-				((GradientDrawable) v.getBackground()).setStroke(d(2), n ? NIGHT_BG : DASH_BG);
+				// The ring is the colour of what is under it: the tile's card by day, the background at night.
+				((GradientDrawable) v.getBackground()).setStroke(d(2), n ? NIGHT_BG : LIGHT_BG);
 				break;
 			default:
 				break;
 		}
 	}
 
-	/** The day / night button: the other palette now, until the car's own day / night signal changes. */
+	/**
+	 * The moon / sun button: the other palette now. It holds until the Auto rule's own answer changes
+	 * (sunset, 20:30, morning) or Settings' Colours does; choosing what they say anyway drops it.
+	 */
+	private static final boolean ONE_LOOK = true;
+
 	private void toggleNight() {
-		nightOverride = !night;
-		overrideCar = CarLinkState.nightMode();
+		boolean want = !night;
+		nightOverride = null;
+		if (isNight() != want) {
+			nightOverride = want;
+			overrideAuto = autoNight();
+		}
 		applyNight();
 	}
 
-	/** Settings' Colours changed: the day / night button's choice gives way to it. */
+	/** Settings' Colours changed: the moon / sun button's choice gives way to it. */
 	static void clearNightOverride() {
 		nightOverride = null;
 	}
 
+	/** The Auto rule now: the clock and the forecast's "the sun is up" (the car's night signal doesn't count). */
+	private static boolean autoNight() {
+		Calendar now = Calendar.getInstance();
+		XfWeather w = XfWeather.latest();
+		return XfDayNight.night(now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE),
+				w == null ? null : w.day, w == null ? 0 : w.ageMs());
+	}
+
 	/**
-	 * The day / night button's choice, else Settings' Colours when Day or Night, else (Auto) the car's night signal,
-	 * else the phone's own night look.
+	 * The moon / sun button's choice, else Settings' Colours when Day or Night, else (Auto, the default)
+	 * {@link XfDayNight}: light by day, dark after sunset or 20:30. Notes who decided in {@link #coloursBy}.
 	 */
 	private boolean isNight() {
-		Boolean car = CarLinkState.nightMode();
+		// owner 2026-12-14: the dimmed night palette is not wanted (and the white one neither): one look.
+		if (ONE_LOOK) {
+			coloursBy = BY_AUTO;
+			return false;
+		}
+		boolean auto = autoNight();
 		Boolean chosen = nightOverride;
 		if (chosen != null) {
-			if (Objects.equals(car, overrideCar)) return chosen;
+			if (Objects.equals(overrideAuto, auto)) {
+				coloursBy = BY_BUTTON;
+				return chosen;
+			}
 			nightOverride = null;
 		}
 		String colours = host.prefs().getString(XfProjHost.PREF_COLOURS, XfProjHost.COLOURS_AUTO);
-		if (XfProjHost.COLOURS_DAY.equals(colours)) return false;
-		if (XfProjHost.COLOURS_NIGHT.equals(colours)) return true;
-		if (car != null) return car;
-		try {
-			return me.aap.fermata.ui.activity.MainActivityPrefs.get().isGlassNightMode();
-		} catch (Throwable unavailable) {
-			return false;
+		boolean day = XfProjHost.COLOURS_DAY.equals(colours);
+		if (day || XfProjHost.COLOURS_NIGHT.equals(colours)) {
+			coloursBy = BY_SETTINGS;
+			return !day;
 		}
+		coloursBy = BY_AUTO;
+		return auto;
 	}
 
+	/**
+	 * Decides the palette again and shows it when it changed. While the dashboard is in the car's window it
+	 * also tells the pages beside it (YouTube, Web: {@link XfDayNight#carNight}) and the log.
+	 */
 	private void applyNight() {
 		boolean n = isNight();
+		if (isAttachedToWindow()) {
+			XfDayNight.setCarNight(n);
+			String line = "colours: " + (n ? "night" : "light") + " (" + coloursBy + ")";
+			if (!line.equals(loggedColours)) {
+				loggedColours = line;
+				XfLog.i(TAG, line);
+			}
+		}
 		if (n == night) return;
 		night = n;
+		paint();
+	}
+
+	/** Puts the palette on everything: the views with a role and what has colours of its own. */
+	private void paint() {
+		boolean n = night;
 		setBackground(ambient(getContext(), n));
 		for (Map.Entry<View, Integer> e : new ArrayList<>(roles.entrySet())) style(e.getKey(), e.getValue());
 		weather.setNight(n);
-		moon.setImageDrawable(new LineIcon(n ? SUN : MOON, 0xffe6ebf2));
+		continueRow.setNight(n);
+		int ink = n ? NIGHT_ICON : LIGHT_ICON;
+		mic.setImageDrawable(new LineIcon(MIC, ink));
+		moon.setImageDrawable(new LineIcon(n ? SUN : MOON, ink));
 		moon.setContentDescription(n ? "Switch to day colours" : "Switch to night colours");
+		gear.setImageDrawable(new XfProjMenuIcon("settings", ink));
+		// The fade at the bottom edge goes into the background's own colour.
+		fold.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+				n ? new int[]{0, 0xa8000000} : new int[]{LIGHT_BG & 0x00ffffff, LIGHT_BG & 0xf0ffffff}));
+		foldLabel.setTextColor(n ? 0xa0ffffff : LIGHT_MUTED);
+		paintChip();
 		showChip();
 		refreshStatus();
 		refreshBadges();
+	}
+
+	/** Every minute while the dashboard is in the car's window, also behind YouTube or a phone app. */
+	private final Runnable minuteTick = this::onMinute;
+
+	private void onMinute() {
+		removeCallbacks(minuteTick);
+		if (!isAttachedToWindow()) return;
+		// Behind a video the forecast isn't refreshed for the tile; the sunset is still wanted in time.
+		if (!isShown() && XfWeather.untilNextFetch() == 0) refreshWeather();
+		applyNight();
+		// A little after the minute turns, so 20:30 is 20:30.
+		postDelayed(minuteTick, 60_000L - System.currentTimeMillis() % 60_000L + 250);
 	}
 
 	// ------------------------------------------------------------------ delay chip
@@ -488,14 +586,13 @@ public final class XfProjDashboard extends FrameLayout {
 		return ms < 0 ? "−" + (-(long) ms) + " ms" : ms == 0 ? "0 ms" : "+" + ms + " ms";
 	}
 
-	/** A 48 dp touch target drawing a 32 dp disc (mockup .pm), its label centred. */
-	private TextView chipButton(Context c, String label, int fill, int color, String description) {
-		TextView b = text(c, label, 20, color);
+	/** A 48 dp touch target drawing a 32 dp disc (mockup .pm), its label centred; coloured by paintChip. */
+	private TextView chipButton(Context c, String label, String description) {
+		TextView b = text(c, label, 20, LIGHT_TEXT);
 		b.setGravity(Gravity.CENTER);
 		b.setIncludeFontPadding(false);
 		GradientDrawable disc = new GradientDrawable();
 		disc.setShape(GradientDrawable.OVAL);
-		disc.setColor(fill);
 		b.setBackground(new InsetDrawable(disc, d(8)));
 		b.setContentDescription(description);
 		b.setFocusable(true);
@@ -581,7 +678,9 @@ public final class XfProjDashboard extends FrameLayout {
 
 	private void showChip() {
 		String delay = host.syncLabel();
-		if (delay == null) {
+		// Not on the dashboard any more (owner 2026-12-10): the delay is set where the video plays (the YouTube
+		// and Web screens' own control) and in Settings → Sync; a change shows in the floating island.
+		if (!SHOW_DELAY_CHIP || (delay == null)) {
 			chip.setVisibility(GONE);
 			return;
 		}
@@ -594,16 +693,37 @@ public final class XfProjDashboard extends FrameLayout {
 		profile.setVisibility(chipOpen && via != null ? VISIBLE : GONE);
 		chip.setPadding(0, 0, 0, 0);
 		if (chipOpen) {
-			// Mockup .chip.ed: dark fill, green hairline and a 4 dp green halo around the 40 dp chip.
-			chip.setBackground(new LayerDrawable(new Drawable[]{shape(c, 0x143ee6a0, 24, 0),
-					new InsetDrawable(shape(c, 0xff141a24, 20, 0x553ee6a0), d(4))}));
+			// Mockup .chip.ed: the chip's fill, a green hairline and a 4 dp green halo around the 40 dp chip.
+			int green = (night ? LIVE : LIGHT_LIVE) & 0x00ffffff;
+			chip.setBackground(new LayerDrawable(new Drawable[]{shape(c, (night ? 0x14000000 : 0x1f000000) | green, 24, 0),
+					new InsetDrawable(shape(c, 0xff141a24, 20, (night ? 0x55000000 : 0x66000000) | green), d(4))}));
 		} else {
-			chip.setBackground(new InsetDrawable(shape(c, night ? 0x08ffffff : 0x12ffffff, 20, night ? NIGHT_LINE : BORDER),
+			chip.setBackground(new InsetDrawable(shape(c, night ? 0x08ffffff : LIGHT_CARD, 20, night ? NIGHT_LINE : LIGHT_LINE),
 					0, d(4), 0, d(4)));
 		}
 		String spoken = "Audio delay " + delay + (via == null ? "" : ", " + via);
 		chipBody.setContentDescription(spoken + ". Tap to adjust");
 		value.setContentDescription(spoken);
+	}
+
+	/** The chip's own colours: its dot and arrows, the USB / Wi-Fi pill, (−) value (+) and the green (✓). */
+	private void paintChip() {
+		boolean n = night;
+		Context c = getContext();
+		int ink = n ? TEXT : LIGHT_TEXT, green = (n ? LIVE : LIGHT_LIVE) & 0x00ffffff;
+		((GradientDrawable) chipDot.getBackground()).setColor(n ? NIGHT_STATUS : LIGHT_MUTED);
+		chipTune.setImageDrawable(new LineIcon(TUNE, n ? 0xffcbd5e1 : LIGHT_MUTED));
+		profile.setTextColor(n ? 0xff9ff0c9 : LIGHT_LIVE);
+		profile.setBackground(shape(c, (n ? 0x1f000000 : 0x14000000) | green, 15, (n ? 0x55000000 : 0x66000000) | green));
+		value.setTextColor(ink);
+		for (TextView b : new TextView[]{minus, plus, done}) {
+			boolean ok = b == done;
+			b.setTextColor(ok ? 0xff06261a : ink);
+			((GradientDrawable) ((InsetDrawable) b.getBackground()).getDrawable())
+					.setColor(ok ? 0xff000000 | green : n ? 0x14ffffff : LIGHT_GLASS);
+			rippleOn(b, !n && !ok);
+		}
+		rippleOn(chipBody, !n);
 	}
 
 	// ------------------------------------------------------------------ cards and tiles
@@ -729,9 +849,10 @@ public final class XfProjDashboard extends FrameLayout {
 		// The missed-call ping may reach a little past a tile's top edge.
 		group.setClipChildren(false);
 		groups.addView(group);
-		TextView label = eyebrow(c, title, ORANGE_SOFT);
+		// Coloured by its role: orange for what plays here, blue for the phone's apps.
+		TextView label = eyebrow(c, title, LIGHT_SYNC_LABEL);
 		label.setTextSize(13.5f);
-		LinearLayout head = dotLabel(c, label, ORANGE_SOFT, 8, 9);
+		LinearLayout head = dotLabel(c, label, LIGHT_SYNC_LABEL, 8, 9);
 		register(head, role);
 		group.addView(head);
 		Tiles grid = new Tiles(c, TILE_W, TILE_H);
@@ -745,16 +866,15 @@ public final class XfProjDashboard extends FrameLayout {
 		Context c = getContext();
 		boolean edit = id.equals("edit"), current = pkg != null && pkg.equals(host.sideApp());
 		FrameLayout tile = new FrameLayout(c);
-		GradientDrawable bg = shape(c, 0, R_CONTROL, 0);
-		tile.setBackground(bg);
-		// Mockup .tile.edit: no fill, a 1.5 dp dashed outline.
-		if (edit) bg.setStroke(Math.max(1, d(1.5f)), 0x40ffffff, d(5), d(4));
-		else register(tile, current ? ROLE_TILE_CURRENT : ROLE_TILE);
+		tile.setBackground(shape(c, 0, R_CONTROL, 0));
 		pressable(tile, R_CONTROL);
+		// After the ripple is on: the palette colours it too.
+		register(tile, edit ? ROLE_TILE_EDIT : current ? ROLE_TILE_CURRENT : ROLE_TILE);
 		// The fixed sync tiles live as long as the dashboard; phone tiles are rebuilt when motion changes.
 		if (pkg == null && !edit) pressables.add(tile);
 		list.addView(tile);
-		ImageView icon = glyph(c, id, edit ? 0xffcbd5e1 : TEXT, 10);
+		ImageView icon = glyph(c, id, TEXT, 10);
+		if (edit) register(icon, ROLE_EDIT_ICON);
 		if (app != null) {
 			icon.setImageDrawable(app);
 			icon.setPadding(0, 0, 0, 0);
@@ -782,7 +902,7 @@ public final class XfProjDashboard extends FrameLayout {
 			where.setTranslationX(d(21));
 			tile.addView(where, bp);
 		}
-		TextView name = text(c, label, T_BODY, TEXT);
+		TextView name = text(c, label, T_BODY, LIGHT_TEXT);
 		name.setSingleLine();
 		name.setGravity(Gravity.CENTER);
 		register(name, edit ? ROLE_MUTED : ROLE_TEXT);
@@ -804,7 +924,7 @@ public final class XfProjDashboard extends FrameLayout {
 			bubble.setIncludeFontPadding(false);
 			bubble.setMinWidth(d(24));
 			bubble.setPadding(d(6), 0, d(6), 0);
-			bubble.setBackground(shape(c, BADGE, 12, 0));
+			bubble.setBackground(shape(c, LIGHT_BADGE, 12, 0));
 			bubble.setVisibility(GONE);
 			bubble.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 			bubble.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> v.setTranslationX(d(11) + (r - l) / 2f));
@@ -839,7 +959,7 @@ public final class XfProjDashboard extends FrameLayout {
 	private static final class PingDot extends View {
 		static final long PING_MS = 2000, PINGS = 3;
 		private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-		private int color = BADGE, cut = DASH_BG;
+		private int color = LIGHT_BADGE, cut = LIGHT_BG;
 		private boolean ping;
 		/** When the current burst of pings began; -1 = begins at the next draw. */
 		private long pingStart = -1;
@@ -929,7 +1049,8 @@ public final class XfProjDashboard extends FrameLayout {
 	@Override
 	protected void onMeasure(int w, int h) {
 		Context c = getContext();
-		int width = MeasureSpec.getSize(w);
+		// Less the strip kept clear for the side menu (the left padding).
+		int width = MeasureSpec.getSize(w) - getPaddingLeft() - getPaddingRight();
 		boolean bounded = MeasureSpec.getMode(h) != MeasureSpec.UNSPECIFIED;
 		int height = bounded ? MeasureSpec.getSize(h) : Integer.MAX_VALUE;
 		boolean compact = bounded && height <= d(COMPACT_MAX_H);
@@ -1024,6 +1145,47 @@ public final class XfProjDashboard extends FrameLayout {
 	protected void onLayout(boolean changed, int l, int t, int r, int b) {
 		super.onLayout(changed, l, t, r, b);
 		updateFold();
+		// Also when only a parent moved (the split's sides swapped); not during the layout pass: a padding change
+		// asks for another one (and changes nothing the next time, so it settles).
+		post(this::avoidIsland);
+	}
+
+	/**
+	 * The menu island floats over the top corner of its edge: the header (clock, chip, buttons) moves aside
+	 * where the island covers it, so the island takes a slot in the top row and covers nothing. In a split
+	 * with the dashboard away from the island's edge nothing moves.
+	 */
+	public void avoidIsland() {
+		Rect isle = host.menuIslandRect();
+		int padL = 0, padR = 0;
+		if ((isle != null) && (getWidth() > 0)) {
+			int[] at = new int[2];
+			getLocationInWindow(at);
+			int left = at[0], right = at[0] + getWidth(), top = at[1];
+			int headerBottom = top + body.getPaddingTop() + header.getHeight();
+			if ((isle.top < headerBottom) && (isle.bottom > top) && (isle.right > left) && (isle.left < right)) {
+				// At most what still leaves the clock and the header's buttons their room.
+				int gap = d(12), max = Math.max(0, getWidth() - d(260));
+				// Where the clock ends and the buttons start with nothing moved: an island between them (2026-12-10:
+				// in the middle of the top row it pushed the clock to its right) leaves both where they are.
+				int clockEnd = left + body.getPaddingLeft() + hello.getWidth();
+				int buttonsStart = right - body.getPaddingRight()
+						- (header.getWidth() - header.getPaddingRight() - statusArea.getRight());
+				boolean between = (hello.getWidth() > 0) && (isle.left >= clockEnd + gap)
+						&& (isle.right <= buttonsStart - gap);
+				// The body's own side padding already keeps part of the way clear.
+				if (between) {
+					// Nothing to move: only the empty middle of the row is under the island.
+				} else if (isle.centerX() < (left + right) / 2) {
+					padL = Math.min(max, Math.max(0, isle.right + gap - left - body.getPaddingLeft()));
+				} else {
+					padR = Math.min(max, Math.max(0, right - body.getPaddingRight() - (isle.left - gap)));
+				}
+			}
+		}
+		if ((header.getPaddingLeft() != padL) || (header.getPaddingRight() != padR)) {
+			header.setPadding(padL, header.getPaddingTop(), padR, header.getPaddingBottom());
+		}
 	}
 
 	/** The bottom fade shows while there is more below (mockup .fold, 200 ms). */
@@ -1068,12 +1230,22 @@ public final class XfProjDashboard extends FrameLayout {
 		XfCallState.get().addMissedListener(badgeUpdate);
 		refreshStatus();
 		refreshBadges();
-		applyNight();
+		painter = new WeakReference<>(this);
+		// The palette now, and again every minute (sunset, 20:30, morning) for as long as the car shows us.
+		onMinute();
 		refreshWeather();
 	}
 
 	@Override
 	protected void onDetachedFromWindow() {
+		removeCallbacks(minuteTick);
+		// Off the car screen: the pages go back to the app's own look (unless a newer dashboard took over).
+		WeakReference<XfProjDashboard> p = painter;
+		if (p == null || p.get() == this || p.get() == null) {
+			painter = null;
+			loggedColours = null;
+			XfDayNight.setCarNight(null);
+		}
 		removeCallbacks(weatherTick);
 		removeCallbacks(foldChip);
 		stopRepeat();
@@ -1112,11 +1284,10 @@ public final class XfProjDashboard extends FrameLayout {
 	private final Runnable soundListener = () -> post(this::refreshStatus);
 	private final Runnable linkListener = () -> post(this::onLinkChanged);
 
-	/** USB / Wi‑Fi or the car's day / night changed. */
+	/** USB / Wi‑Fi changed (the car's own day / night signal doesn't choose the colours any more). */
 	private void onLinkChanged() {
 		refreshStatus();
 		showChip();
-		applyNight();
 	}
 
 	private final Runnable badgeUpdate = () -> post(this::refreshBadges);
@@ -1150,7 +1321,9 @@ public final class XfProjDashboard extends FrameLayout {
 	}
 
 	private void refreshStatus() {
-		int live = night ? NIGHT_LIVE : LIVE;
+		// Green running, amber starting or waiting, red failed: the darker ones on the light palette.
+		int live = night ? NIGHT_LIVE : LIGHT_LIVE, wait = night ? ORANGE : LIGHT_SYNC_LABEL;
+		int failed = night ? DANGER : LIGHT_DANGER;
 		String via = host.syncProfile();
 		link.setText(via == null ? "" : via);
 		linkItem.setVisibility(via == null ? GONE : VISIBLE);
@@ -1162,12 +1335,12 @@ public final class XfProjDashboard extends FrameLayout {
 			state = HELPER_HIDDEN;
 		}
 		helper.setVisibility(state == HELPER_HIDDEN ? GONE : VISIBLE);
-		int color = state == HELPER_OK ? live : state == HELPER_FAILED ? DANGER : ORANGE;
+		int color = state == HELPER_OK ? live : state == HELPER_FAILED ? failed : wait;
 		((GradientDrawable) helperDot.getBackground()).setColor(color);
 		// Mockup: "Car sound ✓", the mark in the state's colour and bold. ✓ only while the phone's sound is
 		// really captured for the car: a ready helper alone showed ✓ with a silent car (2026-12-09).
 		boolean flowing = state == HELPER_OK && XfPhoneSound.isCapturing();
-		int soundColor = flowing ? live : state == HELPER_FAILED ? DANGER : ORANGE;
+		int soundColor = flowing ? live : state == HELPER_FAILED ? failed : wait;
 		SpannableStringBuilder sound = new SpannableStringBuilder("Car sound ");
 		int at = sound.length();
 		sound.append(flowing ? "✓" : state == HELPER_FAILED ? "✕" : "…");
@@ -1179,7 +1352,7 @@ public final class XfProjDashboard extends FrameLayout {
 		battery.setText(batteryPct < 0 ? "" : batteryPct + " %");
 		batteryItem.setVisibility(batteryPct < 0 ? GONE : VISIBLE);
 		batteryItem.setContentDescription(batteryPct < 0 ? null : "Phone battery " + batteryPct + " percent");
-		batteryIcon.setColor(night ? NIGHT_STATUS : STATUS);
+		batteryIcon.setColor(night ? NIGHT_STATUS : LIGHT_STATUS);
 		batteryIcon.setLevel(Math.max(0, batteryPct));
 		// 12 dp between the items that show.
 		boolean any = false;
@@ -1195,7 +1368,8 @@ public final class XfProjDashboard extends FrameLayout {
 		XfNotifState notif = XfNotifState.get();
 		boolean missed = XfCallState.get().hasMissedCall();
 		boolean ping = !XfMotion.reduced(getContext());
-		int red = night ? NIGHT_BADGE : BADGE, cut = night ? NIGHT_BG : DASH_BG;
+		// The ring around a badge is the colour of the tile under it.
+		int red = night ? NIGHT_BADGE : LIGHT_BADGE, cut = night ? NIGHT_BG : LIGHT_BG;
 		for (Badge b : badges.values()) {
 			int count = notif.unreadCount(b.pkg);
 			boolean dot = count <= 0 && missed && b.pkg.equals(dialer);
@@ -1239,6 +1413,8 @@ public final class XfProjDashboard extends FrameLayout {
 		if (!isAttachedToWindow()) return;
 		weather.setForecast(result, state);
 		scheduleWeather();
+		// The forecast says whether the sun is up.
+		applyNight();
 	}
 
 	/**

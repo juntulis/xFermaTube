@@ -51,7 +51,6 @@ public class GlassShortcutPickerDialog {
         list.add(new GlassQuickShortcut("lib:folders", safeGetString(context, R.string.folders, "Folders"), R.drawable.add_folder, "library"));
         list.add(new GlassQuickShortcut("lib:favorites", safeGetString(context, R.string.favorites, "Favorites"), R.drawable.favorite, "library"));
         list.add(new GlassQuickShortcut("lib:recent", safeGetString(context, R.string.recent, "Recent"), R.drawable.timer, "library"));
-        list.add(new GlassQuickShortcut("car_finder", safeGetString(context, R.string.car_finder_title, "Find Car"), R.drawable.ic_car_find, "addon"));
         list.add(new GlassQuickShortcut("settings", safeGetString(context, R.string.settings, "Settings"), R.drawable.settings, "system"));
 
         return list;

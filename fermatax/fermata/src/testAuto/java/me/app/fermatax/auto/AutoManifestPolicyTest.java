@@ -102,11 +102,16 @@ public class AutoManifestPolicyTest {
 	}
 
 	@Test
-	public void mirrorServiceIsDisabledByDefaultToPreventLauncherCollision() throws Exception {
+	public void mirrorAndXposedEntryPointsAreRemoved() throws Exception {
 		Document manifest = parse("src/auto/AndroidManifest.xml");
-		Element mirrorService = findNamed(manifest, "service", "me.app.fermatax.auto.MirrorService");
-		assertNotNull(mirrorService);
-		assertEquals("false", mirrorService.getAttributeNS(ANDROID_NS, "enabled"));
+		assertFalse(hasNamed(manifest, "service", "me.app.fermatax.auto.MirrorService"));
+		assertFalse(hasNamed(manifest, "service", "me.app.fermatax.auto.MirrorServiceFS"));
+		assertFalse(hasNamed(manifest, "service", "me.app.fermatax.auto.ProjectionService"));
+		assertFalse(hasNamed(manifest, "activity", "me.app.fermatax.auto.ProjectionActivity"));
+		assertFalse(hasNamed(manifest, "service",
+				"me.app.fermatax.auto.XposedEventDispatcherService"));
+		assertFalse(hasNamed(manifest, "meta-data", "xposedmodule"));
+		assertFalse(new File("src/auto/assets/xposed_init").exists());
 	}
 
 	@Test

@@ -2,7 +2,6 @@ package me.aap.fermata.ui.activity;
 
 import static android.app.PendingIntent.FLAG_IMMUTABLE;
 import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 import static android.provider.Settings.System.SCREEN_BRIGHTNESS;
 import static android.util.Base64.URL_SAFE;
@@ -91,7 +90,6 @@ import me.aap.fermata.media.service.FermataServiceUiBinder;
 import me.aap.fermata.media.service.MediaServiceRuntimeGate;
 import me.aap.fermata.media.service.MediaSessionCallback;
 import me.aap.fermata.media.service.MediaSessionCallbackAssistant;
-import me.aap.fermata.carfinder.CarFinderFragment;
 import me.aap.fermata.ui.fragment.DashboardFragment;
 import me.aap.fermata.ui.fragment.FavoritesFragment;
 import me.aap.fermata.ui.fragment.FoldersFragment;
@@ -673,7 +671,7 @@ public class MainActivityDelegate extends ActivityDelegate
 		AsyncOperationController.DiagnosticsObserver.activity(
 				AsyncOperationController.DiagnosticsObserver.ActivityEvent.RESUMED,
 				diagnosticsActivityId);
-		checkMirroringMode(true);
+		clearScreenOnFlags();
 		AddonManager.get().onActivityResume(this);
 		onHostForegrounded();
 	}
@@ -755,8 +753,8 @@ public class MainActivityDelegate extends ActivityDelegate
 	}
 
 	public RuntimeHostMode getRuntimeHostMode() {
-		return RuntimeHostMode.resolve(AUTO, getAppActivity().isCarActivity(),
-				FermataApplication.get().isMirroringMode());
+		// The phone screen mirror host is removed: an Auto build is either the car activity or the phone.
+		return RuntimeHostMode.resolve(AUTO, getAppActivity().isCarActivity(), false);
 	}
 
 	@NonNull
@@ -944,24 +942,22 @@ public class MainActivityDelegate extends ActivityDelegate
 				if (cp != null) cp.disableVideoMode();
 			}
 
-			if (!checkMirroringMode(false)) {
-				MainActivityPrefs p = getPrefs();
+			MainActivityPrefs p = getPrefs();
 
-				if (p.getChangeBrightnessPref()) {
-					if (videoMode) {
-						brightness = getBrightness();
-						setBrightness(p.getBrightnessPref());
-					} else {
-						setBrightness(brightness);
-					}
+			if (p.getChangeBrightnessPref()) {
+				if (videoMode) {
+					brightness = getBrightness();
+					setBrightness(p.getBrightnessPref());
+				} else {
+					setBrightness(brightness);
 				}
-				if (p.getLandscapeVideoPref()) {
-					if (videoMode) {
-						getAppActivity().setRequestedOrientation(SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-					} else {
-						// Back to the system default so the user's rotation lock applies again.
-						getAppActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-					}
+			}
+			if (p.getLandscapeVideoPref()) {
+				if (videoMode) {
+					getAppActivity().setRequestedOrientation(SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+				} else {
+					// Back to the system default so the user's rotation lock applies again.
+					getAppActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
 				}
 			}
 
@@ -981,21 +977,11 @@ public class MainActivityDelegate extends ActivityDelegate
 		}
 	}
 
-	private boolean checkMirroringMode(boolean clearFlags) {
-		if (!AUTO) return false;
-		var screenOnFlags =
-				FLAG_KEEP_SCREEN_ON | FLAG_TURN_SCREEN_ON | FLAG_DISMISS_KEYGUARD | FLAG_SHOW_WHEN_LOCKED;
-		var app = FermataApplication.get();
-		if (!app.isMirroringMode()) {
-			if (clearFlags) getWindow().clearFlags(screenOnFlags);
-			return false;
-		}
-		setFullScreen(true);
-		getWindow().addFlags(screenOnFlags);
-		getAppActivity().setRequestedOrientation(
-				app.isMirroringLandscape() ? SCREEN_ORIENTATION_SENSOR_LANDSCAPE :
-						SCREEN_ORIENTATION_SENSOR_PORTRAIT);
-		return true;
+	/** The Auto build clears these window flags on every resume (unchanged from before the mirror was removed). */
+	private void clearScreenOnFlags() {
+		if (!AUTO) return;
+		getWindow().clearFlags(
+				FLAG_KEEP_SCREEN_ON | FLAG_TURN_SCREEN_ON | FLAG_DISMISS_KEYGUARD | FLAG_SHOW_WHEN_LOCKED);
 	}
 
 	public void keepScreenOn(boolean on) {
@@ -1173,8 +1159,6 @@ public class MainActivityDelegate extends ActivityDelegate
 			return new PlaylistsFragment();
 		} else if (id == R.id.settings_fragment) {
 			return new SettingsFragment();
-		} else if (id == R.id.car_finder_fragment) {
-			return new CarFinderFragment();
 		} else if (id == R.id.initial_setup_fragment) {
 			return new InitialSetupFragment();
 		} else if (id == R.id.subtitles_fragment) {

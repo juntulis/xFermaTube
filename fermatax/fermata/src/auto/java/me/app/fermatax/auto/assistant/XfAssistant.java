@@ -26,15 +26,14 @@ import me.aap.fermata.xf.XfLog;
 import me.app.fermatax.auto.assistant.AssistantController.Card;
 import me.app.fermatax.auto.carapps.CarDisplayClient;
 import me.app.fermatax.auto.projui.XfProjHost;
-import me.app.fermatax.auto.projui.XfProjReplyComposer;
 
 /**
- * The car screen's voice assistant (the car's voice key and the dashboard's mic) and "Where to?": the
- * Android side of {@link AssistantController}, and its card. One per projected car UI; main thread.
+ * The car screen's voice assistant (the car's voice key and the dashboard's mic): the Android side of
+ * {@link AssistantController}, and its card. One per projected car UI; main thread.
  * <p>
- * Gemini starts out of sight on the car apps server's hidden display and enters Live there; Claude
- * and the system assistant open on the side. "Where to?" uses our own speech recognizer and Waze.
- * Gemini's own navigation (Google Maps) is turned into Waze by the server when the setting is on.
+ * Gemini is its own overlay on the phone (ASSIST and its microphone, the lock screen included; never Live in the
+ * car); Claude and the system assistant open on the side. Gemini's own navigation (Google Maps) is turned into
+ * Waze by the server when the setting is on: that is the car's route by voice.
  * <p>
  * Privacy: the log has states and result codes only, never what was said or where to.
  */
@@ -46,7 +45,6 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	 */
 	public static final String PREF_APPS_TO_CAR = "assistant_apps_to_car";
 	private static final String VOICE_COMMAND = "android.intent.action.VOICE_COMMAND";
-	private static final String VIEW = "android.intent.action.VIEW";
 	/** How long the side display may take to be there after the split opened. */
 	private static final long SIDE_WAIT_MS = 6_000;
 	private static final long SERVER_WAIT_MS = 8_000;
@@ -63,7 +61,6 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	private final VoiceKeyGate gate = new VoiceKeyGate();
 	@Nullable private XfProjAssistantCard card;
 	@Nullable private PendingIntent liveEnd;
-	@Nullable private XfProjReplyComposer.Input speech;
 	@Nullable private BroadcastReceiver unlockReceiver;
 	private boolean navRedirect;
 	/** The last setAssistantApps sent, null none yet. */
@@ -90,8 +87,64 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		lp.topMargin = Math.round(10 * density);
 		overlay.addView(c, lp);
 		XfCallState.get().addAssistantListener(this);
+		hfp = new CarHfpGuard(app);
+		watchMode(true);
 		applySettings();
 	}
+
+	/**
+	 * A call rings or starts: everything we asked of the voice route is given back at once, or our speaker request
+	 * (held after Live, see onVoiceRoute) could keep the call on the phone instead of the car (2026-12-10).
+	 */
+	private final Object modeWatch = (android.os.Build.VERSION.SDK_INT >= 31)
+			? (android.media.AudioManager.OnModeChangedListener) this::onAudioMode : null;
+	private boolean modeWatched;
+
+	private void watchMode(boolean on) {
+		if (android.os.Build.VERSION.SDK_INT < 31 || modeWatched == on) return;
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		try {
+			android.media.AudioManager.OnModeChangedListener l = (android.media.AudioManager.OnModeChangedListener) modeWatch;
+			if (on) am.addOnModeChangedListener(ContextCompat.getMainExecutor(app), l);
+			else am.removeOnModeChangedListener(l);
+			modeWatched = on;
+		} catch (RuntimeException e) {
+			XfLog.w(TAG, "audio mode watch failed: " + e.getClass().getSimpleName());
+		}
+	}
+
+	private void onAudioMode(int mode) {
+		if (disposed || !isCallMode(mode)) return;
+		// Live itself may take the communication mode: only a ringing or phone call ends its speaker route.
+		if (voiceOnPhone && mode == android.media.AudioManager.MODE_IN_COMMUNICATION) return;
+		boolean held = voiceOnPhone || scoGuards > 0;
+		XfLog.i(TAG, "call audio mode " + mode + (held ? ": voice route given back to the call" : ""));
+		if (!held || android.os.Build.VERSION.SDK_INT < 31) return;
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		if (am == null) return;
+		voiceOnPhone = false;
+		// Not again for this car UI: the guard was for a channel with no call, and now there is one.
+		scoGuards = MAX_VOICE_ROUTE_FIXES;
+		voiceRouteFixes = MAX_VOICE_ROUTE_FIXES;
+		routeKeeper.stop();
+		try {
+			am.clearCommunicationDevice();
+		} catch (RuntimeException e) {
+			XfLog.w(TAG, "gemini voice route failed: " + e.getClass().getSimpleName());
+		}
+	}
+
+	/** Ringing or a phone or app call: the call app owns the route then. */
+	static boolean isCallMode(int mode) {
+		return mode == android.media.AudioManager.MODE_RINGTONE || mode == android.media.AudioManager.MODE_IN_CALL
+				|| mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+				|| mode == 4 /* MODE_CALL_SCREENING */ || mode == 5 /* MODE_CALL_REDIRECT */
+				|| mode == 6 /* MODE_COMMUNICATION_REDIRECT */;
+	}
+
+	/** The car's Bluetooth voice mode, which mutes our sound in the car (see CarHfpGuard). */
+	private final CarHfpGuard hfp;
 
 	// ------------------------------------------------------------ the car UI's calls
 
@@ -106,6 +159,8 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		int fired = gate.onKey(down, longPress);
 		if (fired != VoiceKeyGate.NONE) {
 			XfLog.i(TAG, "voice key " + (fired == VoiceKeyGate.LONG ? "long" : "short") + ", state " + controller.state());
+			// The car's own long press can start its Bluetooth voice mode too (2026-12-10).
+			hfp.check("voice key");
 			controller.onVoiceKey(fired == VoiceKeyGate.LONG);
 		}
 		return true;
@@ -118,7 +173,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 
 	/**
 	 * The dashboard's mic button: exactly what a press of the car's voice key does (starts the assistant chosen in
-	 * the settings, or stops what runs; "Where to?" with the assistant Off).
+	 * the settings, or stops what runs; with the assistant Off a short note says so).
 	 */
 	public void voiceButton() {
 		if (disposed) return;
@@ -126,7 +181,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		controller.onVoiceKey(false);
 	}
 
-	/** Back: cancels "Where to?" or the unlock wait. True if it did. */
+	/** Back: cancels the wait for an unlock. True if it did. */
 	public boolean back() {
 		return !disposed && controller.back();
 	}
@@ -153,6 +208,8 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		XfCallState.setAssistantListening(false);
 		XfCallState.setAssistantLiveShown(false);
 		releaseVoiceRoute();
+		watchMode(false);
+		hfp.close();
 		controller.dispose();
 		disposed = true;
 		XfCallState.get().removeAssistantListener(this);
@@ -245,14 +302,54 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 
 	@Override
 	public void startGemini() {
+		startGemini(false);
+	}
+
+	@Override
+	public void startGeminiLocked() {
+		startGemini(true);
+	}
+
+	/** Our video or music played when Gemini started: played again after it if it is still paused then. */
+	private boolean resumeAfterGemini;
+	private final Runnable resumeMedia = this::resumeMediaNow;
+
+	private void resumeMediaNow() {
+		if (disposed || geminiStarting || !resumeAfterGemini) return;
+		resumeAfterGemini = false;
+		try {
+			if (host.isPlaying()) return;
+			resumeTried = true;
+			XfLog.i(TAG, "gemini over: playing again what played before it");
+			host.togglePlay();
+		} catch (RuntimeException e) {
+			XfLog.w(TAG, "gemini over: could not play again: " + e.getClass().getSimpleName());
+		}
+	}
+
+	private void startGemini(boolean locked) {
+		main.removeCallbacks(resumeMedia);
+		// A press while Gemini runs finds the video already paused: keep what the first press saw.
+		try {
+			resumeAfterGemini |= host.isPlaying();
+		} catch (RuntimeException ignored) {
+		}
 		int run = ++geminiRun;
 		geminiStarting = true;
 		abandonedStart = -1;
-		XfLog.i(TAG, "gemini start");
+		geminiStartAt = SystemClock.uptimeMillis();
+		geminiStopAt = -1;
+		int no = ++geminiNo;
+		resumeTried = false;
+		main.removeCallbacksAndMessages(POST_GEMINI);
+		// The overlay is used unlocked too: the log says which it was (a route that waits for the unlock shows here).
+		XfLog.i(TAG, (locked ? "gemini start (lock screen)" : "gemini start") + " #" + no + ", phone "
+				+ (isPhoneLocked() ? "locked" : "unlocked"));
 		XfCallState.setAssistantListening(true);
 		voiceOnPhone(true);
 		onBg(() -> {
-			int code = (!disposed && serverReady() && !disposed) ? CarDisplayClient.get().startGeminiLive() : -1;
+			int code = (disposed || !serverReady() || disposed) ? -1
+					: locked ? CarDisplayClient.get().startGeminiOnLockScreen() : CarDisplayClient.get().startGeminiLive();
 			String trace = (code == -1) ? "" : CarDisplayClient.get().lastGeminiTrace();
 			main.post(() -> {
 				XfLog.i(TAG, "gemini start: " + code + (trace.isEmpty() ? "" : " (" + trace + ")"));
@@ -261,6 +358,144 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 				if (!disposed) controller.onGeminiStarted(code);
 			});
 		});
+	}
+
+	/**
+	 * 2026-12-14: the car's sound is sometimes gone after Gemini and nothing proved why. Three things can hold it:
+	 * the car's Bluetooth call audio, the car's audio focus for our stream, our player left paused. These lines
+	 * say which, 2, 7 and 15 s after each stop, under the session's number. States and counts only.
+	 */
+	private static final Object POST_GEMINI = new Object();
+	private static final int[] POST_GEMINI_S = {2, 7, 15};
+	private int geminiNo;
+	private boolean resumeTried;
+
+	private void logPostGemini(int no, int s, boolean played) {
+		if (disposed) return;
+		String at = "post-gemini #" + no + " +" + s + " s ";
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		android.media.AudioDeviceInfo dev = (am == null || android.os.Build.VERSION.SDK_INT < 31) ? null : am.getCommunicationDevice();
+		XfLog.i(TAG, at + "hfp: mode " + ((am == null) ? -1 : am.getMode()) + ", communication device type "
+				+ ((dev == null) ? -1 : dev.getType()) + ", " + hfp.state());
+		XfLog.i(TAG, at + "aap: " + me.aap.fermata.projection.ProjectionDiag.audioTrace());
+		boolean now;
+		try {
+			now = host.isPlaying();
+		} catch (RuntimeException e) {
+			now = false;
+		}
+		XfLog.i(TAG, at + "resume: played before " + played + ", tried " + resumeTried + ", playing now " + now);
+	}
+
+	/** When Gemini was last started and stopped (uptime), -1 not yet: for the log's "N s after" (see navRedirected). */
+	private long geminiStartAt = -1, geminiStopAt = -1;
+
+	/** After Gemini stops, this long before our paused media is played again (see resumeMedia). */
+	private static final long RESUME_AFTER_GEMINI_MS = 1_500;
+	/** The lock screen Gemini is looked for after this, then each LOCKED_LOOK_MS; gone after two looks without it. */
+	private static final long LOCKED_FIRST_LOOK_MS = 3_000, LOCKED_LOOK_MS = 1_000;
+	/** AudioManager.MODE_ASSISTANT_CONVERSATION (API 33): Gemini's while it listens and answers. */
+	private static final int MODE_ASSISTANT_CONVERSATION = 7;
+	/** At most this long, then it counts as gone (the overlay goes by itself well before). */
+	private static final long LOCKED_MAX_MS = 120_000;
+	private int lockedWatch;
+
+	@Override
+	public void watchLockedGemini(boolean on) {
+		int watch = ++lockedWatch;
+		if (!on || disposed) return;
+		long start = SystemClock.uptimeMillis();
+		// [0] looks without the overlay, [1] conversation mode seen, [2] looks without it since,
+		// [3] Gemini's microphone or voice seen, [4] looks without either since, [5] last state logged.
+		int[] seen = {0, 0, 0, 0, 0, -1};
+		android.media.AudioManager am = app.getSystemService(android.media.AudioManager.class);
+		Runnable look = new Runnable() {
+			@Override
+			public void run() {
+				if (disposed || watch != lockedWatch) return;
+				Runnable self = this;
+				onBg(() -> {
+					int shown = CarDisplayClient.get().geminiOnLockScreen();
+					main.post(() -> {
+						if (disposed || watch != lockedWatch) return;
+						seen[0] = (shown == 0) ? seen[0] + 1 : 0;
+						// 2026-12-10 in the car: the card said "listening" while the phone's Gemini had stopped.
+						// What Gemini really does: a microphone (not our capture of the phone's sound) or its voice.
+						boolean mic = am != null && othersRecording(am);
+						boolean voice = am != null && assistantSpeaking(am);
+						int mode = (am == null) ? -1 : am.getMode();
+						long ms = SystemClock.uptimeMillis() - start;
+						int state = (mic ? 1 : 0) | (voice ? 2 : 0) | (mode == MODE_ASSISTANT_CONVERSATION ? 4 : 0);
+						if (state != seen[5]) {
+							seen[5] = state;
+							// With the time: tells whether it listened at all and how soon (2026-12-12: never seen in a car log).
+							XfLog.i(TAG, "gemini overlay: " + (mic ? "listening" : voice ? "answering" : "quiet")
+									+ (mode == MODE_ASSISTANT_CONVERSATION ? ", in conversation" : "") + " at " + (ms / 1000) + " s");
+						}
+						if (mic || voice) {
+							seen[3] = 1;
+							seen[4] = 0;
+						} else if (seen[3] == 1) {
+							seen[4]++;
+						}
+						// The overlay stays ~30 s after its answer, no longer listening: its conversation mode (7)
+						// ending is the answer's end where the microphone and voice can't be seen.
+						if (mode == MODE_ASSISTANT_CONVERSATION) {
+							seen[1] = 1;
+							seen[2] = 0;
+						} else if (seen[1] == 1) {
+							seen[2]++;
+						}
+						String why = (seen[0] >= 2) ? "gone"
+								// Between the question and the answer it thinks quietly, still in its conversation mode.
+								: (seen[4] >= LOCKED_QUIET_LOOKS && mode != MODE_ASSISTANT_CONVERSATION) ? "done"
+								: (seen[4] >= LOCKED_THINK_LOOKS) ? "quiet too long"
+								: (seen[3] == 0 && seen[2] >= 2) ? "answered"
+								: (seen[3] == 0 && ms > LOCKED_NOT_LISTENING_MS && mode != MODE_ASSISTANT_CONVERSATION) ? "not listening"
+								: (ms > LOCKED_MAX_MS) ? "timed out" : null;
+						if (why != null) {
+							XfLog.i(TAG, "gemini lock screen " + why + " after " + (ms / 1000) + " s, phone "
+									+ (isPhoneLocked() ? "locked" : "unlocked") + ", heard listening " + (seen[3] == 1)
+									+ ", conversation " + (seen[1] == 1));
+							controller.onLockedGeminiGone();
+						} else {
+							main.postDelayed(self, LOCKED_LOOK_MS);
+						}
+					});
+				});
+			}
+		};
+		main.postDelayed(look, LOCKED_FIRST_LOOK_MS);
+	}
+
+	/** Looks without Gemini's microphone or voice, after either was seen: it is done. */
+	private static final int LOCKED_QUIET_LOOKS = 3;
+	/** The same in its conversation mode (thinking): longer, but bounded (the mode can outlast the listening). */
+	private static final int LOCKED_THINK_LOOKS = 10;
+	/** Never heard listening nor seen in its conversation mode by then: it does not listen. */
+	private static final long LOCKED_NOT_LISTENING_MS = 8_000;
+
+	/** A microphone is in use by someone (sources other than the phone's sound captured for the car). */
+	private static boolean othersRecording(@NonNull android.media.AudioManager am) {
+		try {
+			for (android.media.AudioRecordingConfiguration c : am.getActiveRecordingConfigurations()) {
+				int src = c.getClientAudioSource();
+				if (src != android.media.MediaRecorder.AudioSource.REMOTE_SUBMIX && !c.isClientSilenced()) return true;
+			}
+		} catch (RuntimeException ignore) {
+		}
+		return false;
+	}
+
+	/** Something plays as the assistant (USAGE_ASSISTANT): Gemini's answer. */
+	private static boolean assistantSpeaking(@NonNull android.media.AudioManager am) {
+		try {
+			for (android.media.AudioPlaybackConfiguration c : am.getActivePlaybackConfigurations()) {
+				if (c.getAudioAttributes().getUsage() == android.media.AudioAttributes.USAGE_ASSISTANT) return true;
+			}
+		} catch (RuntimeException ignore) {
+		}
+		return false;
 	}
 
 	@Override
@@ -280,11 +515,24 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 				XfLog.w(TAG, "gemini live end action failed");
 			}
 		}
-		XfLog.i(TAG, "gemini stop");
+		XfLog.i(TAG, "gemini stop #" + geminiNo);
+		if (geminiStartAt >= 0 && geminiStopAt < 0) {
+			geminiStopAt = SystemClock.uptimeMillis();
+			int no = geminiNo;
+			boolean played = resumeAfterGemini;
+			main.removeCallbacksAndMessages(POST_GEMINI);
+			for (int s : POST_GEMINI_S)
+				main.postAtTime(() -> logPostGemini(no, s, played), POST_GEMINI, geminiStopAt + s * 1000L);
+		}
 		XfCallState.setAssistantListening(false);
 		voiceOnPhone(false);
+		hfp.check("gemini stop #" + geminiNo);
 		main.removeCallbacks(logAudioAfterStop);
 		main.postDelayed(logAudioAfterStop, 5_000);
+		// 2026-12-10 Taycan: after Gemini the page video stayed paused (no picture, no sound). Gemini hands the
+		// phone's audio focus back a moment after its window goes: then ours plays again if it is still paused.
+		main.removeCallbacks(resumeMedia);
+		if (resumeAfterGemini) main.postDelayed(resumeMedia, RESUME_AFTER_GEMINI_MS);
 		// Not behind a start in the queue: the server stops a start in progress when this comes.
 		new Thread(() -> CarDisplayClient.get().stopHiddenAssistant(), "xf-assistant-stop").start();
 	}
@@ -305,6 +553,11 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		if (am == null) return;
 		try {
 			if (on) {
+				int mode = am.getMode();
+				if (mode == android.media.AudioManager.MODE_RINGTONE || mode == android.media.AudioManager.MODE_IN_CALL) {
+					XfLog.i(TAG, "gemini voice left to the call (mode " + mode + ")");
+					return;
+				}
 				// Android honours our device only while our app plays or records something: in the morning
 				// auto sync's microphone did that, once it left the microphone to Gemini the voice went to
 				// the earpiece (device type 1, 2026-12-10), which the car bridge does not hear.
@@ -482,6 +735,11 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		android.media.AudioDeviceInfo dev = (android.os.Build.VERSION.SDK_INT >= 31) ? am.getCommunicationDevice() : null;
 		XfLog.i(TAG, "after gemini: mode " + am.getMode() + ", communication device type " + ((dev == null) ? -1 : dev.getType()) +
 				", playing usages [" + play + "], recording sources [" + rec + "], live " + (liveEnd != null ? "still on" : "off"));
+		// What the server's navigation redirect saw so far (counts): why a route did or did not reach Waze.
+		onBg(() -> {
+			String trace = disposed ? "" : CarDisplayClient.get().lastGeminiTrace();
+			if (!trace.isEmpty()) main.post(() -> XfLog.i(TAG, "after gemini: server " + trace));
+		});
 	}
 
 	/** For the car log: where communication audio actually goes once Live runs (a device type, no names). */
@@ -508,30 +766,6 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	}
 
 	@Override
-	public boolean startListening() {
-		XfProjReplyComposer.Input in = speech = host.replyInput();
-		return (in != null) && in.startVoice(controller::onHeard);
-	}
-
-	@Override
-	public void cancelListening() {
-		XfProjReplyComposer.Input in = speech;
-		speech = null;
-		if (in != null) in.cancelVoice();
-	}
-
-	@Override
-	public boolean navigate(@NonNull String destination) {
-		String uri = WazeUri.navigate(destination);
-		if (uri == null) return false;
-		XfLog.i(TAG, "where to: waze");
-		boolean there = AssistantChoice.WAZE_PKG.equals(host.sideApp());
-		if (!there) host.openSideApp(AssistantChoice.WAZE_PKG, XfProjHost.SIDE_DEFAULT);
-		startOnSide(VIEW, uri, AssistantChoice.WAZE_PKG, () -> render(Card.NAV_FAILED, null, null));
-		return true;
-	}
-
-	@Override
 	public void render(@NonNull Card c, @Nullable String assistant, @Nullable String text) {
 		XfProjAssistantCard v = card;
 		if (v == null) return;
@@ -554,7 +788,11 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	/** Gemini's navigation was turned into Waze (on the side display): the side shows it. */
 	private void navRedirected() {
 		if (disposed) return;
-		XfLog.i(TAG, "nav redirect: waze on the side");
+		// Locked or not, and how long after Gemini: a route that came only once the phone was unlocked shows here.
+		long now = SystemClock.uptimeMillis();
+		XfLog.i(TAG, "nav redirect: waze on the side, phone " + (isPhoneLocked() ? "locked" : "unlocked")
+				+ ((geminiStartAt < 0) ? "" : ", " + ((now - geminiStartAt) / 1000) + " s after gemini's start")
+				+ ((geminiStopAt < 0) ? "" : ", " + ((now - geminiStopAt) / 1000) + " s after its stop"));
 		if (!AssistantChoice.WAZE_PKG.equals(host.sideApp())) {
 			host.openSideApp(AssistantChoice.WAZE_PKG, XfProjHost.SIDE_DEFAULT);
 		}

@@ -30,27 +30,31 @@ public class XfSplitPaneTest {
 		return XfSplitPane.describe(true, s, failure, false, false, false, false, XfSplitPane.LAUNCH_OK, "Waze");
 	}
 
-	/** A narrow side gets a lower dpi (≥ 600 dp wide where 120 dpi allows), a wide one the car's own. */
+	/** The side app is drawn 140 % of the car's dpi (big buttons), lower to stay ≥ 420 dp wide: narrower, smaller. */
 	@Test
 	public void sideDpiFollowsTheWidthWithinBounds() {
-		// Taycan-like car UI at 200 dpi: 1180 px full width keeps the car's dpi
-		assertEquals(200, XfSplitPane.sideDpi(1180, 200, 100));
-		// 800 px: 800 * 160 / 600 = 213 -> above the car's 200: stays 200
-		assertEquals(200, XfSplitPane.sideDpi(800, 200, 100));
-		// 700 px: 186 -> step of 20 down: 180 (622 dp wide)
-		assertEquals(180, XfSplitPane.sideDpi(700, 200, 100));
-		// 450 px: 120, the lowest; narrower can't go lower
-		assertEquals(120, XfSplitPane.sideDpi(450, 200, 100));
-		assertEquals(120, XfSplitPane.sideDpi(200, 200, 100));
-		// unknown width: the car's dpi
-		assertEquals(200, XfSplitPane.sideDpi(0, 200, 100));
+		// Taycan car UI at 240 dpi: a wide side (960 px = half) gets 336 dpi, 48 dp buttons ≈ 14 mm
+		assertEquals(336, XfSplitPane.sideDpi(960, 240, 100));
+		// 768 px (40 %): 768 * 160 / 420 = 292 -> step of 10 down: 290
+		assertEquals(290, XfSplitPane.sideDpi(768, 240, 100));
+		// 576 px (30 %): 219 -> 210
+		assertEquals(210, XfSplitPane.sideDpi(576, 240, 100));
+		// 384 px: 140
+		assertEquals(140, XfSplitPane.sideDpi(384, 240, 100));
+		// the narrower the window, the smaller its content
+		org.junit.Assert.assertTrue(XfSplitPane.sideDpi(730, 240, 100) < XfSplitPane.sideDpi(960, 240, 100));
+		org.junit.Assert.assertTrue(XfSplitPane.sideDpi(540, 240, 100) < XfSplitPane.sideDpi(730, 240, 100));
+		// 200 px: 120, the lowest; narrower can't go lower
+		assertEquals(120, XfSplitPane.sideDpi(200, 240, 100));
+		// unknown width: 140 % of the car's dpi
+		assertEquals(336, XfSplitPane.sideDpi(0, 240, 100));
 		// the per-app size scales it, within 120..480
-		assertEquals(216, XfSplitPane.sideDpi(700, 200, 120));
-		assertEquals(120, XfSplitPane.sideDpi(450, 200, 60));
-		assertEquals(192, XfSplitPane.sideDpi(450, 200, 160));
+		assertEquals(252, XfSplitPane.sideDpi(576, 240, 120));
+		assertEquals(120, XfSplitPane.sideDpi(384, 240, 60));
+		assertEquals(224, XfSplitPane.sideDpi(384, 240, 160));
 		assertEquals(480, XfSplitPane.sideDpi(4000, 640, 160));
 		// out-of-range sizes are clamped to 60..160 %
-		assertEquals(XfSplitPane.sideDpi(700, 200, 160), XfSplitPane.sideDpi(700, 200, 500));
+		assertEquals(XfSplitPane.sideDpi(576, 240, 160), XfSplitPane.sideDpi(576, 240, 500));
 	}
 
 	/** S2: every helper failure has a button that really starts the helper again; never a raw code on screen. */

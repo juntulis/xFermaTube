@@ -72,6 +72,10 @@ public final class XfProjContinueRow extends LinearLayout {
 	private final Runnable changed = this::refresh;
 	private List<Entry> entries = List.of();
 	private int shown = MAX;
+	private final TextView label, all;
+	private final View dot;
+	/** The dashboard's palette (setNight): the night one until told. */
+	private boolean night = true;
 
 	public XfProjContinueRow(Context c, XfProjHost host) {
 		super(c);
@@ -82,10 +86,12 @@ public final class XfProjContinueRow extends LinearLayout {
 		// Header: the orange section label and "See all ›" (48 dp tall to tap; the row overlaps the slack).
 		LinearLayout head = new LinearLayout(c);
 		head.setGravity(Gravity.CENTER_VERTICAL);
-		TextView label = eyebrow(c, "Continue watching", ORANGE_SOFT);
+		label = eyebrow(c, "Continue watching", ORANGE_SOFT);
 		label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-		head.addView(dotLabel(c, label, ORANGE_SOFT), new LayoutParams(0, WRAP, 1));
-		TextView all = text(c, "See all", 14, MUTED);
+		LinearLayout dotted = dotLabel(c, label, ORANGE_SOFT);
+		dot = dotted.getChildAt(0);
+		head.addView(dotted, new LayoutParams(0, WRAP, 1));
+		all = text(c, "See all", 14, MUTED);
 		all.setMinHeight(dp(c, 48));
 		all.setPadding(dp(c, 12), 0, 0, 0);
 		XfProjMiniPlayer.Glyph chevron = new XfProjMiniPlayer.Glyph(XfProjMiniPlayer.Glyph.CHEVRON, MUTED);
@@ -197,6 +203,25 @@ public final class XfProjContinueRow extends LinearLayout {
 				String.format(Locale.ROOT, "%d:%02d", m, sec);
 	}
 
+	/** The dashboard's palette changed: by day dark text on almost white cards, at night the glass ones. */
+	void setNight(boolean night) {
+		if (night == this.night) return;
+		this.night = night;
+		Context c = getContext();
+		int soft = night ? MUTED : XfProjDashboardViews.LIGHT_MUTED;
+		int accent = night ? ORANGE_SOFT : XfProjDashboardViews.LIGHT_SYNC_LABEL;
+		label.setTextColor(accent);
+		if (dot != label && dot.getBackground() instanceof android.graphics.drawable.GradientDrawable) {
+			((android.graphics.drawable.GradientDrawable) dot.getBackground()).setColor(accent);
+		}
+		all.setTextColor(soft);
+		XfProjMiniPlayer.Glyph chevron = new XfProjMiniPlayer.Glyph(XfProjMiniPlayer.Glyph.CHEVRON, soft);
+		int ch = dp(c, 16);
+		chevron.setBounds(0, 0, ch, ch);
+		all.setCompoundDrawables(null, null, chevron, null);
+		for (Card card : slots) card.paint();
+	}
+
 	private final class Card {
 		final LinearLayout view;
 		final FrameLayout art;
@@ -212,13 +237,22 @@ public final class XfProjContinueRow extends LinearLayout {
 		@Nullable
 		String thumbUrl;
 
+		/** The row's palette on this card. */
+		void paint() {
+			view.setBackground(shape(view.getContext(), night ? GLASS : XfProjDashboardViews.LIGHT_CARD, 16,
+					night ? BORDER : XfProjDashboardViews.LIGHT_LINE));
+			title.setTextColor(night ? TEXT : XfProjDashboardViews.LIGHT_TEXT);
+			sub.setTextColor(night ? ORANGE_SOFT : XfProjDashboardViews.LIGHT_SYNC_LABEL);
+		}
+
 		Card(Context c, int index) {
 			// .cwc: glass, 1 dp line, 16 dp corners; compact (.short): a row with a 92 dp thumbnail.
 			view = new LinearLayout(c);
 			view.setOrientation(compact ? HORIZONTAL : VERTICAL);
 			if (compact) view.setGravity(Gravity.CENTER_VERTICAL);
 			view.setBaselineAligned(false);
-			view.setBackground(shape(c, GLASS, 16, BORDER));
+			view.setBackground(shape(c, night ? GLASS : XfProjDashboardViews.LIGHT_CARD, 16,
+					night ? BORDER : XfProjDashboardViews.LIGHT_LINE));
 			view.setClipToOutline(true);
 			view.setFocusable(true);
 			view.setMinimumHeight(dp(c, 48));
@@ -276,12 +310,12 @@ public final class XfProjContinueRow extends LinearLayout {
 			if (compact) info.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 6));
 			else info.setPadding(dp(c, 10), dp(c, 7), dp(c, 10), dp(c, 9));
 			view.addView(info, compact ? new LayoutParams(0, WRAP, 1) : new LayoutParams(FULL, WRAP));
-			title = text(c, "", 0, TEXT);
+			title = text(c, "", 0, night ? TEXT : XfProjDashboardViews.LIGHT_TEXT);
 			title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
 			title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
 			title.setSingleLine();
 			info.addView(title, FULL, WRAP);
-			sub = text(c, "", 0, ORANGE_SOFT);
+			sub = text(c, "", 0, night ? ORANGE_SOFT : XfProjDashboardViews.LIGHT_SYNC_LABEL);
 			sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
 			sub.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
 			sub.setFontFeatureSettings("tnum");

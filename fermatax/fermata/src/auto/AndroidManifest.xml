@@ -6,7 +6,7 @@
 
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- xFermaTube (YouTube only): DISABLE_KEYGUARD, FOREGROUND_SERVICE_MEDIA_PROJECTION and
-         MANAGE_EXTERNAL_STORAGE are not requested: mirror (MirrorService is disabled) and local files are
+         MANAGE_EXTERNAL_STORAGE are not requested: the phone screen mirror is removed, local files are
          not reachable in this build, and PhoneDimActivity only asks the user to unlock
          (requestDismissKeyguard, no permission). -->
     <!-- xFermaTube: "Car sound and Waze" without root. Never asked for in a prompt: the pairing runs
@@ -108,18 +108,6 @@
 		</service>
 
         <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="Android Auto hooks" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="54" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposedscope" />
-        <meta-data
             android:name="androidx.car.app.minCarApiLevel"
             android:value="5"
             tools:ignore="MetadataTagInsideApplicationTag" />
@@ -137,27 +125,6 @@
                 <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION_OEM" />
             </intent-filter>
         </service>
-
-        <service
-            android:name="me.app.fermatax.auto.MirrorService"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@drawable/mirror"
-            android:label="@string/mirror_service_name"
-            tools:ignore="ExportedService">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION" />
-                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION_OEM" />
-            </intent-filter>
-        </service>
-
-        <activity
-            android:name="me.app.fermatax.auto.ProjectionActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:launchMode="singleInstance" />
 
         <!-- xFermaTube Projection mode: the car UI (MainCarActivity, hosted like Android Auto
              hosts it) on the projection's virtual display. -->
@@ -236,11 +203,6 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
-            android:name="me.app.fermatax.auto.ProjectionService"
-            android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
-        <service
             android:name="me.app.fermatax.auto.AccessibilityEventDispatcherService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -252,11 +214,6 @@
                 android:resource="@xml/accessibility" />
         </service>
 
-        <service
-            android:name="me.app.fermatax.auto.XposedEventDispatcherService"
-            android:exported="true"
-            tools:ignore="ExportedService" />
-
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.FileProvider"
@@ -264,8 +221,7 @@
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/filepaths"
-                tools:replace="android:resource" />
+                android:resource="@xml/filepaths" />
         </provider>
 
         <provider

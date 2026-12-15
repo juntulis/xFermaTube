@@ -102,10 +102,6 @@ final class Api {
         return (Location) call(hub, method(cls(HUB), "freshSystemLocation", long.class), maxAgeMs);
     }
 
-    static void resetCarLocator() {
-        staticCall("me.aap.fermata.carfinder.CarLocatorManager", "resetForTesting", new Class<?>[0]);
-    }
-
     /** Runs every looper (main and background) until idle, twice to flush cross-thread posts. */
     static void idleAll() {
         for (int i = 0; i < 3; i++) {

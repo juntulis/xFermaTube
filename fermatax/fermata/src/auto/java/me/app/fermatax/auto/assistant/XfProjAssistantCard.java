@@ -20,7 +20,7 @@ import me.app.fermatax.auto.projui.XfMotion;
 
 /**
  * The car screen's assistant pill, top centre: "Gemini is listening…" with a pulsing dot and End,
- * "Unlock the phone…", and "Where to?" with Cancel. A dark glass pill in the dashboard's delay chip
+ * "Unlock the phone…" with Cancel, and short notes ("didn't start", "is off"). A dark glass pill in the dashboard's delay chip
  * colours (docs/proto/dashboard-ideas.html: .chip.ed). Main thread.
  */
 public final class XfProjAssistantCard extends LinearLayout {
@@ -122,23 +122,10 @@ public final class XfProjAssistantCard extends LinearLayout {
 				msg = c.getString(R.string.xf_assistant_failed, who);
 				dotColor = DANGER;
 				break;
-			case WHERE_TO:
-				msg = c.getString(R.string.xf_where_to_listening);
-				pulsing = true;
-				buttonText = R.string.xf_assistant_cancel;
-				break;
-			case WHERE_TO_CONFIRM:
-				msg = c.getString(R.string.xf_where_to_navigating, text == null ? "" : text);
-				buttonText = R.string.xf_assistant_cancel;
-				break;
-			case WHERE_TO_NOTHING:
-				msg = c.getString(R.string.xf_where_to_nothing);
-				dotColor = MUTED;
-				break;
-			case NAV_FAILED:
+			case OFF:
 			default:
-				msg = c.getString(R.string.xf_where_to_failed);
-				dotColor = DANGER;
+				msg = c.getString(R.string.xf_assistant_off);
+				dotColor = MUTED;
 		}
 		label.setText(msg);
 		((GradientDrawable) dot.getBackground()).setColor(dotColor);

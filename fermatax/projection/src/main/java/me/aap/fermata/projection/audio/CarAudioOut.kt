@@ -39,6 +39,8 @@ class CarAudioOut(
     private val primeChunks = chunksFor(PRIME_MS)
     private val baseBacklog = chunksFor(LIVE_BACKLOG_MS)
     private val underflowBacklog = chunksFor(UNDERFLOW_BACKLOG_MS)
+    private val reserve = CarReserve(chunksFor(RESERVE_MS), primeChunks, chunksFor(1000))
+    private fun ms(chunks: Int) = Math.round(chunks * chunkMs)
     @Volatile private var underflowUntil = 0L
     @Volatile private var playing = false
     @Volatile private var stoppedAtMs = 0L
@@ -88,6 +90,7 @@ class CarAudioOut(
         val queued = ArrayDeque<Pair<ByteArray, Long>>()
         var died = false
         var priming = true
+        var skip = 0
         fun queue(ts: Long) {
             queued.addLast(buf.copyOf() to ts)
             while (queued.size > queueLimit) queued.removeFirst()
@@ -107,7 +110,11 @@ class CarAudioOut(
                 if (got < chunk) continue
                 val now = SystemClock.elapsedRealtime()
                 if (!isSilent(buf, 10, chunk)) lastSound = now
-                if (channel.started) streamPeak = maxOf(streamPeak, peak(buf, 10, chunk))
+                if (channel.started) {
+                    val p = peak(buf, 10, chunk)
+                    streamPeak = maxOf(streamPeak, p)
+                    recentPeak = maxOf(recentPeak, p)
+                }
                 val ts = clockStartUs + frames * 1_000_000L / rate
                 frames += chunk / (2 * channels)
                 if (!playing && lastSound == now) {
@@ -142,8 +149,22 @@ class CarAudioOut(
                     queue(ts)
                     if (queued.size < primeChunks) continue
                     priming = false
+                    // Silence ahead of the sound: the car's reserve is the same from the first second
+                    // as after a stall, so the sound is always equally late (see CarReserve).
+                    val ahead = reserve.startChunks(if (channel.inFlight < 0) 0 else channel.maxUnacked)
+                    val firstTs = queued.first().second
+                    for (i in ahead downTo 1) channel.sendPcm(ByteArray(10 + chunk), 10, chunk, firstTs - Math.round(i * chunkMs * 1000))
+                    skip = 0
                     drain()
                     continue
+                }
+                if (skip > 0) { skip--; continue }
+                val known = reserve.usual >= 0
+                val behind = reserve.onChunk(channel.inFlight.let { if (it < 0) it else it + queued.size })
+                if (!known && reserve.usual >= 0) Log.i(TAG, "the car holds ${ms(reserve.usual)} ms of sound unplayed")
+                if (behind > 0) {
+                    skip = behind
+                    Log.i(TAG, "the car fell behind: it holds ${ms(reserve.level)} ms of sound, usually ${ms(reserve.usual)}; ${ms(behind)} ms skipped")
                 }
                 if (queued.isEmpty() && channel.hasRoom) {
                     channel.sendPcm(buf.copyOf(), 10, chunk, ts)
@@ -175,11 +196,21 @@ class CarAudioOut(
         val delay = channel.mediaStats?.takeIf { it.hasAudioDelayUs() }?.audioDelayUs?.avg
         Log.i(TAG, "stream ${(now - startedAtMs) / 1000.0} s: sent ${channel.streamSent}, ${channel.streamAcks} acks, " +
             "window ${channel.maxUnacked}, longest ack wait ${channel.maxAckGapMs} ms, dropped ${channel.droppedChunks}, " +
-            "underflows ${channel.underflows}, peak ${peakDb(streamPeak)} dB" + (delay?.let { ", car audio delay $it us" } ?: ""))
+            "underflows ${channel.underflows}, peak ${peakDb(streamPeak)} dB" +
+            (if (reserve.level >= 0) ", the car held ${ms(reserve.level)} ms" + (if (reserve.usual >= 0) " (usually ${ms(reserve.usual)})" else "") else "") + (delay?.let { ", car audio delay $it us" } ?: ""))
     }
 
     /** The loudest sample sent on this stream (0..32768): tells "we sent silence" from "the car did not play it". */
     @Volatile private var streamPeak = 0
+    /** The loudest sample sent since the last [trace]. */
+    @Volatile private var recentPeak = 0
+
+    /** For the log: is the stream to the car open, and how loud was what went since the last call (-99 = silence). */
+    fun trace(): String {
+        val p = recentPeak
+        recentPeak = 0
+        return "stream " + (if (channel.started) "on" else "off") + ", peak since the last line " + peakDb(p) + " dB"
+    }
 
     companion object {
         private const val TAG = "XfCarAudio"
@@ -187,6 +218,8 @@ class CarAudioOut(
         private const val MAX_QUEUED_MS = 1_000
         private const val LIVE_BACKLOG_MS = 240
         private const val PRIME_MS = 200
+        /** Silence ahead of a new stream (Taycan: the reserve it ends up with after a stall anyway). */
+        private const val RESERVE_MS = 600
         private const val UNDERFLOW_BACKLOG_MS = 500
         private const val UNDERFLOW_HOLD_MS = 30_000L
         private const val IGNORE_UNDERFLOW_AFTER_STOP_MS = 1_000L

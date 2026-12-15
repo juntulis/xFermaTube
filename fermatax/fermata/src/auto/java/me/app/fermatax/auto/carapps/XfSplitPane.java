@@ -80,7 +80,12 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	/** What stops the app on this side: nothing, no launchable screen, or the launch was refused. */
 	static final int LAUNCH_OK = 0, LAUNCH_NOT_INSTALLED = 1, LAUNCH_FAILED = 2;
 
+	private static final String PREF_APP2 = "split_app2";
 	private final CarDisplayClient client = CarDisplayClient.get();
+	/** Shows the server's second display (two apps side by side) instead of the side display. */
+	private final boolean second;
+	/** The second display comes after the side display: a few tries before the attach counts as failed. */
+	private int secondTries;
 	private String appPackage;
 	private LinearLayout picker;
 	@Nullable private XfProjHost host;
@@ -122,8 +127,14 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	@Nullable private Drawable iconCache;
 
 	public XfSplitPane(Context context, String appPackage) {
+		this(context, appPackage, false);
+	}
+
+	/** second: the pane of the second display (two apps side by side), with its own remembered app. */
+	public XfSplitPane(Context context, String appPackage, boolean second) {
 		super(context);
 		this.appPackage = appPackage;
+		this.second = second;
 		setBackgroundColor(Color.BLACK);
 		surface = new SurfaceView(context);
 		surface.getHolder().addCallback(this);
@@ -246,6 +257,53 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	public static String savedApp(Context ctx) {
 		String p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_APP, DEFAULT_APP);
 		return (ctx.getPackageManager().getLaunchIntentForPackage(p) != null) ? p : DEFAULT_APP;
+	}
+
+	/** The app of the second pane (two apps side by side); "" until one was chosen, or if it was removed since. */
+	public static String savedSecondApp(Context ctx) {
+		String p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_APP2, "");
+		return (!p.isEmpty() && (ctx.getPackageManager().getLaunchIntentForPackage(p) != null)) ? p : "";
+	}
+
+	public boolean isPickerOpen() {
+		return picker != null;
+	}
+
+	@Nullable
+	private Runnable onSecondGone;
+
+	/** The second pane only: run on the main thread when its app left the display (closed, or by Back). */
+	public void setOnSecondGone(@Nullable Runnable r) {
+		onSecondGone = r;
+	}
+
+	// ------------------------------------------------------------------ this pane's display on the server
+
+	private int attachDisplay(Surface s, int w, int h, int dpi) {
+		return second ? client.attachSecond(s, w, h, dpi) : client.attach(s, w, h, dpi);
+	}
+
+	private void setDisplaySurface(@Nullable Surface s, int w, int h, int dpi) {
+		if (second) client.setSecondSurface(s, w, h, dpi);
+		else client.setSurface(s, w, h, dpi);
+	}
+
+	private int launchOnDisplay(ComponentName c, int flags) {
+		return second ? client.launchSecond(c, flags) : client.launch(c, flags);
+	}
+
+	private int tasksShown() {
+		return second ? client.secondTasksShown() : client.sideTasksShown();
+	}
+
+	private void keyToDisplay(int keyCode) {
+		if (second) client.injectSecondKey(keyCode);
+		else client.injectKey(keyCode);
+	}
+
+	private void touchToDisplay(MotionEvent e) {
+		if (second) client.injectSecond(e);
+		else client.inject(e);
 	}
 
 	// ------------------------------------------------------------------ app picker
@@ -512,6 +570,12 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	 */
 	private void pick(String pkg) {
 		XfProjHost h = host;
+		if (second) {
+			// Its own app, remembered apart from the side app.
+			getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PREF_APP2, pkg).apply();
+			openApp(pkg);
+			return;
+		}
 		if (h != null) {
 			hidePicker();
 			h.openSideApp(pkg, XfProjHost.SIDE_DEFAULT);
@@ -619,6 +683,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 
 	/** The projection ends: the server's display stops drawing here. */
 	public void release() {
+		if (released) return;
 		if (attached) sideAwake(false);
 		released = true;
 		stopCallbacks();
@@ -627,8 +692,10 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		hidePicker();
 		hideVeilNow();
 		client.removeStateListener(stateListener);
-		if (attached) client.setSurface(null, 0, 0, 0);
+		if (attached) setDisplaySurface(null, 0, 0, 0);
 		attached = false;
+		// The second display goes with its pane (its app is closed, not left to land on the phone's screen).
+		if (second) new Thread(client::releaseSecond, "xf-second-release").start();
 	}
 
 	/** Tells the side display to sleep or wake; once per change for the attached display. */
@@ -642,7 +709,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		int v = awake ? 1 : 0;
 		if (awakeSent == v) return;
 		awakeSent = v;
-		client.setDisplayAwake(awake);
+		if (!second) client.setDisplayAwake(awake); // the second display sleeps and wakes with the first
 		// Tasks read across a sleep don't count; awake, the watch starts again (after WATCH_MS, once it shows).
 		resetWatch();
 		if (awake) startWatch();
@@ -661,6 +728,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 			attachFailed = false;
 			attachSeq++; // a retried attach still running belongs to the old server
 			attachInFlight = false;
+			secondTries = 0;
 			appLaunched = false;
 			awakeSent = -1;
 			String why = s + " " + client.lastFailure();
@@ -839,7 +907,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		attachFailed = false; // update() leaves the message as it is until the result
 		coverForRetry();
 		commands.execute(() -> {
-			int id = (seq == attachSeq) ? client.attach(s, w, h, dpi) : -1;
+			int id = (seq == attachSeq) ? attachDisplay(s, w, h, dpi) : -1;
 			postToPane(() -> {
 				if (seq != attachSeq) return; // a newer retry, a lost server or a detach owns it now
 				attachInFlight = false;
@@ -875,8 +943,14 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		if ((s == null) || !s.isValid()) return; // surfaceCreated comes later
 		Rect f = h.getSurfaceFrame();
 		int d = dpi(f.width());
-		int id = client.attach(s, f.width(), f.height(), d);
+		int id = attachDisplay(s, f.width(), f.height(), d);
 		sentDpi = d;
+		if (second && (id < 0) && (secondTries++ < 5)) {
+			// The side display may not be attached yet (both come up together): look again shortly.
+			main.postDelayed(update, 800);
+			return;
+		}
+		if (id >= 0) secondTries = 0;
 		XfLog.i(TAG, "attach " + f.width() + "x" + f.height() + " " + d + "dpi (car " + carDpi() + ", size " +
 				appScale() + "%) -> display " + id);
 		onAttached(id, client.serverEpoch());
@@ -950,7 +1024,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 				}
 				if (!currentCommand(version, epoch)) return; // replaced while the server was busy
 			}
-			int res = client.launch(c, Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP |
+			int res = launchOnDisplay(c, Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP |
 					Intent.FLAG_ACTIVITY_SINGLE_TOP);
 			postToPane(() -> {
 				if (released || !isAttachedToWindow() || !currentCommand(version, epoch)) return;
@@ -1015,8 +1089,8 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 			if (back == backVersion && currentCommand(version, epoch) &&
 					!client.isPhoneLocked() && !client.isPhoneAsleep()) {
 				// Counted first: only an app that showed before this Back can have been closed by it.
-				boolean shownBefore = client.sideTasksShown() > 0;
-				client.injectKey(KeyEvent.KEYCODE_BACK);
+				boolean shownBefore = tasksShown() > 0;
+				keyToDisplay(KeyEvent.KEYCODE_BACK);
 				if (shownBefore) postToPane(() -> checkAfterBack(version, epoch));
 				else XfLog.i(TAG, "Back sent, no task counted before it");
 			} else {
@@ -1072,7 +1146,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		main.postDelayed(() -> {
 			if (checkStale(seq, version, epoch, byBack)) return;
 			commands.execute(() -> {
-				int n = currentCommand(version, epoch) ? client.sideTasksShown() : -1;
+				int n = currentCommand(version, epoch) ? tasksShown() : -1;
 				postToPane(() -> onTasksRead(seq, version, epoch, byBack, attempt, n));
 			});
 		}, delayMs);
@@ -1122,6 +1196,15 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	/** The app is gone from the side display: our side gets the whole screen, as when the user closes the split. */
 	private void sideAppGone(boolean byBack) {
 		resetWatch();
+		if (second) {
+			// The second app left: our side returns in its place (shown again, the app starts again).
+			appLaunched = false;
+			relaunchOnShow = true;
+			XfLog.i(TAG, byBack ? "second app closed by Back" : "second app closed by itself");
+			Runnable gone = onSecondGone;
+			if (gone != null) gone.run();
+			return;
+		}
 		XfProjHost h = host;
 		if (h == null) return; // no split to close here: the status stays as it is
 		appLaunched = false;
@@ -1172,11 +1255,20 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	/** The side display's dpi range; the per-app size in % and its step. */
 	@VisibleForTesting
 	static final int MIN_DPI = 120, MAX_DPI = 480, SCALE_MIN = 60, SCALE_MAX = 160, SCALE_STEP = 10;
-	/** A narrow side is given at least this many dp, where MIN_DPI allows: apps show their wide (tablet) layout. */
+	/**
+	 * The side app at 100 % is drawn this much larger than the car's own UI (%): its 48 dp buttons ≈ 14 mm on
+	 * the Taycan (10 mm at the car's dpi), big enough to hit while driving (owner 2026-12-10).
+	 */
 	@VisibleForTesting
-	static final int TARGET_WIDTH_DP = 600;
-	/** The width rule's dpi moves in these steps, so a small divider drag doesn't change the app's density. */
-	private static final int AUTO_DPI_STEP = 20;
+	static final int TARGET_SCALE_PCT = 140;
+	/**
+	 * ...but a side narrower than about half the screen keeps this many dp, where MIN_DPI allows: the narrower the
+	 * window, the further its content zooms out, instead of a few huge buttons (owner 2026-12-14; it was 360).
+	 */
+	@VisibleForTesting
+	static final int MIN_WIDTH_DP = 420;
+	/** The width rule's dpi moves in these steps (it is applied when a divider drag ends, not during it). */
+	private static final int AUTO_DPI_STEP = 10;
 	private static final String PREF_SCALE = "side_app_size:"; // + package; the app's own phone, never logged
 	/** The dpi last given to the side display (attach, setSurface). */
 	private int sentDpi = -1;
@@ -1187,16 +1279,16 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 	};
 
 	/**
-	 * The side display's density for a side widthPx wide: the car's own dpi, lowered on a narrow side so it is at
-	 * least {@link #TARGET_WIDTH_DP} dp wide (in {@link #AUTO_DPI_STEP} steps), times the app's size in %, within
-	 * {@link #MIN_DPI}..{@link #MAX_DPI}.
+	 * The side display's density for a side widthPx wide: {@link #TARGET_SCALE_PCT} of the car's dpi (big buttons),
+	 * lowered on a narrow side so it is at least {@link #MIN_WIDTH_DP} dp wide (in {@link #AUTO_DPI_STEP} steps),
+	 * times the app's size in %, within {@link #MIN_DPI}..{@link #MAX_DPI}.
 	 */
 	@VisibleForTesting
 	static int sideDpi(int widthPx, int carDpi, int scalePct) {
-		int auto = carDpi;
+		int auto = carDpi * TARGET_SCALE_PCT / 100;
 		if (widthPx > 0) {
-			int byWidth = (widthPx * 160 / TARGET_WIDTH_DP) / AUTO_DPI_STEP * AUTO_DPI_STEP;
-			auto = Math.min(carDpi, Math.max(MIN_DPI, byWidth));
+			int byWidth = (widthPx * 160 / MIN_WIDTH_DP) / AUTO_DPI_STEP * AUTO_DPI_STEP;
+			auto = Math.min(auto, Math.max(MIN_DPI, byWidth));
 		}
 		auto = clamp(auto, MIN_DPI, MAX_DPI);
 		return clamp(Math.round(auto * clamp(scalePct, SCALE_MIN, SCALE_MAX) / 100f), MIN_DPI, MAX_DPI);
@@ -1242,8 +1334,23 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		postDelayed(applyScale, SCALE_APPLY_MS);
 	}
 
+	/** "Aa": the sizes offered under the button (100 = by the window's width alone). */
+	public static final int[] SCALE_CHOICES = {85, 100, 115, 130};
+
+	/** "Aa": this size for this app from now on. */
+	public void setAppScale(int pct) {
+		if (released) return;
+		int next = clamp(pct, SCALE_MIN, SCALE_MAX);
+		if (next == appScale()) return;
+		getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(PREF_SCALE + appPackage, next).apply();
+		removeCallbacks(applyScale);
+		postDelayed(applyScale, SCALE_APPLY_MS);
+	}
+
 	/** A−/A+ presses closer than this are one change. */
 	private static final long SCALE_APPLY_MS = 800;
+	/** The side's new density follows this long after its last resize (the end of a drag). */
+	private static final long RESIZE_DPI_MS = 600;
 	private final Runnable applyScale = this::applyDpi;
 
 	/** Gives the side display this app's dpi for the side's width now, if it changed: a live density change. */
@@ -1261,7 +1368,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		boolean cover = isShown() && (status.getVisibility() != VISIBLE) && !(veiled && veilWaitsForLaunch);
 		if (cover && !veiled) showVeil();
 		sentDpi = d;
-		client.setSurface(s, f.width(), f.height(), d);
+		setDisplaySurface(s, f.width(), f.height(), d);
 		XfLog.i(TAG, "side display " + d + "dpi (size " + appScale() + "%)");
 		if (cover) liftVeilAfterFirstFrame(120);
 	}
@@ -1298,8 +1405,16 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 			veilSurfaceH = height;
 		}
 		if (attached && (attachedEpoch == client.serverEpoch())) {
-			sentDpi = dpi(width);
-			client.setSurface(holder.getSurface(), width, height, sentDpi);
+			// A divider or tab drag resizes the pane many times: the app keeps its density until the resizes stop,
+			// then gets the new one once (each density change makes it, e.g. Waze, lay itself out for seconds).
+			int d = dpi(width);
+			removeCallbacks(applyScale);
+			if ((sentDpi > 0) && (d != sentDpi)) {
+				postDelayed(applyScale, RESIZE_DPI_MS);
+				d = sentDpi;
+			}
+			sentDpi = d;
+			setDisplaySurface(holder.getSurface(), width, height, d);
 			wakeIfShown();
 			relaunchIfShown();
 		} else if (client.state() == CarDisplayClient.State.READY) {
@@ -1315,7 +1430,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		cancelTouch();
 		if (attached) {
 			sideAwake(false);
-			client.setSurface(null, 0, 0, 0);
+			setDisplaySurface(null, 0, 0, 0);
 		}
 	}
 
@@ -1338,7 +1453,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		lastY = e.getY();
 		MotionEvent copy = MotionEvent.obtain(e); // pane coordinates are the display's
 		copy.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-		client.inject(copy);
+		touchToDisplay(copy);
 		copy.recycle();
 	}
 

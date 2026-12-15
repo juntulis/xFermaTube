@@ -16,7 +16,6 @@ import java.util.List;
 import me.aap.fermata.FermataApplication;
 import me.aap.fermata.addon.AddonManager;
 import me.aap.fermata.auto.AutomotiveConnectionState;
-import me.aap.fermata.carfinder.CarLocatorManager;
 import me.aap.fermata.diagnostics.DiagnosticEvent;
 import me.aap.fermata.diagnostics.DiagnosticPriority;
 import me.aap.fermata.diagnostics.DiagnosticScope;
@@ -35,7 +34,7 @@ import me.app.fermatax.auto.carapps.PhoneAppsJournal;
  * <ul>
  *     <li>Session startup and runtime gate activation</li>
  *     <li>CarConnection state observation</li>
- *     <li>Safe teardown on genuine disconnection (audio pause, Car Finder GPS saving, UI cleanup)</li>
+ *     <li>Safe teardown on genuine disconnection (audio pause, UI cleanup)</li>
  *     <li>Protection against premature shutdown while car projection remains physically connected</li>
  * </ul>
  * </p>
@@ -82,19 +81,9 @@ public final class CarSessionCoordinator {
 		Log.i("CarSessionCoordinator: Android Auto projection generation started: ", generation);
 
 		try {
-			CarLocatorManager.get().onAutomotiveConnected();
-		} catch (Throwable failure) {
-			Log.w(failure, "Failed to notify CarLocatorManager of automotive connection");
-		}
-		try {
 			CarDisplayClient.get().onCarSessionStarted();
 		} catch (Throwable failure) {
 			Log.e(failure, "Failed to notify CarDisplayClient of projection session start");
-		}
-		try {
-			MirrorDisplay.projectionSessionStarted(generation);
-		} catch (Throwable failure) {
-			Log.e(failure, "Failed to open mirror projection generation");
 		}
 		List<String> addonFailures = List.of("addons");
 		try {
@@ -109,8 +98,7 @@ public final class CarSessionCoordinator {
 
 	/** Returns true if any automotive host service or car activity is currently active. */
 	public static boolean isHostBound() {
-		return CarService.isActive() || MirrorService.isActive() ||
-				(MainCarActivity.getActiveInstance() != null);
+		return CarService.isActive() || (MainCarActivity.getActiveInstance() != null);
 	}
 
 	/** Handles unbinding of automotive host services with safe projection-aware checks. */
@@ -127,14 +115,7 @@ public final class CarSessionCoordinator {
 
 		Log.i("CarSessionCoordinator: Automotive host unbound and projection inactive; initiating clean teardown");
 		Context ctx = (appContext != null) ? appContext : context.getApplicationContext();
-		if (ctx != null) {
-			try {
-				CarLocatorManager.get().handleAutomotiveDisconnection(ctx, "host_unbind");
-			} catch (Throwable t) {
-				Log.w(t, "Failed to anchor parking location on host unbind");
-			}
-			shutdown(ctx);
-		}
+		if (ctx != null) shutdown(ctx);
 	}
 
 	/** Performs a complete, graceful teardown when Android Auto disconnects. */
@@ -152,30 +133,21 @@ public final class CarSessionCoordinator {
 			failures = AutoShutdownSequence.run(generation,
 					new AutoShutdownSequence.Step("media",
 							FermataMediaService::suspendActiveInstanceForAutomotiveDisconnect),
-					new AutoShutdownSequence.Step("mirror_surface",
-							MirrorServiceFS::shutdownForAutoDisconnect),
 					new AutoShutdownSequence.Step("car_display",
 							() -> {
 								PhoneAppsJournal.record("car_session", java.util.Map.of("state", "stopped"));
 								CarDisplayClient.get().release();
 							}),
-					new AutoShutdownSequence.Step("mirror_display", MirrorDisplay::close),
-					new AutoShutdownSequence.Step("projection_service", ProjectionService::stop),
 					new AutoShutdownSequence.Step("addons",
 							() -> addonFailures.addAll(AddonManager.get().onAutomotiveShutdown())),
 					new AutoShutdownSequence.Step("car_binding", () -> {
 						FermataMediaServiceConnection connection = MainCarActivity.takeServiceForShutdown();
 						if (connection != null) connection.disconnect();
 					}),
-					new AutoShutdownSequence.Step("save_car_location", () ->
-							CarLocatorManager.get().onAutomotiveDisconnect(app)),
 					new AutoShutdownSequence.Step("phone_ui", MainActivity::finishForAutoDisconnect),
 					new AutoShutdownSequence.Step("car_ui", MainCarActivity::finishForAutoDisconnect),
-					new AutoShutdownSequence.Step("mirror_ui", MirrorActivity::finishForAutoDisconnect),
 					new AutoShutdownSequence.Step("media_service", () ->
-							app.stopService(new Intent(app, AutoFermataMediaService.class))),
-					new AutoShutdownSequence.Step("xposed_service", () ->
-							app.stopService(new Intent(app, XposedEventDispatcherService.class))));
+							app.stopService(new Intent(app, AutoFermataMediaService.class))));
 		} finally {
 			AutomotiveRuntimeGate.completeShutdown(generation);
 		}
@@ -197,19 +169,6 @@ public final class CarSessionCoordinator {
 		if (isProjection) {
 			cancelDisconnectRetry();
 			projectionAccepted = sessionStarted();
-		} else {
-			if (isHostBound()) {
-				Log.i("CarSessionCoordinator: CarConnection reported disconnected, but CarService/Activity is actively bound. Skipping premature parking anchor.");
-			} else {
-				Context ctx = appContext;
-				if (ctx != null) {
-					try {
-						CarLocatorManager.get().handleAutomotiveDisconnection(ctx, "car_connection");
-					} catch (Throwable t) {
-						Log.w(t, "Failed to anchor parking location on CarConnection disconnect");
-					}
-				}
-			}
 		}
 		DISCONNECT.onConnectionType(type, projectionAccepted);
 	}

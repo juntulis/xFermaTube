@@ -18,6 +18,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import me.app.fermatax.auto.carapps.ICarDisplayServer;
+import me.app.fermatax.auto.carapps.ServerCommand;
 import me.app.fermatax.auto.carapps.VirtualDisplayFlags;
 
 /**
@@ -33,7 +34,7 @@ public class Main {
 		}
 
 		if (args.length < 3) {
-			System.err.println("Usage: app_process / me.app.fermatax.auto.carapps.server.Main <appUid> <versionCode> <appPackage> [persist] | --selftest");
+			System.err.println("Usage: app_process / me.app.fermatax.auto.carapps.server.Main <appUid> <versionCode> <appPackage> [persist [respawn]] | --selftest");
 			System.exit(1);
 			return;
 		}
@@ -67,10 +68,12 @@ public class Main {
 				t.printStackTrace();
 				android.util.Log.e("CarDisplayServer", "binder handoff to " + appPackage + " failed", t);
 				System.err.println("ERROR: Binder handoff failed via getContentProviderExternal");
-				System.exit(3);
+				// A respawned server has no app waiting for it and nothing that could start another one without Wi-Fi
+				// (the app may still be settling after its update): it stays and hands over at the app's next ping.
+				if (!respawned(args)) System.exit(3);
 			}
 			if (ping != null) watchAppPing(ping, appPackage, appUid, server);
-			watchOwnApk(server);
+			watchOwnApk(server, appUid, appPackage, persists(args));
 
 			Looper.loop();
 		} catch (Throwable t) {
@@ -92,8 +95,12 @@ public class Main {
 	 * An app update removes the APK this process was loaded from (a new /data/app/~~… folder), but a debug build
 	 * keeps its version code, so the app would adopt this old server and its old code. The server ends instead,
 	 * and the app starts one from the new APK (2026-12-09: a server from 16:03 ran all evening's builds).
+	 * <p>
+	 * An ADB-started ("persist") server first starts its successor from the new APK: the app needs wireless debugging,
+	 * so Wi-Fi, to start one, and in a car on a cable there is none (2026-12-10: "helper FAILED (no_wifi)" after an
+	 * update). A root-started one just ends: the app starts the next one with su at any time.
 	 */
-	private static void watchOwnApk(CarDisplayServerImpl server) {
+	private static void watchOwnApk(CarDisplayServerImpl server, int appUid, String appPackage, boolean persist) {
 		String cp = System.getProperty("java.class.path");
 		if (cp == null || cp.isEmpty()) return;
 		java.io.File apk = new java.io.File(cp.split(":")[0]);
@@ -103,28 +110,111 @@ public class Main {
 				try {
 					Thread.sleep(APK_CHECK_MS);
 				} catch (InterruptedException e) {
-					return;
+					// a ping of the app asks to look now (watchAppPing)
 				}
 				if (apk.exists()) continue;
-				android.util.Log.i("CarDisplayServer", "app updated: this server's APK is gone, exiting");
+				ServerLifecycle.Installed next = null;
+				if (persist) {
+					android.util.Log.i("CarDisplayServer", "app updated: this server's APK is gone, waiting for the new one");
+					next = awaitInstalled(appPackage, appUid, apk.getPath());
+					if (next == null) {
+						android.util.Log.w("CarDisplayServer", "respawn failed: " + appPackage + " is not installed again after "
+								+ (RESPAWN_WAIT_MS / 1000) + " s (uninstalled?), exiting");
+					}
+				} else {
+					android.util.Log.i("CarDisplayServer", "app updated: this server's APK is gone, exiting");
+				}
+				ServerLifecycle.Installed successor = next;
 				// On the main looper, like every other release; the shutdown hook restores the panel.
 				new android.os.Handler(Looper.getMainLooper()).post(() -> {
+					// Released first: the successor's killStale ends this process with SIGKILL as soon as it is up (it is
+					// a child of init, so this one is no ancestor it spares), and then nothing would free the display.
 					try {
 						server.releaseInternal();
 					} catch (Throwable ignored) {
 					}
+					if (successor != null) respawn(successor, appPackage);
+					// Not waiting for the successor to be up: its killStale would get here first, and a SIGKILL skips the
+					// shutdown hook that restores the panel.
 					System.exit(0);
 				});
 				return;
 			}
 		}, "fermatax-apk-watch");
 		t.setDaemon(true);
+		ownApk = apk;
+		apkWatch = t;
 		t.start();
+	}
+
+	private static final long RESPAWN_WAIT_MS = 60_000;
+	private static final long RESPAWN_POLL_MS = 1000;
+	private static volatile java.io.File ownApk;
+	private static volatile Thread apkWatch;
+
+	/**
+	 * Polls the package manager until the app is installed again at another path: the old folder is removed at the end
+	 * of an update, so normally the first look has it. Null when it does not come back (uninstalled).
+	 */
+	private static ServerLifecycle.Installed awaitInstalled(String pkg, int appUid, String oldApk) {
+		String user = String.valueOf(appUid / 100000);
+		long end = SystemClock.uptimeMillis() + RESPAWN_WAIT_MS;
+		while (true) {
+			Thread.interrupted(); // a ping's wake-up must not cut the commands below short
+			ServerLifecycle.Installed i = ServerLifecycle.parseInstalled(shell("pm", "path", "--user", user, pkg),
+					shell("pm", "list", "packages", "-U", "--show-versioncode", "--user", user, pkg), pkg, appUid);
+			if ((i != null) && !i.apkPath.equals(oldApk) && new java.io.File(i.apkPath).exists()) return i;
+			if (SystemClock.uptimeMillis() >= end) return null;
+			SystemClock.sleep(RESPAWN_POLL_MS);
+		}
+	}
+
+	/** Output of a short command; empty when it fails or hangs. */
+	private static String shell(String... cmd) {
+		java.lang.Process p = null;
+		try {
+			p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+			if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) return "";
+			StringBuilder out = new StringBuilder();
+			try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
+				for (String line; (line = r.readLine()) != null; ) out.append(line).append('\n');
+			}
+			return out.toString();
+		} catch (Exception e) {
+			return "";
+		} finally {
+			if (p != null) p.destroy();
+		}
+	}
+
+	/** Starts the server of the new APK; this one exits right after (see watchOwnApk). */
+	private static void respawn(ServerLifecycle.Installed next, String appPackage) {
+		android.util.Log.i("CarDisplayServer", "apk replaced, respawning " + next.versionCode + " from " + next.apkPath);
+		try {
+			java.lang.Process p = new ProcessBuilder("sh", "-c",
+					ServerCommand.buildForRespawn(next.apkPath, next.uid, next.versionCode, appPackage))
+					.redirectErrorStream(true).start();
+			// the sh only backgrounds the server and ends
+			if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+				android.util.Log.w("CarDisplayServer", "respawn failed: the launching shell did not end");
+			} else if (p.exitValue() != 0) {
+				android.util.Log.w("CarDisplayServer", "respawn failed: the launching shell exited with " + p.exitValue());
+			} else {
+				android.util.Log.i("CarDisplayServer", "successor started (version " + next.versionCode + ", uid " + next.uid + ")");
+			}
+		} catch (Throwable t) {
+			android.util.Log.e("CarDisplayServer", "respawn failed", t);
+		}
 	}
 
 	/** The ADB channel adds "persist": the server must not idle-exit, see CarDisplayServerImpl. */
 	static boolean persists(String[] args) {
-		return (args.length > 3) && "persist".equals(args[3]);
+		return (args.length > 3) && ServerCommand.ARG_PERSIST.equals(args[3]);
+	}
+
+	/** Started by the server of the previous APK (ServerCommand.buildForRespawn), not by the app. */
+	static boolean respawned(String[] args) {
+		return persists(args) && (args.length > 4) && ServerCommand.ARG_RESPAWN.equals(args[4]);
 	}
 
 	/**
@@ -133,6 +223,14 @@ public class Main {
 	 */
 	private static void watchAppPing(AppPing ping, String appPackage, int appUid, CarDisplayServerImpl server) {
 		ping.watch(new android.os.Handler(Looper.getMainLooper()), () -> {
+			java.io.File apk = ownApk;
+			if ((apk != null) && !apk.exists()) {
+				// The updated app must not get this old code (it would adopt it, or refuse its version and find no Wi-Fi
+				// to start another): the watch is woken to respawn now, and the successor hands its binder over itself.
+				Thread w = apkWatch;
+				if (w != null) w.interrupt();
+				return;
+			}
 			try {
 				handoffBinderToApp(appPackage, appUid, server);
 			} catch (StaleAppException e) {

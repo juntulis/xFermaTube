@@ -44,6 +44,12 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 	private String swipedState;
 	/** The call phase an action was just sent for: no second action until it changes (or the lock times out). */
 	private String actionLock;
+	/**
+	 * The call phase whose screen could not be put on the side (Taycan 2026-12-11, a messenger's outgoing call:
+	 * every update of its notification tried again, and each failure opened the side for 4 s and brought the
+	 * previous app back over it). Not asked again until the phase changes.
+	 */
+	private String moveFailed;
 	private static final long ACTION_LOCK_MS = 3000;
 	private final Runnable unlockLater = () -> actionLock = null;
 
@@ -64,7 +70,10 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 		setElevation(dp(c, 8));
 		setFocusable(true);
 		setOnClickListener(v -> {
-			String pkg = host.dialerApp();
+			// The app that is calling (a messenger's call is not the phone app's); the phone app when unknown.
+			Snapshot now = call;
+			String pkg = (now != null && !now.pkg.isEmpty()) ? now.pkg : host.dialerApp();
+			log("tapped, opening the call's app on the side");
 			if (pkg != null && !pkg.isEmpty()) host.openSideApp(pkg, XfProjHost.SIDE_DEFAULT);
 			else Toast.makeText(c, "No default phone app", Toast.LENGTH_SHORT).show();
 		});
@@ -165,6 +174,7 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 			if (screenAsked) host.callScreenEnded();
 			screenAsked = onSide = moving = false;
 			swipedState = null;
+			moveFailed = null;
 			unlock();
 			// No stale action while the card fades out; the texts stay until it is gone.
 			unbind(answer);
@@ -199,13 +209,15 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 		// (a ringing banner has no screen, answering opens it).
 		// A move that never answered (the side's helper not running) is given up after 10 s.
 		if (moving && SystemClock.elapsedRealtime() - movingSince > 10_000) moving = false;
-		if (!onSide && !moving && !call.pkg.isEmpty()) {
+		if (!onSide && !moving && !call.pkg.isEmpty() && !state.equals(moveFailed)) {
 			screenAsked = moving = true;
 			movingSince = SystemClock.elapsedRealtime();
 			host.showCallScreen(call.pkg, call.contentIntent, here -> {
 				moving = false;
 				if (!isAttachedToWindow() || !screenAsked) return;
 				onSide = here;
+				if (!here) moveFailed = state;
+				log(here ? "call screen on the side" : "call screen not movable to the side, the card stays");
 				updateShown();
 			});
 		}
@@ -228,6 +240,7 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 	private void show(boolean want) {
 		if (want == shown) return;
 		shown = want;
+		log(want ? "shown" : "hidden");
 		int g = ++gen;
 		if (!want) swipe.cancelGesture();
 		if (want) {
@@ -327,10 +340,17 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 		postDelayed(unlockLater, ACTION_LOCK_MS);
 		try {
 			action.send();
+			log(c.incoming ? "answer or decline sent" : "hang up sent");
 		} catch (PendingIntent.CanceledException ex) {
 			unlock();
+			log("call action no longer available");
 			Toast.makeText(getContext(), "Call action no longer available", Toast.LENGTH_SHORT).show();
 		}
+	}
+
+	/** For the app log: what the card did, never who is calling. */
+	private static void log(String what) {
+		me.aap.fermata.xf.XfLog.i("XfCallCard", what);
 	}
 
 	private void unlock() {

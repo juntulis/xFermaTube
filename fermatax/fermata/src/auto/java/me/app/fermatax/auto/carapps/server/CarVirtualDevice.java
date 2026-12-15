@@ -67,6 +67,20 @@ final class CarVirtualDevice {
 	}
 
 	/**
+	 * One more display of this device (two apps side by side): the same power group, lock state and timeouts.
+	 * The caller releases it; closing the device removes it too. Null if the device refuses.
+	 */
+	@Nullable
+	VirtualDisplay addDisplay(String name, int w, int h, int dpi, @Nullable Surface s, int flags) {
+		try {
+			return createDisplay(device, name, w, h, dpi, s, flags);
+		} catch (Throwable t) {
+			Log.w(TAG, "No second display on the VirtualDevice", t);
+			return null;
+		}
+	}
+
+	/**
 	 * VirtualDevice.goToSleep / wakeUp (android16 VirtualDeviceImpl): only this device's trusted displays, by display id,
 	 * never the phone's own screen. False if this Android has neither (the caller then tries the plain display way).
 	 */

@@ -48,6 +48,34 @@ public final class LiveButtonMatcher {
 		return (s == 0) ? 0 : s + (clickable ? 1 : 0);
 	}
 
+	/** Words that end Live ("Baigti „Live“ režimą", "End Live"): whole words or word beginnings. */
+	private static final Set<String> END_WORDS = new HashSet<>(Arrays.asList("end", "stop", "exit", "leave", "hangup"));
+	private static final String[] END_PREFIXES = {"baig", "užbaig", "sustabd", "išeit"};
+	/** Other features next to End (captions, camera, microphone…), never the End button. */
+	private static final String[] OTHER_FEATURES = {"caption", "subtit", "transcri", "translat", "photo", "camera",
+			"fotoapar", "mikrofon", "microphone", "mic", "mute", "pause", "hold"};
+
+	/**
+	 * 0 if the node is not Live's own End button, otherwise the higher the surer: a short label (or id) with a word
+	 * that ends and the word live ("Baigti „Live“ režimą", 2026-12-10, no view id); a clickable node scores one more.
+	 * Never a caption, camera or microphone toggle.
+	 */
+	public static int endScore(String viewId, String contentDescription, String text, boolean clickable) {
+		int best = 0;
+		for (List<String> w : Arrays.asList(idWords(viewId), words(contentDescription), words(text))) {
+			if (w.isEmpty() || w.size() > MAX_LABEL_WORDS) continue;
+			boolean end = false, live = false, other = false;
+			for (String x : w) {
+				if (END_WORDS.contains(x)) end = true;
+				for (String p : END_PREFIXES) if (x.startsWith(p)) end = true;
+				if (LIVE_WORDS.contains(x)) live = true;
+				for (String p : OTHER_FEATURES) if (x.startsWith(p)) other = true;
+			}
+			if (end && live && !other) best = 3;
+		}
+		return (best == 0) ? 0 : best + (clickable ? 1 : 0);
+	}
+
 	public static boolean matches(String viewId, String contentDescription, String text, boolean clickable) {
 		return score(viewId, contentDescription, text, clickable) > 0;
 	}

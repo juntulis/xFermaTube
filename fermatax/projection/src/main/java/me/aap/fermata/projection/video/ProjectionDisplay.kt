@@ -40,7 +40,7 @@ class ProjectionDisplay(
     val densityDpi: Int,
     surface: Surface,
     private var ui: ProjectionUi?,
-    /** The car's frame rate (video config); 0 = follow the phone's screen. */
+    /** The video's frame rate, for the log: the display itself asks for no rate (see init). */
     fps: Int = 0,
     private val content: (Context) -> View,
 ) {
@@ -57,17 +57,27 @@ class ProjectionDisplay(
     init {
         val dm = context.getSystemService(DisplayManager::class.java)
         val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-        display = if (Build.VERSION.SDK_INT >= 34 && fps > 0) {
-            // Without its own rate the display follows the phone panel: with the phone screen off that
-            // drops to ~20 Hz and the car video stutters (29 fps with the screen on, 20 with it off).
+        // No refresh rate of its own (2026-12-11), as on Android 13 and older and as a plain projection has it.
+        // A display that asks for a rate (Android 14+) is drawn by the system only on those of its frames that
+        // fit the rate, and what misses such a frame is never shown. With the phone screen on the app's frame
+        // clock is in step with them. With it off the app gets a made-up clock that is not: about half of the
+        // frames were lost (car log 2026-12-11, phone locked: the page drew 29 frames a second, the encoder
+        // got 14 to 16; with another app drawing all the time beside it, exactly 30.0).
+        // Known from before the rate was asked: the picture then follows the phone's clock (29 fps with the
+        // screen on, about 20 with it off was measured once); not measured again since.
+        // Station experiments: `adb shell setprop debug.xf.vdhz 30` before the session asks for that rate
+        // again; "" gives this default back.
+        val askHz = debugProp("debug.xf.vdhz").toIntOrNull() ?: 0
+        display = if (Build.VERSION.SDK_INT >= 34 && askHz > 0) {
             dm.createVirtualDisplay(
                 VirtualDisplayConfig.Builder("xFermata car", width, height, densityDpi)
-                    .setSurface(surface).setFlags(flags).setRequestedRefreshRate(fps.toFloat()).build(),
+                    .setSurface(surface).setFlags(flags).setRequestedRefreshRate(askHz.toFloat()).build(),
                 null, null) ?: throw IllegalStateException("virtual display refused")
         } else {
             dm.createVirtualDisplay("xFermata car", width, height, densityDpi, surface, flags)
         }
-        Log.i(TAG, "car display: asked $fps Hz, got ${display.display.refreshRate.toInt()} Hz")
+        Log.i(TAG, "car display: " + (if (askHz > 0) "asked $askHz Hz" else "no rate asked") +
+            ", video $fps fps, the display says ${display.display.refreshRate.toInt()} Hz")
     }
 
     /** The virtual display's id. */

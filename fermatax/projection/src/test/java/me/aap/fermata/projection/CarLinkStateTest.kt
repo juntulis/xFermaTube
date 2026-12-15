@@ -73,6 +73,23 @@ class CarLinkStateTest {
     }
 
     @Test
+    fun aFailedConnectSoonAfterASessionIsTheCarLeaving() {
+        // No session yet: a failed connect is a real failure.
+        assertEquals(false, CarLinkState.carJustLeft(5_000, CarLinkState.NO_SESSION))
+        assertEquals(true, CarLinkState.carJustLeft(1_000 + 37_000, 1_000))
+        assertEquals(true, CarLinkState.carJustLeft(1_000 + CarLinkState.LEFT_MS - 1, 1_000))
+        // Long after the drive the car is expected to answer again.
+        assertEquals(false, CarLinkState.carJustLeft(1_000 + CarLinkState.LEFT_MS, 1_000))
+        val saved = CarLinkState.lastSessionEnd
+        try {
+            CarLinkState.lastSessionEnd = 2_000
+            assertEquals(true, CarLinkState.carJustLeft(3_000))
+        } finally {
+            CarLinkState.lastSessionEnd = saved
+        }
+    }
+
+    @Test
     fun listenersCanBeRemoved() {
         CarLinkState.removeListener(listener)
         CarLinkState.connected(Any(), CarLinkState.USB)

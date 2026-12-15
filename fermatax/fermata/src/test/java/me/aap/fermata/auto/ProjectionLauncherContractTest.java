@@ -12,7 +12,7 @@ import java.nio.file.Paths;
 
 public class ProjectionLauncherContractTest {
 	@Test
-	public void autoLauncherRoutesOnlyPendingFullscreenRequestsToPermissions() throws Exception {
+	public void autoLauncherOpensTheMainActivityAndNothingElse() throws Exception {
 		Path root = Paths.get("src", "auto");
 		String manifest = read(root.resolve("AndroidManifest.xml"));
 		String launcher = read(root.resolve(Paths.get("java", "me", "app", "fermatax",
@@ -20,35 +20,14 @@ public class ProjectionLauncherContractTest {
 
 		assertTrue(manifest.contains("me.app.fermatax.auto.PhoneLauncherActivity"));
 		assertTrue(manifest.contains("android.intent.category.LAUNCHER"));
-		assertTrue(launcher.contains("ProjectionActivity.resumePendingRequest(this)"));
+		// The screen mirror's permission flow (ProjectionActivity) is removed with the mirror.
+		assertFalse(launcher.contains("ProjectionActivity"));
+		assertFalse(manifest.contains("me.app.fermatax.auto.ProjectionActivity"));
 		assertTrue(launcher.contains("new Intent(this, MainActivity.class)"));
 		assertTrue(launcher.contains("target.setAction(Intent.ACTION_MAIN)"));
 		assertTrue(launcher.contains("FLAG_ACTIVITY_CLEAR_TOP | FLAG_ACTIVITY_SINGLE_TOP"));
 		assertFalse(launcher.contains("new Intent(getIntent())"));
 		assertFalse(launcher.contains("target.addCategory"));
-	}
-
-	@Test
-	public void pendingRequestWaitsForExplicitPhoneAction() throws Exception {
-		String source = read(Paths.get("src", "auto", "java", "me", "app", "fermatax",
-				"auto", "ProjectionActivity.java"));
-
-		assertTrue(source.contains("static boolean resumePendingRequest(Context context)"));
-		assertTrue(source.contains("showPermissionNotification(FermataApplication.get())"));
-		assertFalse(source.contains("REQUEST_TIMEOUT_MS"));
-		assertFalse(source.contains("Projection permission screen did not open"));
-	}
-
-	@Test
-	public void specialPermissionScreensCannotLeaveBlankActivityWaitingForever() throws Exception {
-		String source = read(Paths.get("src", "auto", "java", "me", "app", "fermatax",
-				"auto", "ProjectionActivity.java"));
-
-		assertFalse(source.contains("ContentObserver"));
-		assertTrue(source.contains("Settings.canDrawOverlays(this) ? completedVoid()"));
-		assertTrue(source.contains("Settings.System.canWrite(this) ? completedVoid()"));
-		assertTrue(source.contains("isAccessibilityEnabled() ? completedVoid()"));
-		assertTrue(source.contains("permissionRejected(\"accessibility\")"));
 	}
 
 	private static String read(Path path) throws Exception {

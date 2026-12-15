@@ -70,6 +70,8 @@ class VideoEncoder(
     }
 
     private var codec: MediaCodec? = null
+    /** Station experiments: `adb shell setprop debug.xf.venc vbr,qp,fd,nolat` before the session starts. */
+    private val tryOut: Set<String> = debugProp("debug.xf.venc").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private var thread: HandlerThread? = null
     lateinit var inputSurface: Surface
         private set
@@ -93,10 +95,13 @@ class VideoEncoder(
             kind.profile?.let { int(MediaFormat.KEY_PROFILE, it) }
             kind.levelFor(width, height, fps)?.let { int(MediaFormat.KEY_LEVEL, it) }
             int(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
+            if ("qp" in tryOut && Build.VERSION.SDK_INT >= 31) {
+                int(MediaFormat.KEY_VIDEO_QP_MAX, 51); int(MediaFormat.KEY_VIDEO_QP_P_MAX, 51); int(MediaFormat.KEY_VIDEO_QP_I_MAX, 51)
+            }
             // Keep frames flowing on a static screen so the head unit's decoder never stalls.
             if (MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER !in dropped) setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / 5)
             int(MediaFormat.KEY_PRIORITY, 0) // realtime
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) int(MediaFormat.KEY_LATENCY, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && "nolat" !in tryOut) int(MediaFormat.KEY_LATENCY, 1)
             int(MediaFormat.KEY_MAX_B_FRAMES, 0)
             // SPS/PPS before every key frame, so a head unit that resets its decoder can resync.
             if (!headersOnce) int(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
@@ -115,6 +120,9 @@ class VideoEncoder(
                 if (supported) bitrateMode = cbr
                 Log.i(TAG, "constant bitrate ${if (supported) "on" else "not supported by ${c.name}, variable kept"}")
             }
+            if ("vbr" in tryOut) bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+            if ("fd" in tryOut) bitrateMode = 3 // BITRATE_MODE_CBR_FD
+            if (tryOut.isNotEmpty()) Log.i(TAG, "video encoder try-out $tryOut: bitrate mode $bitrateMode")
             // Encoders differ in which tuning keys they accept: drop them step by step until one works.
             val fallbacks = listOf(
                 emptyList(),
@@ -292,3 +300,8 @@ private fun h264LevelFor(w: Int, h: Int, fps: Int): Int {
         else -> MediaCodecInfo.CodecProfileLevel.AVCLevel42 // 1080p60
     }
 }
+
+/** A `debug.*` system property (set from adb shell), "" without one. */
+internal fun debugProp(key: String): String = runCatching {
+    Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as? String
+}.getOrNull() ?: ""

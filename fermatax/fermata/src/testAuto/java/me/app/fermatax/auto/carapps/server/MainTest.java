@@ -27,6 +27,21 @@ public class MainTest {
 		}
 	}
 
+	/** Only an ADB-started server respawns after an update; the respawned one is told so by a 5th argument. */
+	@Test
+	public void theArgumentsTellHowTheServerWasStarted() {
+		String[] root = {"10512", "331", "pkg"};
+		String[] adb = {"10512", "331", "pkg", "persist"};
+		String[] respawned = {"10512", "331", "pkg", "persist", "respawn"};
+		assertFalse(Main.persists(root));
+		assertFalse(Main.respawned(root));
+		assertTrue(Main.persists(adb));
+		assertFalse(Main.respawned(adb));
+		assertTrue(Main.persists(respawned));
+		assertTrue(Main.respawned(respawned));
+		assertFalse(Main.respawned(new String[]{"10512", "331", "pkg", "respawn", "respawn"}));
+	}
+
 	/**
 	 * A reinstall (same version) gives the app a new uid; the old server's caller check would refuse every call of the
 	 * new app. Answering its ping, such a server must exit instead, so the client's wait ends in one normal start.

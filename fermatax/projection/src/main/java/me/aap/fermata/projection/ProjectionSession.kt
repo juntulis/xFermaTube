@@ -44,10 +44,13 @@ import net.prototux.aare.aap.SessionOptions
 import net.prototux.aare.aap.Transport
 import net.prototux.aare.aap.channels.AudioChannel
 import net.prototux.aare.aap.channels.InputChannel
+import net.prototux.aare.aap.channels.MicrophoneChannel
 import net.prototux.aare.aap.channels.SensorChannel
 import aap_protobuf.service.sensorsource.message.SensorBatchOuterClass.SensorBatch
 import aap_protobuf.service.sensorsource.message.SensorTypeOuterClass.SensorType
 import net.prototux.aare.aap.channels.VideoChannel
+import net.prototux.aare.aap.channels.WifiProjectionChannel
+import me.aap.fermata.projection.transport.wireless.CableWifi
 
 /** What the car screen shows: a view made for the projected display, sized to [ProjectionLayout]. */
 fun interface ProjectionContent {
@@ -79,11 +82,12 @@ class ProjectionSession(
     /** The phone's sound for the car's media channel; null leaves the sound on the phone. */
     private val audioSource: PcmSource.Factory? = null,
     /**
-     * Wireless links: the phone sends pings and tells its stable id, as Android Auto does. The
-     * video prefers 30 fps there (see [chooseVideo]).
+     * Wireless links: the phone sends pings and tells its stable id, as Android Auto does.
      */
     private val wireless: Boolean = false,
     instanceId: String? = null,
+    /** The most frames a second the car screen is sent with: the setting ([ProjectionPrefs.fps]), 60 or 30. */
+    private val maxFps: Int = 60,
 ) : AapSession.Callbacks {
 
     interface Listener {
@@ -102,6 +106,9 @@ class ProjectionSession(
     @Volatile private var video: VideoChannel? = null
     @Volatile private var mediaAudio: AudioChannel? = null
     @Volatile private var sensors: SensorChannel? = null
+    @Volatile private var mic: MicrophoneChannel? = null
+    /** Cable sessions only: the car's Wi-Fi for the helper's start (see [CarWifiAccess]). */
+    @Volatile private var cableWifi: CableWifi? = null
     @Volatile private var audioOut: CarAudioOut? = null
     @Volatile private var audioRetries = 0
     @Volatile private var encoder: VideoEncoder? = null
@@ -113,6 +120,9 @@ class ProjectionSession(
     private var nativeVisible: Pair<Int, Int>? = null
     @Volatile private var offeredVideo: List<VideoConfiguration> = emptyList()
     @Volatile private var closed = false
+    /** The session ended by a failure (the link dropped, a timeout), not by a bye-bye from either side. */
+    @Volatile var failed = false
+        private set
     @Volatile private var lastFrameMs = 0L
     @Volatile var headUnitName: String = ""
         private set
@@ -152,6 +162,28 @@ class ProjectionSession(
                 s.hasSensorSourceService() && sensors == null -> {
                     sensors = SensorChannel(s, sensorListener, SENSORS).also { channels += it }
                 }
+                // The car's microphone, as Android Auto opens it on every head unit. It stays closed until a
+                // sync measurement asks for it (CarMic), for the seconds the measurement takes.
+                // (Only a plain one: PCM, mono, 16-bit. Anything else is left alone.)
+                s.hasMediaSourceService() && mic == null && s.mediaSourceService.let { ms ->
+                    (!ms.hasAvailableType() || ms.availableType == aap_protobuf.service.media.shared.message
+                        .MediaCodecTypeOuterClass.MediaCodecType.MEDIA_CODEC_AUDIO_PCM) && ms.hasAudioConfig() &&
+                        ms.audioConfig.numberOfChannels == 1 && ms.audioConfig.samplingRate > 0 &&
+                        (!ms.audioConfig.hasNumberOfBits() || ms.audioConfig.numberOfBits == 16)
+                } -> {
+                    mic = MicrophoneChannel(s, me.aap.fermata.projection.audio.CarMic.listener).also {
+                        channels += it
+                        me.aap.fermata.projection.audio.CarMic.attach(it)
+                    }
+                }
+                // Android Auto opens this on every head unit that lists it. On a cable the car tells its Wi-Fi
+                // here when asked: the helper cannot start without some Wi-Fi (no sound in the car, Taycan
+                // 2026-12-10). A wireless session is on that network already.
+                s.hasWifiProjectionService() && !wireless && cableWifi == null -> {
+                    val ch = WifiProjectionChannel(s) { cableWifi?.onCredentials(it) }
+                    channels += ch
+                    cableWifi = CableWifi(context) { ch.requestCredentials() }.also { CarWifiAccess.attach(it) }
+                }
             }
         }
         fun realTouch(s: Service) = s.inputSourceService.touchscreenList.any { (it.width > 0 || it.height > 0) && !it.isSecondary }
@@ -184,6 +216,9 @@ class ProjectionSession(
 
     override fun onClosed(session: AapSession, reason: String, error: Throwable?) {
         if (error != null) Log.w(TAG, "session closed: $reason", error) else Log.i(TAG, "session closed: $reason")
+        failed = error != null
+        cableWifi?.let { CarWifiAccess.detach(it); it.close() }
+        mic?.let { me.aap.fermata.projection.audio.CarMic.detach(it) }
         main.post {
             closed = true
             stopAudio()
@@ -244,13 +279,18 @@ class ProjectionSession(
             }, if (slow) AUDIO_RETRY_SLOW_MS else AUDIO_RETRY_MS)
         }
         audioOut = out
+        ProjectionDiag.audio = audioDiag
         out.start()
     }
 
     private fun stopAudio() {
         focus.close()
         audioOut?.stop(); audioOut = null
+        if (ProjectionDiag.audio === audioDiag) ProjectionDiag.audio = null
     }
+
+    /** For [ProjectionDiag]: the focus and the stream, in a line. */
+    private val audioDiag: () -> String = { focus.trace() + ", " + (audioOut?.trace() ?: "no stream") }
 
     /**
      * The car's audio focus for our media stream: asked when sound starts, released after it.
@@ -263,11 +303,30 @@ class ProjectionSession(
         @Volatile private var asks = 0
         @Volatile private var closed = false
         private val retry = Runnable { synchronized(lock) { checkAnswer() } }
+        /** Waits before asking again after a transient loss; grows while the car keeps saying no. */
+        private var afterTransientMs = TRANSIENT_REGAIN_MS
+        /**
+         * The car took the focus for a while (its call channel, its assistant) and our sound still wants to play.
+         * The Taycan never hands it back by itself (2026-12-10: after Gemini opened the car's Bluetooth call channel,
+         * the car kept acking our stream and played nothing until a 3 s pause re-asked), so ask again now and then.
+         */
+        private val regainTransient = Runnable {
+            synchronized(lock) {
+                if (closed || !wanted || carGranted) return@synchronized
+                Log.i(TAG, "asking the car for the audio focus again after its transient loss")
+                ask(true)
+            }
+        }
 
         override val granted: Boolean get() = carGranted || (wanted && asks > FOCUS_ASKS)
 
         /** The car's last answer was a plain LOSS (not transient): it won't hand the focus back by itself. */
         @Volatile private var lostForGood = false
+        /** The car's last answer, for [trace]. */
+        @Volatile private var last = "none"
+
+        /** For the log after an assistant session: what we want, what the car said, how often we asked. */
+        fun trace(): String = "wanted $wanted, car granted $carGranted, car's last answer $last, asks $asks"
         private val lock = Any()
 
         override fun request(playing: Boolean) = synchronized(lock) { ask(playing) }
@@ -275,6 +334,7 @@ class ProjectionSession(
         private fun ask(playing: Boolean) {
             wanted = playing
             main.removeCallbacks(retry)
+            main.removeCallbacks(regainTransient)
             if (closed) return
             if (playing) {
                 answered = false
@@ -285,6 +345,7 @@ class ProjectionSession(
                 aap.requestAudioFocus(AudioFocusRequestType.AUDIO_FOCUS_GAIN, Priority.AUDIO)
                 main.postDelayed(retry, FOCUS_RETRY_MS)
             } else {
+                afterTransientMs = TRANSIENT_REGAIN_MS
                 // After the stream's STOP and its last data.
                 aap.requestAudioFocus(AudioFocusRequestType.AUDIO_FOCUS_RELEASE, Priority.AUDIO)
             }
@@ -314,6 +375,7 @@ class ProjectionSession(
 
         fun onCar(n: AudioFocusNotification): Unit = synchronized(lock) {
             answered = true
+            last = n.focusState.name.removePrefix("AUDIO_FOCUS_STATE_")
             lostForGood = n.focusState == AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS
             carGranted = when (n.focusState) {
                 AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN, AudioFocusStateType.AUDIO_FOCUS_STATE_GAIN_MEDIA_ONLY,
@@ -323,6 +385,13 @@ class ProjectionSession(
             }
             // The car's own LOSS ends our "playing anyway" too.
             if (!carGranted) asks = 0
+            main.removeCallbacks(regainTransient)
+            if (carGranted) {
+                afterTransientMs = TRANSIENT_REGAIN_MS
+            } else if (wanted && n.focusState == AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS_TRANSIENT) {
+                main.postDelayed(regainTransient, afterTransientMs)
+                afterTransientMs = minOf(afterTransientMs * 2, TRANSIENT_REGAIN_MAX_MS)
+            }
             Log.i(TAG, "car audio focus ${n.focusState.name.removePrefix("AUDIO_FOCUS_STATE_")}" +
                 if (n.unsolicited) " (car's own)" else "")
             Unit
@@ -331,6 +400,7 @@ class ProjectionSession(
         fun close() = synchronized(lock) {
             closed = true
             main.removeCallbacks(retry)
+            main.removeCallbacks(regainTransient)
         }
     }
 
@@ -346,7 +416,7 @@ class ProjectionSession(
                 val (w, h) = resolution(c.codecResolution)
                 "${w}x$h@${fps(c)} ${c.density}dpi m${c.widthMargin}x${c.heightMargin}"
             } + " preferred $preferred")
-            return chooseVideo(configs, preferred, maxVideoHeight, prefer60 = !wireless)
+            return chooseVideo(configs, preferred, maxVideoHeight, prefer60 = maxFps >= 60)
         }
 
         override fun onVideoStart(index: Int, config: VideoConfiguration) {
@@ -392,29 +462,74 @@ class ProjectionSession(
             encoder?.requestKeyFrame()
             display?.invalidate()
         }
+
+        override fun onVideoResumed(stalledMs: Long, dropped: Long, keyFrameNeeded: Boolean) {
+            // The one key frame of this stall, now that the car takes frames again.
+            if (keyFrameNeeded) { encoder?.requestKeyFrame(); display?.invalidate() }
+            val report = video?.report()
+            // Off the channel's thread: the Wi-Fi state is a system call.
+            main.post { Log.i(TAG, "video stall over after $stalledMs ms, $dropped frames dropped${wifiLinks()}; $report") }
+        }
+    }
+
+    /**
+     * The phone's Wi-Fi links in numbers (band, signal, link speed), for a stall's log line: they tell a weak
+     * or busy radio from a head unit that holds its acks back. No names: the car's network is the one
+     * without internet.
+     */
+    private fun wifiLinks(): String {
+        if (!wireless) return ""
+        return runCatching {
+            val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return ""
+            @Suppress("DEPRECATION")
+            cm.allNetworks.mapNotNull { n ->
+                val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+                val info = caps.transportInfo as? android.net.wifi.WifiInfo ?: return@mapNotNull null
+                val who = if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) "other Wi-Fi" else "car Wi-Fi"
+                "$who ${info.frequency} MHz, ${info.rssi} dBm, tx ${info.txLinkSpeedMbps} Mb/s, rx ${info.rxLinkSpeedMbps} Mb/s"
+            }.joinToString(prefix = "; ", separator = "; ").takeIf { it.length > 2 } ?: ""
+        }.getOrDefault("")
     }
 
     private fun startProjection(config: VideoConfiguration) {
         teardownVideo()
         val (w, h) = resolution(config.codecResolution)
-        // On Wi-Fi at most 30 frames a second, also when the car offers only 60 fps configs (Taycan,
-        // 2026-12-10): videos are 25-30 fps anyway, and 60 doubled the frames the car's link must carry.
-        val fps = if (wireless) minOf(30, fps(config)) else fps(config)
+        // At most [maxFps] frames a second (the setting: 60, or 30), on a cable and on Wi-Fi alike; 30 also holds
+        // when the car offers only 60 fps configs (Taycan). Until 2026-12-11 Wi-Fi was always held at 30.
+        // Station experiments: `adb shell setprop debug.xf.fps 60` before the session overrides the setting
+        // (never above what the car's config says).
+        val tryFps = me.aap.fermata.projection.video.debugProp("debug.xf.fps").toIntOrNull()
+        val fps = if (tryFps != null) minOf(tryFps, fps(config)).coerceAtLeast(1) else minOf(maxFps, fps(config))
+        if (tryFps != null) Log.i(TAG, "video frame rate try-out: $fps fps")
         val dpi =if (config.density > 0) config.density else defaultDensity(minOf(w, h))
         val layout = ProjectionLayout.of(config, w, h)
         Log.i(TAG, "projection ${w}x$h@$fps ${dpi}dpi${layout.describe()}")
         val ch = video ?: return
 
+        // The full rate on Wi-Fi too, as on a cable (2026-12-11). Before, Wi-Fi started at 3.5 Mb/s: on 2026-12-10
+        // the Taycan's link stalled up to 17 s at 7.5 Mb/s and 2.5 s every minute or two at 5. But at low rates the
+        // constant-bitrate encoder keeps its budget by skipping frames, and the picture stuttered all the time. Now
+        // the rate is lowered only while the link really stalls ([BitrateController]) and climbs back after it.
+        // Constant bitrate stays on Wi-Fi and goes in at configure time: lowered later through setParameters, the
+        // variable-bitrate encoder (c2.qti.avc) kept sending ~7.2 Mb/s of moving video while set to 5.
+        val start = VideoEncoder.defaultBitrate(w, h, fps)
         lateinit var enc: VideoEncoder
-        enc = VideoEncoder(w, h, fps, sink = object : VideoEncoder.Sink {
+        enc = VideoEncoder(w, h, fps, bitrate = start, constantBitrate = wireless, sink = object : VideoEncoder.Sink {
             private var frames = 0
             // Every 5 min the frames really encoded and their bytes, to see what the car picture costs.
             private var windowStart = 0L
             private var windowFrames = 0
             private var windowBytes = 0L
+            private var windowMaxGap = 0L
+            private var windowLongGaps = 0
             override fun onCodecConfig(data: ByteArray, offset: Int, length: Int) = ch.sendCodecConfig(data, offset, length)
             override fun onFrame(data: ByteArray, offset: Int, length: Int, ptsUs: Long, keyFrame: Boolean) {
                 val now = SystemClock.elapsedRealtime()
+                if (frames > 0) {
+                    val gap = now - lastFrameMs
+                    if (gap > windowMaxGap) windowMaxGap = gap
+                    if (gap > 100) windowLongGaps++
+                }
                 lastFrameMs = now
                 if (++frames == 1) {
                     Log.i(TAG, "first video frame ($length bytes), focused=${ch.focused}")
@@ -426,9 +541,15 @@ class ProjectionSession(
                 if (span >= FRAME_STATS_MS) {
                     Log.i(TAG, "video: %.1f fps, %d kB/s over %d min; %s".format(java.util.Locale.ROOT,
                         windowFrames * 1000.0 / span, windowBytes / span, span / 60_000, ch.report()))
+                    // Who is slow: the encoder's own pauses (a still screen repeats a frame every 200 ms)
+                    // against the car's time to confirm a frame.
+                    Log.i(TAG, "video: encoder paused over 100 ms $windowLongGaps times, $windowMaxGap ms at most; " +
+                        ch.windowReport())
                     windowStart = now
                     windowFrames = 0
                     windowBytes = 0
+                    windowMaxGap = 0
+                    windowLongGaps = 0
                 }
                 ch.sendFrame(data, offset, length, ptsUs, keyFrame) { encoder?.recycle(it) }
             }
@@ -439,7 +560,13 @@ class ProjectionSession(
         })
         enc.start()
         encoder = enc
-        rate = BitrateController(enc.bitrate, SystemClock.elapsedRealtime(), apply = enc::setBitrate)
+        if (wireless) Log.i(TAG, "video bitrate ${start / 1000} kb/s (Wi-Fi start)")
+        // The thermal cap stays at SEVERE on Wi-Fi too: "moderate" is reported almost always while projecting (35 °C
+        // battery), and 60 % of the rate is a poorer picture for no measured gain.
+        val floor = if (wireless) BitrateController.wifiFloorFor(start) else BitrateController.floorFor(start)
+        rate = BitrateController(start, SystemClock.elapsedRealtime(), floor, enc::setBitrate).apply {
+            stepOnFirst = wireless
+        }
         watchThermal()
 
         // Touches are mapped against the car's largest resolution (its panel belongs to its screen).
@@ -470,6 +597,7 @@ class ProjectionSession(
      */
     private val stallCheck = object : Runnable {
         private var runs = 0
+        private var forcedRate = 0
         override fun run() {
             if (closed || display == null) return
             val ch = video ?: return
@@ -477,9 +605,24 @@ class ProjectionSession(
             val now = SystemClock.elapsedRealtime()
             if (now - lastFrameMs > STALL_MS) display?.invalidate()
             if (++runs % RATE_EVERY == 0) {
-                // Frames wait for acks and the acks come late; without acks nothing waits.
-                val slow = !ch.ackless && ch.pendingFrames > 0 && ch.ackLatencyMs > BitrateController.SLOW_ACK_MS
-                rate?.onTick(now, slow)?.let { logBitrate(it, if (slow) "slow link" else "link clean") }
+                // Station experiments: `adb shell setprop debug.xf.vrate 6000` forces the rate (kb/s), "" gives it back.
+                val forced = me.aap.fermata.projection.video.debugProp("debug.xf.vrate").toIntOrNull()
+                if (forced != null) {
+                    if (forced != forcedRate) { forcedRate = forced; Log.i(TAG, "video bitrate $forced kb/s (forced): ${encoder?.setBitrate(forced * 1000)}") }
+                    main.postDelayed(this, STALL_CHECK_MS)
+                    return
+                }
+                forcedRate = 0
+                // Frames wait for acks and the acks come late; without acks nothing waits. The oldest frame in flight
+                // shows a stall while it lasts: the last ack's latency stays at its old value until the link recovers
+                // (Taycan 2026-12-10: 2.5 s freezes, no "slow link" ever logged, the rate never stepped down).
+                val waited = if (ch.ackless) 0L else ch.oldestUnackedMs
+                if (waited >= STALL_CONGESTION_MS) {
+                    rate?.onCongestion(now)?.let { logBitrate(it, "link stalled $waited ms") }
+                } else {
+                    val slow = waited > BitrateController.SLOW_ACK_MS
+                    rate?.onTick(now, slow)?.let { logBitrate(it, if (slow) "slow link" else "link clean") }
+                }
             }
             main.postDelayed(this, STALL_CHECK_MS)
         }
@@ -695,11 +838,18 @@ class ProjectionSession(
         private const val TAG = "XfProjection"
         private val SENSORS = setOf(SensorType.SENSOR_NIGHT_MODE, SensorType.SENSOR_DRIVING_STATUS_DATA)
         private const val STALL_MS = 1_000L
-        private const val FRAME_STATS_MS = 5 * 60_000L
+        // Every minute, like the page's own "perf" line: a stutter is then seen beside what the page drew
+        // (over 5 min a still screen's 5 fps hid in the average, Taycan 2026-12-11).
+        private const val FRAME_STATS_MS = 60_000L
         private const val STALL_CHECK_MS = 500L
         /** Stall checks per bitrate tick. */
         private const val RATE_EVERY = (BitrateController.TICK_MS / STALL_CHECK_MS).toInt()
         private const val FOCUS_RETRY_MS = 500L
+        /** A frame unacked this long is a stall: the rate steps down as on a backlog drop. */
+        private const val STALL_CONGESTION_MS = 1_000L
+        /** First wait before asking for the audio focus again after the car's transient loss, and the longest. */
+        private const val TRANSIENT_REGAIN_MS = 4_000L
+        private const val TRANSIENT_REGAIN_MAX_MS = 16_000L
         private const val FOCUS_ASKS = 3
         private const val AUDIO_RETRIES = 15
         private const val AUDIO_RETRY_MS = 2_000L
@@ -737,8 +887,7 @@ class ProjectionSession(
         /**
          * The largest H.264 configuration whose visible short side fits [maxHeight], among the head
          * unit's preferred ones when it gave any; the wider visible picture wins a tie (the car's
-         * real shape), then 60 fps, or 30 when not [prefer60]: on Wi-Fi 60 fps doubled the frames
-         * (most of them repeats of 30 fps video) and the link congested.
+         * real shape), then 60 fps, or 30 when not [prefer60] (the frame rate setting).
          */
         fun chooseVideo(configs: List<VideoConfiguration>, preferred: List<Int>, maxHeight: Int, prefer60: Boolean = true): Int {
             fun h264(i: Int) = !configs[i].hasVideoCodecType() || configs[i].videoCodecType == MediaCodecType.MEDIA_CODEC_VIDEO_H264_BP

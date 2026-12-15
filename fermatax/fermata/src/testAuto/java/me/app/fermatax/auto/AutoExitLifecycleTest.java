@@ -42,29 +42,4 @@ public class AutoExitLifecycleTest {
 		activity.finish();
 		assertEquals(1, finishCount.get());
 	}
-
-	@Test
-	public void mirrorActivityFinishInvokesHostFinish() {
-		MirrorActivity activity = new MirrorActivity();
-		AtomicInteger finishCount = new AtomicInteger();
-		CarActivityHost host = (CarActivityHost) Proxy.newProxyInstance(
-				getClass().getClassLoader(),
-				new Class<?>[]{CarActivityHost.class},
-				(proxy, method, args) -> {
-					if ("finish".equals(method.getName())) {
-						finishCount.incrementAndGet();
-					}
-					return null;
-				});
-
-		activity.attach(host);
-		assertNotNull(activity.getCarActivityHost());
-
-		activity.finish();
-		assertEquals(1, finishCount.get());
-
-		// Second finish should be ignored due to finishing guard
-		activity.finish();
-		assertEquals(1, finishCount.get());
-	}
 }

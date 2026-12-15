@@ -56,6 +56,14 @@ public class YoutubeVideoView extends VideoView {
 		post(this::reflowFullscreenContent);
 	}
 
+	// The car's split changes this view's size without a Configuration change (d9f186: a fullscreen
+	// video kept the bounds of the old width): lay the fullscreen content out for the new size.
+	@Override
+	protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+		super.onSizeChanged(w, h, oldw, oldh);
+		if ((oldw != 0) && (oldh != 0) && ((w != oldw) || (h != oldh))) post(this::reflowFullscreenContent);
+	}
+
 	private void reflowFullscreenContent() {
 		ViewGroup.LayoutParams hostParams = content.getLayoutParams();
 		if (hostParams != null) {

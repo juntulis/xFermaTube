@@ -84,6 +84,8 @@ import me.app.fermatax.auto.projui.XfMotion;
 import me.app.fermatax.auto.projui.XfProjDashboard;
 import me.app.fermatax.auto.projui.XfProjHost;
 import me.app.fermatax.auto.projui.XfProjMenu;
+import me.app.fermatax.auto.projui.XfProjPlan;
+import me.app.fermatax.auto.projui.XfProjRail;
 import me.app.fermatax.auto.projui.XfProjNotifBanner;
 import me.app.fermatax.auto.projui.XfProjSettingsSheet;
 import me.app.fermatax.auto.projui.XfSideDrop;
@@ -102,6 +104,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	private static final String PREFS = "xf_projection";
 	private static final String PREF_SPLIT_OPEN = "split_open";
 	private static final String PREF_SPLIT_SWAPPED = "split_swapped";
+	private static final String PREF_SPLIT_FULL = "split_full";
 	// The same limits as the Car screen settings' slider (30–80 %).
 	private static final float MIN_FRACTION = 0.30f;
 	private static final float MAX_FRACTION = 0.80f;
@@ -115,6 +118,15 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	private volatile boolean splitOpen = true;
 	private float splitFraction = 0.5f;
 	private boolean splitSwapped;
+	/** With the split open: the side app has the whole screen, our side is hidden under it. */
+	private boolean sideFull;
+	/**
+	 * Two phone apps side by side: with the split open, a second app's pane lies over our side (our page
+	 * stays under it as it is, its sound goes on). Not kept between drives.
+	 */
+	private boolean twoApps;
+	@Nullable private XfSplitPane secondPane;
+	private FrameLayout ourSideView;
 	private boolean lastTouchOnSideApp;
 	private MainCarActivity activity;
 	private LayoutInflater inflater;
@@ -131,6 +143,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	/** Our side: the car UI with the dashboard over it while the dashboard is shown. */
 	private XfProjDashboard dashboard;
 	private XfProjMenu menu;
+	/** The 2026-12 side menu; it or {@link #menu}, by the setting. */
+	private XfProjRail rail;
 	/** Back's key down was handled here (a layer closed, the side app, the dashboard): its key up is swallowed. */
 	private boolean backHandled;
 	/** History / Bookmarks waiting for their program to open. */
@@ -147,7 +161,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	@Nullable private XfFocusRing focusRing;
 	@Nullable private View banner;
 	@Nullable private View callCard;
-	/** The car's voice assistant and "Where to?" (its card over the call card). */
+	/** The car's voice assistant (its card over the call card). */
 	@Nullable private me.app.fermatax.auto.assistant.XfAssistant assistant;
 	@Nullable private ViewTreeObserver.OnGlobalLayoutListener bannerOffset;
 	private float bannerTarget;
@@ -163,6 +177,35 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		this.info = info;
 		this.onExit = onExit;
 		Context app = context.getApplicationContext();
+		// The sync delay is this car's own from here on (before any page loads and takes it).
+		XfSyncPrefs.setCar(app, info.getHeadUnitName());
+		// The sync measurement's microphone on a locked phone: through the shell server, when it is up.
+		me.aap.fermata.xf.XfCarMic.setSource(carMic = new me.aap.fermata.xf.XfCarMic.Source() {
+			@Override
+			public int rate() {
+				return me.aap.fermata.projection.audio.CarMic.rate();
+			}
+
+			@Override
+			public boolean open() {
+				return me.aap.fermata.projection.audio.CarMic.open();
+			}
+
+			@Override
+			public short[] read(long timeoutMs, long[] nano) {
+				me.aap.fermata.projection.audio.CarMic.Chunk c = me.aap.fermata.projection.audio.CarMic.read(timeoutMs);
+				if (c == null) return null;
+				nano[0] = c.nano;
+				return c.pcm;
+			}
+
+			@Override
+			public void close() {
+				me.aap.fermata.projection.audio.CarMic.close();
+			}
+		});
+		me.aap.fermata.xf.XfShellMic.setOpener(shellMic =
+				rate -> me.app.fermatax.auto.carapps.CarDisplayClient.get().startMicCapture(rate));
 		CarWindow w = window = new CarWindow(app, display);
 		// The split as the user left it, before the first layout.
 		prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -171,6 +214,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		lastTouchOnSideApp = false;
 		splitFraction = clampFraction(prefs.getFloat(PREF_SPLIT_FRACTION, 0.5f));
 		splitSwapped = prefs.getBoolean(PREF_SPLIT_SWAPPED, false);
+		sideFull = splitOpen && prefs.getBoolean(PREF_SPLIT_FULL, false);
+		lastTouchOnSideApp = sideFull;
 		ProjectionLayout l = info.getLayout();
 		Context wc = w.getContext();
 		content = new FrameLayout(wc);
@@ -180,6 +225,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		FrameLayout ourSide = new FrameLayout(wc);
 		ourSide.addView(content, matchParent());
 		ourSide.addView(dashboard = new XfProjDashboard(wc, this), matchParent());
+		ourSideView = ourSide;
+		twoApps = false;
 		// Split screen: our car UI on the left, another phone app (Waze) on the right.
 		View divider = new View(wc);
 		// As in the prototype: a slate line, a little lighter in the middle.
@@ -200,7 +247,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		frame.addView(banner = new XfProjNotifBanner(wc, this), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
 				ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL));
 		frame.addView(callCard = new XfProjCallCard(wc, this), callLp);
-		// The assistant's pill ("Gemini is listening…", "Where to?") at the same place, above the call card.
+		// The assistant's pill ("Gemini is listening…", "Unlock the phone…") at the same place, above the call card.
 		try {
 			assistant = new me.app.fermatax.auto.assistant.XfAssistant(wc, this, frame);
 		} catch (Throwable t) {
@@ -210,8 +257,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		bannerTarget = 0f;
 		frame.getViewTreeObserver().addOnGlobalLayoutListener(bannerOffset = this::offsetBanner);
 		w.setContentView(frame);
-		menu = new XfProjMenu(wc, this);
-		menu.attach();
+		attachMenu(wc);
 		// The rotary / D-pad focus ring: above every other overlay child.
 		focusRing = new XfFocusRing(wc);
 		focusRing.attachTo(frame);
@@ -277,6 +323,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				return true;
 			default:
 		}
+		if (isMediaKey(code) && mediaKeyToPhone(e)) return true;
 		View d = decorView();
 		if (d == null) return false;
 		boolean handled = d.dispatchKeyEvent(e);
@@ -285,6 +332,109 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			if (dir != 0) moveFocus(dir);
 		}
 		return true;
+	}
+
+	private static boolean isMediaKey(int code) {
+		switch (code) {
+			case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+			case KeyEvent.KEYCODE_MEDIA_PLAY:
+			case KeyEvent.KEYCODE_MEDIA_PAUSE:
+			case KeyEvent.KEYCODE_MEDIA_STOP:
+			case KeyEvent.KEYCODE_MEDIA_NEXT:
+			case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+			case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+			case KeyEvent.KEYCODE_MEDIA_REWIND:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/** The wheel's media keys went to another phone app's player last (and stay there while ours is silent). */
+	private boolean mediaKeysToPhone;
+	/** The key held now (-1: none) and where its press went: its repeats and its release follow it. */
+	private int mediaKeyHeld = -1;
+	private boolean mediaKeyDownToPhone;
+
+	/**
+	 * A media key while another phone app plays (YouTube Music on the side) and our player does not:
+	 * the key goes to the phone, whose active player takes it. It stays so after that player is
+	 * paused by the key (the next press resumes it), until our own player plays again.
+	 */
+	private boolean mediaKeyToPhone(KeyEvent e) {
+		boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+		try {
+			android.media.AudioManager am = phoneAudio();
+			if (am == null) return false;
+			int code = e.getKeyCode();
+			boolean to;
+			if (!down || (e.getRepeatCount() > 0)) {
+				// A repeat or the release follows its own press; one without a press here stays with us.
+				to = (code == mediaKeyHeld) && mediaKeyDownToPhone;
+				if (!down && (code == mediaKeyHeld)) mediaKeyHeld = -1;
+			} else {
+				if (ourPlayerPlays()) {
+					to = mediaKeysToPhone = false;
+				} else {
+					to = mediaKeysToPhone |= am.isMusicActive();
+					// Nothing plays anywhere and we have nothing to play: the phone's last player may resume.
+					if (!to) to = !ourPlayerHasMedia();
+					if (to) me.aap.fermata.xf.XfLog.i(TAG, "media key " + code + ": to the phone's player");
+				}
+				mediaKeyHeld = code;
+				mediaKeyDownToPhone = to;
+			}
+			if (to) am.dispatchMediaKeyEvent(e);
+			return to;
+		} catch (RuntimeException ex) {
+			Log.w(TAG, "media key to the phone failed", ex);
+			return false;
+		}
+	}
+
+	/** Our own player plays: the page's (YouTube) or the app's media session (whatever is on screen). */
+	private boolean ourPlayerPlays() {
+		try {
+			PlaybackSnapshot s = currentPlayback(binder());
+			if ((s != null) && (s.getState().getState() == STATE_PLAYING)) return true;
+			s = youtubePlayback(page());
+			return (s != null) && (s.getState().getState() == STATE_PLAYING);
+		} catch (RuntimeException unavailable) {
+			return false;
+		}
+	}
+
+	/** Our own player has something it could play or resume (the app's media session or the YouTube page). */
+	private boolean ourPlayerHasMedia() {
+		try {
+			return (currentPlayback(binder()) != null) || (youtubePlayback(page()) != null);
+		} catch (RuntimeException unavailable) {
+			return true; // unknown: the key stays ours, as before
+		}
+	}
+
+	@Nullable
+	private android.media.AudioManager phoneAudio() {
+		MainCarActivity a = activity;
+		if (a == null) return null;
+		return (android.media.AudioManager) a.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+	}
+
+	/**
+	 * The car is gone while another phone app plays through it: that app is paused, as Android Auto
+	 * does, rather than left playing from the phone's speaker.
+	 */
+	private void pausePhonePlayer() {
+		try {
+			android.media.AudioManager am = phoneAudio();
+			if ((am == null) || ourPlayerPlays() || !am.isMusicActive()) return;
+			long now = android.os.SystemClock.uptimeMillis();
+			am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
+			am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
+			me.aap.fermata.xf.XfLog.i(TAG, "the car is gone: the phone's player paused");
+		} catch (RuntimeException ex) {
+			Log.w(TAG, "pausing the phone's player failed", ex);
+		}
 	}
 
 	@Override
@@ -350,6 +500,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		MainCarActivity a = activity;
 		if (a == null) return;
 		stopping = true;
+		pausePhonePlayer();
 		// As when Android Auto disconnects: stop playback on the car and close the automotive session.
 		try {
 			a.finish();
@@ -362,7 +513,15 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	/** Back with nowhere left on a page: this car UI's dashboard (BackNavigationPolicy hook). */
 	private final Runnable rootBack = this::showDashboard;
 
+	private me.aap.fermata.xf.XfCarMic.Source carMic;
+	private me.aap.fermata.xf.XfShellMic.Opener shellMic;
+
 	private void teardown() {
+		// (only our own: the UI of a newer session may already have set its)
+		me.aap.fermata.xf.XfShellMic.clearOpener(shellMic);
+		me.aap.fermata.xf.XfCarMic.clearSource(carMic);
+		shellMic = null;
+		carMic = null;
 		MainCarActivity a = activity;
 		if (a == null) return;
 		finishing = true;
@@ -418,6 +577,15 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		bannerOffset = null;
 		FrameLayout of = overlay;
 		if ((bl != null) && (of != null)) of.getViewTreeObserver().removeOnGlobalLayoutListener(bl);
+		XfProjRail rl = rail;
+		rail = null;
+		if (rl != null) {
+			try {
+				rl.detach();
+			} catch (Throwable t) {
+				Log.e(TAG, "side menu detach failed", t);
+			}
+		}
 		XfProjMenu m = menu;
 		menu = null;
 		if (m != null) {
@@ -445,9 +613,15 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		}
 		XfSplitPane sp = split;
 		split = null;
-		if (sp != null) {
+		XfSplitPane sp2 = secondPane;
+		secondPane = null;
+		ourSideView = null;
+		twoApps = false;
+		// The second one first: its display lives in the side display's device.
+		for (XfSplitPane pane : new XfSplitPane[]{sp2, sp}) {
+			if (pane == null) continue;
 			try {
-				sp.release();
+				pane.release();
 			} catch (Throwable t) {
 				Log.e(TAG, "split release failed", t);
 			}
@@ -496,13 +670,91 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		splitFraction = f;
 		SharedPreferences p = prefs;
 		if (p != null) p.edit().putBoolean(PREF_SPLIT_OPEN, open).putFloat(PREF_SPLIT_FRACTION, f).apply();
+		// Closed: the next opening is a split again.
+		if (!open && sideFull) {
+			sideFull = false;
+			if (p != null) p.edit().putBoolean(PREF_SPLIT_FULL, false).apply();
+		}
+		if (!open) setTwoApps(false);
 		me.aap.fermata.xf.XfLog.i(TAG, open ? String.format(Locale.US, "split open %.2f", f) : "split closed");
+		applyRailInset();
 		SplitRow r = row;
 		if (r == null) return;
+		if (fromDrag && open && !twoApps && (p != null)) {
+			// The divider was dragged: this app's window opens this wide from now on.
+			XfSplitPane sp = split;
+			String app = (sp == null) ? "" : sp.app();
+			if (!app.isEmpty()) p.edit().putFloat(PREF_APP_SHARE + app, 1f - f).apply();
+		}
 		if (fromDrag) r.applyNow();
 		else if (!opened) r.resize();
 		else if (open) r.animateOpen();
 		else r.animateClose();
+	}
+
+	/**
+	 * The side app over the whole screen (our side hidden under it, its size and playback as they
+	 * were), or back to the split; main thread only. Only with the split open.
+	 */
+	void setSideFull(boolean full) {
+		full &= splitOpen;
+		if (full == sideFull) return;
+		if (full) setTwoApps(false); // one app over everything: the second one has no place
+		sideFull = full;
+		if (full) lastTouchOnSideApp = true;
+		SharedPreferences p = prefs;
+		if (p != null) p.edit().putBoolean(PREF_SPLIT_FULL, full).apply();
+		me.aap.fermata.xf.XfLog.i(TAG, full ? "side app: the whole screen" : "side app: back in the split");
+		SplitRow r = row;
+		if (r != null) r.resize();
+	}
+
+	boolean isTwoApps() {
+		return twoApps;
+	}
+
+	/**
+	 * A second phone app in place of our side (beside the side app), or our side back; main thread only.
+	 * Only with the split open, and only where the helper can give a second display (Android 16+: the
+	 * car's displays in their own virtual device). The first time, the second app is chosen from the list.
+	 */
+	void setTwoApps(boolean on) {
+		on &= splitOpen;
+		if (on == twoApps) return;
+		FrameLayout host = ourSideView;
+		if (on) {
+			if (host == null) return;
+			if (!me.app.fermatax.auto.carapps.CarDisplayClient.get().hasSecondDisplay()) {
+				me.aap.fermata.xf.XfLog.i(TAG, "two apps: no second display on this phone (needs the helper's virtual device)");
+				return;
+			}
+			if (sideFull) setSideFull(false);
+			XfSplitPane p = secondPane;
+			if (p == null) {
+				Context c = host.getContext();
+				p = secondPane = new XfSplitPane(c, XfSplitPane.savedSecondApp(c), true);
+				p.setOnSecondGone(() -> setTwoApps(false));
+				host.addView(p, matchParent());
+			}
+			twoApps = true;
+			p.setVisibility(View.VISIBLE);
+			lastTouchOnSideApp = false;
+			if (p.app().isEmpty()) {
+				XfSplitPane first = p;
+				p.post(() -> {
+					if (twoApps && (secondPane == first) && first.app().isEmpty() && !first.isPickerOpen()) first.togglePicker();
+				});
+			}
+			me.aap.fermata.xf.XfLog.i(TAG, "two apps side by side");
+		} else {
+			twoApps = false;
+			XfSplitPane p = secondPane;
+			if (p != null) {
+				p.closePicker();
+				p.setVisibility(View.GONE);
+			}
+			me.aap.fermata.xf.XfLog.i(TAG, "two apps: our side is back");
+		}
 	}
 
 	/** The other app on the left and our car UI on the right; main thread only. */
@@ -512,6 +764,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		SharedPreferences p = prefs;
 		if (p != null) p.edit().putBoolean(PREF_SPLIT_SWAPPED, swapped).apply();
 		me.aap.fermata.xf.XfLog.i(TAG, swapped ? "split swapped: the app on the left" : "split: the app on the right");
+		applyRailInset();
 		SplitRow r = row;
 		if (r != null) r.animateSwap();
 	}
@@ -556,6 +809,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	}
 
 	private void hideDashboard() {
+		setSideFull(false); // a page of ours is asked for: out from under the side app
+		setTwoApps(false);
 		FrameLayout c = content;
 		if (c != null) {
 			// Our car UI back before the dashboard goes (its first frame is then ready under it).
@@ -619,10 +874,38 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			me.aap.fermata.xf.XfLog.i(TAG, "back: top layer");
 		} else if (sideBack()) {
 			me.aap.fermata.xf.XfLog.i(TAG, "back: side app");
+		} else if (panesBack()) {
+			me.aap.fermata.xf.XfLog.i(TAG, "back: panes");
 		} else {
 			me.aap.fermata.xf.XfLog.i(TAG, "back: our side");
 			backOurSide();
 		}
+	}
+
+	/**
+	 * Back while our side is not what shows: never a step back in a page hidden under a phone app.
+	 * Two apps: the second app's list closes, else Back is the second app's own if it was touched
+	 * last, and with nothing to take it there our side returns. Whole screen: back to the split.
+	 * False when our side shows (Back is then its own).
+	 */
+	private boolean panesBack() {
+		if (twoApps) {
+			XfSplitPane p = secondPane;
+			if ((p != null) && p.isPickerOpen()) {
+				p.closePicker();
+				if (p.app().isEmpty()) setTwoApps(false); // nothing was chosen: no second app
+			} else if (lastTouchOnSideApp) {
+				me.aap.fermata.xf.XfLog.i(TAG, "back: nothing to go back to on the side");
+			} else if ((p == null) || !p.back()) {
+				setTwoApps(false);
+			}
+			return true;
+		}
+		if (sideFull && splitOpen) {
+			setSideFull(false);
+			return true;
+		}
+		return false;
 	}
 
 	/** The same as {@link #backActive()}: one Back rule for every caller. */
@@ -657,6 +940,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	public void showDashboard() {
 		XfProjDashboard d = dashboard;
 		if (d == null) return;
+		setSideFull(false); // our side is asked for: out from under the side app
+		setTwoApps(false);
 		// The mini player's binder may have come (or changed) since the dashboard was last shown.
 		playbackBindTries = 0;
 		bindPlayback();
@@ -1077,6 +1362,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 
 	@Override
 	public void moveOurSide(int side) {
+		setSideFull(false); // our side is asked for: it shows again
+		setTwoApps(false);
 		if (side == SIDE_LEFT) setSplitSwapped(false);
 		else if (side == SIDE_RIGHT) setSplitSwapped(true);
 		if (splitOpen) return;
@@ -1182,7 +1469,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		StringBuilder sb = new StringBuilder(pkg);
 		int n = 1;
 		for (String s : p.getString(PREF_RECENT_APPS, "").split(",")) {
-			if (n >= 4) break;
+			if (n >= XfProjPlan.MAX_RECENT) break;
 			s = s.trim();
 			if (s.isEmpty() || s.equals(pkg)) continue;
 			sb.append(',').append(s);
@@ -1221,13 +1508,117 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 
 	@Override
 	public void onSettingsChanged() {
+		FrameLayout ov = overlay;
+		if ((ov != null) && (XfProjRail.on(prefs()) != (rail != null))) {
+			// The other menu was chosen.
+			java.util.List<View> kids = new java.util.ArrayList<>();
+			for (int i = 0; i < ov.getChildCount(); i++) kids.add(ov.getChildAt(i));
+			if (rail != null) rail.detach();
+			if (menu != null) menu.detach();
+			rail = null;
+			menu = null;
+			attachMenu(ov.getContext());
+			// What lay over the old menu (the settings being touched now) stays over the new one.
+			boolean over = false;
+			for (View k : kids) {
+				if (k.getParent() != ov) over = true;
+				else if (over) k.bringToFront();
+			}
+			menuIslandMoved();
+		}
 		XfProjMenu m = menu;
 		if (m != null) m.applySettings();
+		XfProjRail rl = rail;
+		if (rl != null) rl.applySettings();
+		applyRailInset();
 		XfProjDashboard d = dashboard;
 		if (d != null) d.refresh();
 		setSplitFraction(prefs().getFloat(PREF_SPLIT_FRACTION, splitFraction));
 		me.app.fermatax.auto.assistant.XfAssistant as = assistant;
 		if (as != null) as.applySettings();
+	}
+
+	@Nullable
+	@Override
+	public android.graphics.Rect menuIslandRect() {
+		XfProjMenu m = menu;
+		return (m == null) ? null : m.islandRect();
+	}
+
+	@Override
+	public void menuIslandMoved() {
+		XfProjDashboard d = dashboard;
+		if (d != null) d.avoidIsland();
+		// The side app's bar keeps clear of the island too (SplitRow.barTopClearOfIsland).
+		View r = row;
+		if (r != null) r.requestLayout();
+	}
+
+	private void attachMenu(Context wc) {
+		if (XfProjRail.on(prefs)) {
+			rail = new XfProjRail(wc, this);
+			rail.attach();
+		} else {
+			menu = new XfProjMenu(wc, this);
+			menu.attach();
+		}
+		// The "open the side" tab gives way to the side menu on its edge.
+		SplitRow r = row;
+		if (r != null) r.applyState();
+		applyRailInset();
+	}
+
+	@Override
+	public void railInsetChanged() {
+		applyRailInset();
+		SplitRow r = row;
+		if (r != null) r.menuChanged();
+	}
+
+	/** The home screen keeps clear of the side menu while it is the window on the menu's (left) edge. */
+	private void applyRailInset() {
+		XfProjDashboard d = dashboard;
+		if (d == null) return;
+		XfProjRail rl = rail;
+		boolean atEdge = !splitOpen || !splitSwapped;
+		int px = ((rl != null) && atEdge) ? rl.inset() : 0;
+		// Padding, not a margin: its background still covers our page under it.
+		if (d.getPaddingLeft() != px) d.setPadding(px, d.getPaddingTop(), d.getPaddingRight(), d.getPaddingBottom());
+	}
+
+	@Override
+	public void openAppAt(@NonNull String pkg, int side) {
+		XfSplitPane p = split;
+		if (p == null) return;
+		// The side asked for shows our side now (the side app is on the other one): a second app goes over ours.
+		boolean onOurs = splitOpen && !sideFull && ((side == SIDE_LEFT) != splitSwapped) && (side != SIDE_DEFAULT);
+		if (onOurs && !pkg.equals(p.app()) && me.app.fermatax.auto.carapps.CarDisplayClient.get().hasSecondDisplay()) {
+			setTwoApps(true);
+			XfSplitPane s = secondPane;
+			if (twoApps && (s != null)) {
+				s.closePicker();
+				s.openApp(pkg);
+				addRecent(pkg);
+				me.aap.fermata.xf.XfLog.i(TAG, "second app opened beside the side app");
+				return;
+			}
+		}
+		if (sideFull) setSideFull(false);
+		openSideApp(pkg, side);
+		SharedPreferences sp = prefs;
+		float share = (sp == null) ? 0f : me.app.fermatax.auto.projui.XfProjPlan.share(sp.getFloat(PREF_APP_SHARE + pkg, 0f));
+		if (share > 0f) setSplitFraction(1f - share);
+	}
+
+	@Override
+	public void setOurShare(float share) {
+		if (splitOpen && !sideFull) setSplitFraction(share);
+	}
+
+	@Override
+	public void openAppFull(@NonNull String pkg) {
+		openSideApp(pkg, SIDE_DEFAULT);
+		setSideFull(true);
 	}
 
 	@Override
@@ -1238,11 +1629,13 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 
 	/** Back's first step: closes the topmost layer (the edge menu, the settings sheet, the side's app picker). */
 	private boolean closeTopOverlay() {
-		// "Where to?" or the wait for an unlock: cancelled (a running Gemini Live ends only with End).
+		// The wait for an unlock: cancelled (a running Gemini ends only with End or the voice key).
 		me.app.fermatax.auto.assistant.XfAssistant as = assistant;
 		if ((as != null) && as.back()) return true;
 		XfProjMenu m = menu;
 		if ((m != null) && m.isShowing()) return m.onBackKey();
+		XfProjRail rl = rail;
+		if ((rl != null) && rl.isShowing()) return rl.onBackKey();
 		FrameLayout o = overlay;
 		if ((o != null) && XfProjSettingsSheet.onBackKey(o)) return true;
 		if ((o != null) && me.app.fermatax.auto.projui.XfProjReplyComposer.onBackKey(o)) return true;
@@ -1486,6 +1879,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		private final Grip handle;
 		private final Grip tab;
 		private final PaneBar bar;
+		/** Our side's window buttons. */
+		private final PaneBar ourBar;
 		private final float dp;
 		/** Bumped by every split change: a replaced animation's end or first-frame step does nothing. */
 		private int gen;
@@ -1514,17 +1909,15 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			veil = new DragVeil(ctx);
 			handle = new Grip(ctx, false);
 			tab = new Grip(ctx, true);
-			bar = new PaneBar(ctx);
+			bar = new PaneBar(ctx, false);
+			ourBar = new PaneBar(ctx, true);
 			// A tap on the handle shows the side app's controls; it never closes the side (no undo for that).
 			handle.setContentDescription("Resize split");
 			handle.setOnClickListener(v -> bar.toggle());
 			tab.setContentDescription("Open side app");
 			tab.setOnClickListener(v -> setSplitOpen(true));
-			bar.setContentDescription("Side app controls");
-			bar.setOnClickListener(v -> bar.toggle());
 			XfMotion.press(handle);
 			XfMotion.press(tab);
-			XfMotion.press(bar);
 			addView(left);
 			addView(divider);
 			addView(right);
@@ -1533,6 +1926,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			addView(handle);
 			addView(tab);
 			addView(bar);
+			addView(ourBar);
 			applyState();
 		}
 
@@ -1568,7 +1962,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 
 		private boolean onControl(float x, float y) {
 			return inside(handle, x, y) || inside(tab, x, y) ||
-					((bar.getVisibility() == VISIBLE) && bar.hits(x - bar.getX(), y - bar.getY()));
+					((bar.getVisibility() == VISIBLE) && bar.hits(x - bar.getX(), y - bar.getY())) ||
+					((ourBar.getVisibility() == VISIBLE) && ourBar.hits(x - ourBar.getX(), y - ourBar.getY()));
 		}
 
 		// -------------------------------------------------------------- state and motion
@@ -1581,8 +1976,19 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			right.setVisibility(pane);
 			handle.setVisibility(pane);
 			bar.setVisibility(pane);
+			boolean full = open && sideFull;
+			// Our window's buttons only beside the side app: alone, our pages keep their own look.
+			ourBar.setVisibility((open && !full) ? VISIBLE : GONE);
+			ourBar.collapse(true);
+			if (full) {
+				divider.setVisibility(GONE);
+				handle.setVisibility(GONE);
+			}
+			// Hidden, not resized: our page and its video stay as they are under the app.
+			left.setVisibility(full ? INVISIBLE : VISIBLE);
 			bar.collapse(true);
-			tab.setVisibility(open ? GONE : VISIBLE);
+			// With the side menu on the left edge, a tab there would lie under it: its pinned apps open the side.
+			tab.setVisibility((open || ((rail != null) && splitSwapped)) ? GONE : VISIBLE);
 			tab.invalidate();
 			requestLayout();
 		}
@@ -1610,6 +2016,13 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			reset(handle);
 			reset(tab);
 			reset(bar);
+			reset(ourBar);
+		}
+
+		/** The side menu folded or came back: the windows' buttons rest with it. */
+		void menuChanged() {
+			bar.menuChanged();
+			ourBar.menuChanged();
 		}
 
 		/** For the projection's end: nothing left running. */
@@ -1902,7 +2315,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			int appW;
 			if (splitOpen) {
 				int lw = leftWidth(w, splitFraction);
-				appW = w - lw - DIVIDER_PX;
+				appW = sideFull ? w : (w - lw - DIVIDER_PX);
 				left.measure(exactly(lw), hs);
 			} else {
 				// Sliding out, the pane keeps its old size: its surface (and the app's display) is not resized.
@@ -1915,6 +2328,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				// Hit areas ≥ 56 dp; the drawing stays slim.
 				handle.measure(exactly(px(64)), gh);
 				bar.measure(MeasureSpec.makeMeasureSpec(appW, MeasureSpec.AT_MOST),
+						MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST));
+				ourBar.measure(MeasureSpec.makeMeasureSpec(Math.max(0, w - appW - DIVIDER_PX), MeasureSpec.AT_MOST),
 						MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST));
 			}
 			tab.measure(exactly(px(56)), gh);
@@ -1931,11 +2346,12 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				int ourW = leftWidth(w, splitFraction);
 				int dx = dividerX(w, ourW);
 				// Moving a side keeps its size: the other app's display is not re-created.
-				int appL = splitSwapped ? 0 : (dx + DIVIDER_PX);
-				int appR = splitSwapped ? dx : w;
+				int appL = (splitSwapped || sideFull) ? 0 : (dx + DIVIDER_PX);
+				int appR = (splitSwapped && !sideFull) ? dx : w;
 				int ourL = splitSwapped ? (dx + DIVIDER_PX) : 0;
 				left.layout(ourL, 0, ourL + ourW, h);
 				layoutPane(appL, appR, dx, h);
+				layoutBar(ourBar, ourL, ourL + ourW);
 				lastAppL = appL;
 				lastAppR = appR;
 				lastDx = dx;
@@ -1951,8 +2367,29 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			divider.layout(dx, 0, dx + DIVIDER_PX, h);
 			right.layout(appL, 0, appR, h);
 			layoutGrip(handle, dx + (DIVIDER_PX - handle.getMeasuredWidth()) / 2, h);
-			int bx = appL + (appR - appL - bar.getMeasuredWidth()) / 2;
-			bar.layout(bx, 0, bx + bar.getMeasuredWidth(), bar.getMeasuredHeight());
+			layoutBar(bar, appL, appR);
+		}
+
+		/** A window's buttons: at the middle of its top. */
+		private void layoutBar(PaneBar b, int l, int r) {
+			int bx = l + (r - l - b.getMeasuredWidth()) / 2;
+			int by = barTopClearOfIsland(bx, bx + b.getMeasuredWidth(), b.rowHeight());
+			b.layout(bx, by, bx + b.getMeasuredWidth(), by + b.getMeasuredHeight());
+		}
+
+		/**
+		 * The menu island floats at the top of its edge: over a side app on that edge it sat right on the
+		 * side app's bar (choose app, swap, close), which then could not be reached. The bar moves down
+		 * under the island when they would overlap.
+		 */
+		private int barTopClearOfIsland(int l, int r, int bh) {
+			android.graphics.Rect isle = menuIslandRect();
+			if (isle == null) return 0;
+			int[] at = new int[2];
+			getLocationInWindow(at);
+			isle.offset(-at[0], -at[1]);
+			return android.graphics.Rect.intersects(isle, new android.graphics.Rect(l, 0, r, bh))
+					? isle.bottom + px(4) : 0;
 		}
 
 		private void layoutGrip(View g, int x, int h) {
@@ -2300,37 +2737,41 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		}
 
 		/**
-		 * At the top of the other app's side, like the handle of a phone's split window: a small pill
-		 * that opens its buttons, the phone's apps (what this side shows), A− / A+ (the side app's size,
-		 * where the side is wide enough for five), swap the sides, close.
-		 * It closes again by itself. Measured once at its open size: the pill → tray reveal is drawn
-		 * (§4.10, no layout per frame), and with the pill closed touches outside it go to the app.
+		 * A window's buttons at the middle of its top (the corners are the apps' own: Waze's sound button,
+		 * the home screen's settings) (docs/design/m3-expressive.html, "Lango valdymas"):
+		 * "Aa" (a phone app's size: a tap shows the four sizes under it, the one in use lit), swap the sides, the whole screen (again:
+		 * back to the split), close. They rest with the side menu: while it is folded only a faint "…" is
+		 * left, a tap on it brings the four back for 6 s; with the menu whole (or the old menu) the four
+		 * are there. One for the side app's window and one for our side's. Drawn only; touches outside
+		 * its buttons go to the window under it.
 		 */
 		@SuppressLint("ViewConstructor")
 		private final class PaneBar extends View {
-			/** The buttons, in this order when all fit; on a narrow side only APPS, SWAP, CLOSE. */
-			private static final int APPS = 0, SMALLER = 1, LARGER = 2, SWAP = 3, CLOSE = 4, N = 5;
-			private static final int[] NARROW = {APPS, SWAP, CLOSE};
-			/** How many buttons the tray shows (set when measured): N, or NARROW's. */
-			private int shown = N;
+			private static final int MORE = 0, SIZE = 1, SWAP = 2, FULL = 3, CLOSE = 4, N = 5;
+			/** Our side's window (the car UI, the home screen or the second phone app), not the side app's. */
+			private final boolean ours;
 			private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 			private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
 			private final Path path = new Path();
 			private final Runnable autoCollapse = () -> collapse(false);
-			private final float[] buttons = new float[N];
+			/** The four shown over a folded menu (after "…"). */
 			private boolean open;
+			/** The sizes shown under "Aa". */
+			private boolean sizeOpen;
+			private final Runnable closeSizes = () -> {
+				sizeOpen = false;
+				invalidate();
+			};
 			private int pressed = -1;
-			/** 0 the pill, 1 the tray. */
-			private float shape;
-			private float gripA = 1f;
-			@Nullable private ValueAnimator reveal;
 
-			PaneBar(Context ctx) {
+			PaneBar(Context ctx, boolean ours) {
 				super(ctx);
+				this.ours = ours;
 				paint.setStrokeCap(Paint.Cap.ROUND);
 				paint.setStrokeJoin(Paint.Join.ROUND);
 				text.setTextAlign(Paint.Align.CENTER);
 				text.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+				describe();
 			}
 
 			@Override
@@ -2338,124 +2779,126 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				return false;
 			}
 
+			/** The side menu is folded: the buttons rest. */
+			private boolean resting() {
+				XfProjRail rl = rail;
+				return (rl != null) && !rl.isExpanded();
+			}
+
+			private void describe() {
+				String w = ours ? "Our window" : "Side app";
+				setContentDescription((resting() && !open) ? w + " controls: show"
+						: w + " controls: size, swap sides, whole screen, close");
+			}
+
+			/** The side menu folded or came back. */
+			void menuChanged() {
+				if (!resting()) collapse(true);
+				describe();
+				invalidate();
+			}
+
 			void toggle() {
+				if (!resting()) return;
 				if (open) collapse(false);
 				else expand();
 			}
 
-			/** Folds to the pill; instant: at once, without the animation. */
+			/** Back to rest (the argument is kept for the callers: nothing is animated). */
 			void collapse(boolean instant) {
 				removeCallbacks(autoCollapse);
-				if (!open && !instant) return;
+				removeCallbacks(closeSizes);
 				open = false;
+				sizeOpen = false;
 				pressed = -1;
-				setContentDescription("Side app controls");
-				if (instant) {
-					ValueAnimator a = reveal;
-					reveal = null;
-					if (a != null) a.cancel();
-					shape = 0f;
-					gripA = 1f;
-					java.util.Arrays.fill(buttons, 0f);
-					invalidate();
-				} else {
-					animateReveal(false);
-				}
+				describe();
+				invalidate();
 			}
 
 			private void expand() {
 				removeCallbacks(autoCollapse);
 				postDelayed(autoCollapse, 6000);
-				if (open) return;
 				open = true;
-				setContentDescription((shown == N)
-						? "Side app controls: choose app, smaller, larger, swap sides, close side app"
-						: "Side app controls: choose app, swap sides, close side app");
-				animateReveal(true);
-			}
-
-			/**
-			 * Open: the round-rect grows (240 ms decelerate), the grip fades (100 ms), the buttons fade and
-			 * scale in at +60 ms, 30 ms apart. Close: 180 ms accelerate, the buttons out first. From the
-			 * current values, so a tap mid-way reverses it.
-			 */
-			private void animateReveal(boolean opening) {
-				ValueAnimator old = reveal;
-				reveal = null;
-				if (old != null) old.cancel();
-				boolean reduced = XfMotion.reduced(getContext());
-				float s0 = shape;
-				float g0 = gripA;
-				float[] b0 = buttons.clone();
-				long total = reduced ? XfMotion.REDUCED_MS : (opening ? 320 : 200);
-				ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
-				a.setDuration(total);
-				a.setInterpolator(new LinearInterpolator());
-				a.addUpdateListener(x -> {
-					float f = x.getAnimatedFraction();
-					float t = f * total;
-					if (reduced) {
-						// No growth or scale: the end shape at once, the rest crossfades.
-						shape = opening ? 1f : 0f;
-						gripA = lerp(g0, opening ? 0f : 1f, f);
-						for (int i = 0; i < N; i++) buttons[i] = lerp(b0[i], opening ? 1f : 0f, f);
-					} else if (opening) {
-						shape = lerp(s0, 1f, XfMotion.EMPHASIZED_DECEL.getInterpolation(clamp01(t / 240f)));
-						gripA = lerp(g0, 0f, clamp01(t / 100f));
-						for (int i = 0; i < N; i++) {
-							buttons[i] = lerp(b0[i], 1f, XfMotion.DECEL.getInterpolation(clamp01((t - 60f - 30f * i) / 200f)));
-						}
-					} else {
-						shape = lerp(s0, 0f, XfMotion.EMPHASIZED_ACCEL.getInterpolation(clamp01(t / 180f)));
-						for (int i = 0; i < N; i++) buttons[i] = lerp(b0[i], 0f, clamp01(t / 100f));
-						gripA = lerp(g0, 1f, clamp01((t - 80f) / 120f));
-					}
-					invalidate();
-				});
-				reveal = a;
-				a.start();
+				describe();
+				invalidate();
 			}
 
 			private int cell() {
-				return px(56);
+				return px(52);
 			}
 
 			@Override
 			protected void onMeasure(int widthSpec, int heightSpec) {
-				int max = (MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED) ? Integer.MAX_VALUE
-						: MeasureSpec.getSize(widthSpec);
-				shown = (N * cell() + px(16) <= max) ? N : NARROW.length;
-				setMeasuredDimension(resolveSize(shown * cell() + px(16), widthSpec), resolveSize(cell() + px(20), heightSpec));
+				// Tall enough for the sizes under "Aa" (nothing is drawn there, and no touch taken, until they show).
+				int h = rowHeight() + XfSplitPane.SCALE_CHOICES.length * sizeRow() + px(8);
+				setMeasuredDimension(resolveSize(N * cell() + px(8), widthSpec), resolveSize(h, heightSpec));
 			}
 
-			/** The button in cell i. */
-			private int action(int i) {
-				return (shown == N) ? i : NARROW[i];
+			/** The buttons' row alone. */
+			int rowHeight() {
+				return cell() + px(16);
+			}
+
+			private int sizeRow() {
+				return px(46);
+			}
+
+			private XfSplitPane sized() {
+				return ours ? secondPane : split;
 			}
 
 			@Override
 			protected void onDetachedFromWindow() {
 				removeCallbacks(autoCollapse);
-				ValueAnimator a = reveal;
-				reveal = null;
-				if (a != null) a.cancel();
+				removeCallbacks(closeSizes);
 				super.onDetachedFromWindow();
 			}
 
-			/** The closed pill's hit area: 120 × 56 dp at the top centre (drawn 96 × 30). */
-			private boolean inPill(float x, float y) {
-				return (Math.abs(x - getWidth() / 2f) <= 60 * dp) && (y >= 0) && (y < 56 * dp);
+			/** Whether button a is drawn now. */
+			private boolean shown(int a) {
+				if (a == MORE) return resting();
+				return !resting() || open; // (at rest only "…")
+			}
+
+			/** Whether button a does something now. */
+			private boolean enabled(int a) {
+				if (a == SIZE) return ours ? (twoApps && (secondPane != null)) : (split != null);
+				if (a == SWAP) return !sideFull;
+				return true;
+			}
+
+			/** Button a's centre x: the buttons shown now stand in a row around the middle, "…" first. */
+			private float cellX(int a) {
+				int n = 0, idx = 0;
+				for (int i = 0; i < N; i++) {
+					if (!shown(i)) continue;
+					if (i < a) idx++;
+					n++;
+				}
+				return getWidth() / 2f + cell() * (idx - (n - 1) / 2f);
+			}
+
+			private float cellY() {
+				return px(8) + cell() / 2f;
+			}
+
+			private int at(float x, float y) {
+				float half = cell() / 2f;
+				if (sizeOpen && shown(SIZE) && (y >= rowHeight()) && (Math.abs(x - cellX(SIZE)) < px(46))) {
+					// The sizes under "Aa": N + the row.
+					int row = (int) ((y - rowHeight()) / sizeRow());
+					return (row < XfSplitPane.SCALE_CHOICES.length) ? N + row : -1;
+				}
+				if (Math.abs(y - cellY()) > half + px(4)) return -1;
+				for (int a = 0; a < N; a++) {
+					if (shown(a) && (Math.abs(x - cellX(a)) < half)) return a;
+				}
+				return -1;
 			}
 
 			/** Whether a touch at (x, y) (this view's coordinates) is the bar's. */
 			boolean hits(float x, float y) {
-				if (open) return (x >= 0) && (y >= 0) && (x < getWidth()) && (y < getHeight());
-				return inPill(x, y);
-			}
-
-			private int at(float x) {
-				int i = (int) Math.floor((x - px(8)) / cell());
-				return ((i < 0) || (i >= shown)) ? -1 : i;
+				return at(x, y) >= 0;
 			}
 
 			@SuppressLint("ClickableViewAccessibility")
@@ -2464,41 +2907,30 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				float x = e.getX(), y = e.getY();
 				switch (e.getActionMasked()) {
 					case MotionEvent.ACTION_DOWN:
-						// The closed pill takes only its own touches: the rest is the side app's.
-						if (!hits(x, y)) return false;
-						// Not closing under a finger: counted again from the release
+						pressed = at(x, y);
+						// Only its buttons' touches: the rest is the window's.
+						if (pressed < 0) return false;
 						removeCallbacks(autoCollapse);
-						pressed = open ? at(x) : 0;
-						if (!open) setPressed(true);
 						invalidate();
 						break;
 					case MotionEvent.ACTION_UP: {
 						int p = pressed;
 						pressed = -1;
-						setPressed(false);
-						if (!hits(x, y)) {
-							if (open) postDelayed(autoCollapse, 6000);
-						} else if (!open) {
-							performClick();
-						} else if ((p >= 0) && (p == at(x))) {
-							int a = action(p);
-							if ((a == SMALLER) || (a == LARGER)) {
-								// The tray stays for the next step; counted again from this tap.
-								act(a);
-								postDelayed(autoCollapse, 6000);
-							} else {
-								collapse(false);
-								act(a);
-							}
-						} else {
-							postDelayed(autoCollapse, 6000);
+						if (open) postDelayed(autoCollapse, 6000);
+						if ((p >= N) && (p == at(x, y))) {
+							XfSplitPane sp = sized();
+							if (sp != null) sp.setAppScale(XfSplitPane.SCALE_CHOICES[p - N]);
+							removeCallbacks(closeSizes);
+							sizeOpen = false;
+						} else if ((p >= 0) && (p < N) && (p == at(x, y)) && enabled(p)) {
+							if (p == MORE) toggle();
+							else act(p);
 						}
 						invalidate();
 						break;
 					}
 					case MotionEvent.ACTION_CANCEL:
 						pressed = -1;
-						setPressed(false);
 						if (open) postDelayed(autoCollapse, 6000);
 						invalidate();
 						break;
@@ -2507,90 +2939,81 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			}
 
 			private void act(int a) {
-				XfSplitPane p = split;
-				if (a == APPS) {
-					if (p != null) p.togglePicker();
-				} else if ((a == SMALLER) || (a == LARGER)) {
-					if (p != null) p.adjustAppScale(a == SMALLER ? -1 : 1);
+				if (a == SIZE) {
+					// The sizes come out under the button; a tap on one sets it, 6 s without one puts them away.
+					removeCallbacks(closeSizes);
+					sizeOpen = !sizeOpen && (sized() != null);
+					if (sizeOpen) postDelayed(closeSizes, 6000);
 				} else if (a == SWAP) {
 					setSplitSwapped(!splitSwapped);
+				} else if (a == FULL) {
+					// Ours over the whole screen: the side app goes (its tab or the menu brings it back).
+					if (ours) setSplitOpen(false);
+					else setSideFull(!sideFull);
+				} else if (ours) {
+					// Our window closed: the side app has the whole screen.
+					setTwoApps(false);
+					setSideFull(true);
 				} else {
+					// The side app closed: our side has the whole screen; closed from the whole screen, the home screen.
+					boolean last = sideFull;
 					setSplitOpen(false);
+					if (last) showDashboard();
 				}
 			}
 
 			@Override
 			protected void onDraw(Canvas c) {
-				float w = getWidth();
-				float s = shape;
-				// The pill (96 × 30 dp in the middle) grows into the tray (the whole view); the top is the screen's edge.
-				float l = lerp(w / 2f - 48 * dp, 0f, s);
-				float r = lerp(w / 2f + 48 * dp, w, s);
-				float b = lerp(30 * dp, getHeight(), s);
-				float rad = lerp(14, 18, s) * dp;
-				paint.setStyle(Paint.Style.FILL);
-				paint.setColor(!open && (pressed == 0) ? 0xF01E293B : 0xF00F172A);
-				c.drawRoundRect(l, -rad, r, b, rad, rad, paint);
-				paint.setStyle(Paint.Style.STROKE);
-				paint.setStrokeWidth(1f);
-				paint.setColor(0x12FFFFFF);
-				c.drawRoundRect(l + .5f, -rad, r - .5f, b - .5f, rad, rad, paint);
-				paint.setStyle(Paint.Style.FILL);
-				if (gripA > 0f) {
-					paint.setColor(0xFFE2E8F0);
-					paint.setAlpha(alpha255(gripA));
-					c.drawRoundRect(w / 2f - 20 * dp, 12 * dp, w / 2f + 20 * dp, 18 * dp, 3 * dp, 3 * dp, paint);
-				}
-				c.save();
-				c.clipRect(l, 0, r, b);
-				float cy = px(10) + cell() / 2f;
-				for (int i = 0; i < shown; i++) {
-					float a = buttons[i];
-					if (a <= 0f) continue;
-					int act = action(i);
-					float cx = px(8) + cell() * (i + 0.5f);
-					boolean down = (i == pressed) && open;
-					float k = (.7f + .3f * a) * (down ? .94f : 1f);
-					c.save();
-					c.scale(k, k, cx, cy);
+				boolean rest = resting() && !open;
+				float cy = cellY();
+				for (int a = 0; a < N; a++) {
+					if (!shown(a)) continue;
+					float cx = cellX(a);
+					boolean down = a == pressed;
+					boolean lit = down || ((a == MORE) && open) || ((a == FULL) && !ours && sideFull)
+							|| ((a == SIZE) && sizeOpen);
+					float al = rest ? .4f : (enabled(a) ? 1f : .3f);
 					paint.setStyle(Paint.Style.FILL);
-					paint.setColor(down ? 0xFF38BDF8 : 0xFF1E293B);
-					paint.setAlpha(alpha255(a));
-					c.drawCircle(cx, cy, 24 * dp, paint);
-					paint.setColor(down ? 0xFF04121F : 0xFFE2E8F0);
-					paint.setAlpha(alpha255(a));
-					if ((act == SMALLER) || (act == LARGER)) {
-						// A− / A+: a letter (smaller for A−) with its sign at the upper right
-						boolean larger = act == LARGER;
-						text.setColor(paint.getColor());
-						text.setAlpha(alpha255(a));
-						text.setTextSize((larger ? 22 : 17) * dp);
-						c.drawText("A", cx - 3 * dp, cy + text.getTextSize() * .36f, text);
-						paint.setStyle(Paint.Style.STROKE);
-						paint.setStrokeWidth(2.2f * dp);
-						float sx = cx + 9 * dp, sy = cy - 6 * dp, sw = 4 * dp;
-						c.drawLine(sx - sw, sy, sx + sw, sy, paint);
-						if (larger) c.drawLine(sx, sy - sw, sx, sy + sw, paint);
-						c.restore();
+					paint.setColor(lit ? 0xFF38BDF8 : 0xCC0B0D12);
+					paint.setAlpha(Math.round(paint.getAlpha() * al));
+					c.drawCircle(cx, cy, 22 * dp, paint);
+					int fg = lit ? 0xFF04121F : 0xFFE2E8F0;
+					paint.setColor(fg);
+					paint.setAlpha(Math.round(255 * Math.max(al, .7f)));
+					if (a == MORE) {
+						for (int q = -1; q <= 1; q++) c.drawCircle(cx + q * 7 * dp, cy, 2.2f * dp, paint);
 						continue;
 					}
-					if (act == APPS) {
-						// The phone's apps: 3x3 dots
-						for (int p = -1; p <= 1; p++) {
-							for (int q = -1; q <= 1; q++) c.drawCircle(cx + p * 8 * dp, cy + q * 8 * dp, 2.5f * dp, paint);
+					if (a == SIZE) {
+						text.setColor(fg);
+						text.setAlpha(paint.getAlpha());
+						text.setTextSize(17 * dp);
+						c.drawText("Aa", cx, cy + text.getTextSize() * .36f, text);
+						XfSplitPane sp = sizeOpen ? sized() : null;
+						if (sp != null) {
+							// The sizes, the one in use lit.
+							int cur = sp.appScale();
+							float rh = sizeRow(), hw = 42 * dp, hh = 20 * dp;
+							for (int r = 0; r < XfSplitPane.SCALE_CHOICES.length; r++) {
+								int v = XfSplitPane.SCALE_CHOICES[r];
+								float ry = rowHeight() + rh * r + rh / 2f;
+								boolean on = (v == cur) || (pressed == N + r);
+								paint.setStyle(Paint.Style.FILL);
+								paint.setColor(on ? 0xFF38BDF8 : 0xF00B0D12);
+								c.drawRoundRect(cx - hw, ry - hh, cx + hw, ry + hh, hh, hh, paint);
+								text.setColor(on ? 0xFF04121F : 0xFFE2E8F0);
+								text.setTextSize(16 * dp);
+								c.drawText(v + " %", cx, ry + text.getTextSize() * .36f, text);
+							}
 						}
-						c.restore();
 						continue;
 					}
 					paint.setStyle(Paint.Style.STROKE);
-					paint.setStrokeWidth(2.5f * dp);
+					paint.setStrokeWidth(2.2f * dp);
 					path.rewind();
-					if (act == SWAP) {
+					if (a == SWAP) {
 						// Swap: an arrow to the right above one to the left
-						float aw = 9 * dp;
-						float y1 = cy - 5 * dp;
-						float y2 = cy + 5 * dp;
-						float hd = 4 * dp;
+						float aw = 8 * dp, y1 = cy - 5 * dp, y2 = cy + 5 * dp, hd = 4 * dp;
 						path.moveTo(cx - aw, y1);
 						path.lineTo(cx + aw, y1);
 						path.moveTo(cx + aw - hd, y1 - hd);
@@ -2601,18 +3024,27 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 						path.moveTo(cx - aw + hd, y2 - hd);
 						path.lineTo(cx - aw, y2);
 						path.lineTo(cx - aw + hd, y2 + hd);
+					} else if (a == FULL) {
+						// The whole screen: four corners, pointing out (or in, back to the split)
+						boolean in = !ours && sideFull;
+						float o = 8 * dp, n = 4 * dp, k2 = in ? -1f : 1f;
+						for (int qx = -1; qx <= 1; qx += 2) {
+							for (int qy = -1; qy <= 1; qy += 2) {
+								float px0 = cx + qx * (in ? n : o), py0 = cy + qy * (in ? n : o);
+								path.moveTo(px0 - qx * k2 * 5 * dp, py0);
+								path.lineTo(px0, py0);
+								path.lineTo(px0, py0 - qy * k2 * 5 * dp);
+							}
+						}
 					} else {
-						// Close this side: X
-						float aw = 7 * dp;
+						float aw = 6 * dp;
 						path.moveTo(cx - aw, cy - aw);
 						path.lineTo(cx + aw, cy + aw);
 						path.moveTo(cx + aw, cy - aw);
 						path.lineTo(cx - aw, cy + aw);
 					}
 					c.drawPath(path, paint);
-					c.restore();
 				}
-				c.restore();
 			}
 		}
 
@@ -2842,6 +3274,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 						me.aap.fermata.xf.XfLog.i(TAG, "back key: top layer");
 					} else if (sideBack()) {
 						me.aap.fermata.xf.XfLog.i(TAG, "back key: side app");
+					} else if (panesBack()) {
+						me.aap.fermata.xf.XfLog.i(TAG, "back key: panes");
 					} else {
 						handled = isDashboardShown();
 					}
@@ -2881,7 +3315,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		@SuppressWarnings("deprecation")
 		@Override
 		public void onBackPressed() {
-			if (closeTopOverlay() || sideBack() || isDashboardShown()) return;
+			if (closeTopOverlay() || sideBack() || panesBack() || isDashboardShown()) return;
 			MainCarActivity a = activity;
 			if (a != null) a.onBackPressed();
 		}

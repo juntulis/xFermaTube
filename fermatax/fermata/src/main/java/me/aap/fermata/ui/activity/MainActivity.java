@@ -25,7 +25,6 @@ import androidx.annotation.Nullable;
 import com.google.android.play.core.splitcompat.SplitCompat;
 
 import me.aap.fermata.R;
-import me.aap.fermata.FermataApplication;
 import me.aap.fermata.addon.AddonInfo;
 import me.aap.fermata.addon.AddonManager;
 import me.aap.fermata.auto.PhoneConnectionObservation;
@@ -105,8 +104,7 @@ public class MainActivity extends SplitCompatActivityBase
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		currentInstance = this;
-		MainActivityDelegate.setTheme(this,
-				isCarActivity() || FermataApplication.get().isMirroringMode());
+		MainActivityDelegate.setTheme(this, isCarActivity());
 		AddonManager.get().addBroadcastListener(this);
 		getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
 			@Override
@@ -156,10 +154,6 @@ public class MainActivity extends SplitCompatActivityBase
 	protected void onResume() {
 		super.onResume();
 		activeInstance = this;
-		if (getIntent() != null && getIntent().getBooleanExtra("NAV_TO_CAR_FINDER", false)) {
-			getIntent().removeExtra("NAV_TO_CAR_FINDER");
-			getActivityDelegate().onSuccess(a -> a.showPhoneRoot(R.id.car_finder_fragment));
-		}
 		getActivityDelegate().onSuccess(MainActivityDelegate::onPhoneResume);
 	}
 
@@ -167,10 +161,6 @@ public class MainActivity extends SplitCompatActivityBase
 	protected void onNewIntent(Intent intent) {
 		super.onNewIntent(intent);
 		setIntent(intent);
-		if (intent != null && intent.getBooleanExtra("NAV_TO_CAR_FINDER", false)) {
-			intent.removeExtra("NAV_TO_CAR_FINDER");
-			getActivityDelegate().onSuccess(a -> a.showPhoneRoot(R.id.car_finder_fragment));
-		}
 		xfHandleOpen(intent);
 	}
 

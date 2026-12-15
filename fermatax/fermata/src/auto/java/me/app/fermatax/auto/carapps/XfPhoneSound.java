@@ -15,11 +15,15 @@ import java.io.InputStream;
 
 import me.aap.fermata.projection.ProjLog;
 import me.aap.fermata.projection.audio.PcmSource;
+import me.aap.fermata.xf.XfPlayerSound;
 
 /**
  * xFermaTube Projection mode: the phone's sound for the car. The "Phone apps" shell server records
  * everything the phone plays (YouTube's web player included) and the projection sends it on the
  * car's media channel, so the sound comes from the car with the picture, not from the phone.
+ * While that server is not running (it needs Wi-Fi and debugging to start), the app's own player
+ * hands its sound over instead (XfPlayerSound): the video has its sound in the car either way,
+ * only other apps' sound stays on the phone until the server is up.
  * Named in the ProjectionService manifest entry (meta-data me.aap.fermata.projection.AUDIO).
  */
 @Keep
@@ -28,6 +32,8 @@ public final class XfPhoneSound implements PcmSource.Factory {
 	private static final long START_EVERY_MS = 60_000;
 	/** The gap between helper starts doubles after each one that brought no sound, up to this. */
 	private static final long START_EVERY_MAX_MS = 10 * 60_000;
+	/** On the player's own sound: how often to look whether the shell server is up by now. */
+	private static final long HELPER_CHECK_MS = 5_000;
 	private static volatile long lastStartMs;
 	private static volatile long startGapMs = START_EVERY_MS;
 	/** The source whose sound actually flows from the phone to the car (not just "the helper is up"). */
@@ -75,6 +81,11 @@ public final class XfPhoneSound implements PcmSource.Factory {
 		private final int channels;
 		@Nullable
 		private InputStream in;
+		/** The sound comes from the app's own player (XfPlayerSound), not from the shell server. */
+		private boolean player;
+		private long nextHelperCheck;
+		@Nullable
+		private String lastWhy;
 
 		Source(Context context, int sampleRate, int channels) {
 			this.context = context;
@@ -84,6 +95,24 @@ public final class XfPhoneSound implements PcmSource.Factory {
 
 		@Override
 		public boolean start() {
+			if (startShell()) return true;
+			if (!XfPlayerSound.open(this, sampleRate, channels)) return false;
+			player = true;
+			nextHelperCheck = SystemClock.elapsedRealtime() + HELPER_CHECK_MS;
+			ProjLog.i(TAG, "no shell server: taking the player's own sound " + sampleRate + " Hz x" + channels);
+			return true;
+		}
+
+		/** Starts the shell server's capture of the whole phone; asks for the server when it is not up. */
+		private boolean startShell() {
+			// Debug builds, for the desk test of the player's own sound where the server does run:
+			// adb shell run-as <package> touch files/xf-no-shell-sound (rm to go back). It holds for half
+			// an hour only: a switch forgotten on the phone must not keep Waze and Gemini out of the car.
+			if (me.aap.fermata.BuildConfig.DEBUG) {
+				long set = new java.io.File(context.getFilesDir(), "xf-no-shell-sound").lastModified();
+				long age = System.currentTimeMillis() - set;
+				if ((set != 0) && (age >= 0) && (age < 30 * 60_000L)) return false;
+			}
 			CarDisplayClient client = CarDisplayClient.get();
 			CarDisplayClient.State state = client.state();
 			if (state != CarDisplayClient.State.READY) {
@@ -99,7 +128,10 @@ public final class XfPhoneSound implements PcmSource.Factory {
 					lastStartMs = now;
 					new Handler(Looper.getMainLooper()).post(() -> client.ensureRunning(context, "projection_sound"));
 				}
-				ProjLog.i(TAG, "no shell server yet (" + state + ", " + client.lastFailure() + ")");
+				// Once per reason: on the player's own sound this is asked every few seconds.
+				String why = state + ", " + client.lastFailure();
+				if (!why.equals(lastWhy)) ProjLog.i(TAG, "no shell server yet (" + why + ")");
+				lastWhy = why;
 				return false;
 			}
 			ParcelFileDescriptor pfd = client.startAudioCapture(sampleRate, channels);
@@ -117,6 +149,7 @@ public final class XfPhoneSound implements PcmSource.Factory {
 
 		@Override
 		public int read(@NonNull byte[] buf, int off, int len) {
+			if (player) return readPlayer(buf, off, len);
 			InputStream s = in;
 			if (s == null) return -1;
 			int n;
@@ -129,6 +162,26 @@ public final class XfPhoneSound implements PcmSource.Factory {
 				setCapturing(this, false);
 				return -1;
 			}
+			if (n > 0) delay(buf, off, n);
+			return n;
+		}
+
+		private int readPlayer(byte[] buf, int off, int len) {
+			long now = SystemClock.elapsedRealtime();
+			if (now >= nextHelperCheck) {
+				nextHelperCheck = now + HELPER_CHECK_MS;
+				String stats = XfPlayerSound.takeStats();
+				if (stats != null) ProjLog.i(TAG, stats);
+				// The server records the whole phone (Waze and Gemini too): back to it as soon as it is up.
+				// The page then plays to the phone's output again, which is what the server records.
+				if (startShell()) {
+					player = false;
+					XfPlayerSound.close(this);
+					ProjLog.i(TAG, "the shell server is up: the whole phone's sound from now on");
+					return 0;
+				}
+			}
+			int n = XfPlayerSound.read(this, buf, off, len);
 			if (n > 0) delay(buf, off, n);
 			return n;
 		}
@@ -176,6 +229,10 @@ public final class XfPhoneSound implements PcmSource.Factory {
 
 		@Override
 		public void release() {
+			if (player) {
+				player = false;
+				XfPlayerSound.close(this);
+			}
 			InputStream s = in;
 			in = null;
 			if (s != null) {

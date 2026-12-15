@@ -23,6 +23,9 @@ import aap_protobuf.service.navigationstatus.message.NavigationStatusOuterClass.
 import aap_protobuf.service.sensorsource.message.SensorBatchOuterClass.SensorBatch
 import aap_protobuf.service.sensorsource.message.SensorRequestOuterClass.SensorRequest
 import aap_protobuf.service.sensorsource.message.SensorTypeOuterClass.SensorType
+import aap_protobuf.service.wifiprojection.message.WifiCredentialsRequestOuterClass.WifiCredentialsRequest
+import aap_protobuf.service.wifiprojection.message.WifiCredentialsResponseOuterClass.WifiCredentialsResponse
+import aap_protobuf.service.wifiprojection.message.WifiSecurityModeOuterClass.WifiSecurityMode
 import aap_protobuf.shared.MessageStatusOuterClass.MessageStatus
 import net.prototux.aare.aap.AapMessage
 import net.prototux.aare.aap.BluetoothMsg
@@ -32,6 +35,9 @@ import net.prototux.aare.aap.NavStatusMsg
 import net.prototux.aare.aap.Priority
 import net.prototux.aare.aap.SensorMsg
 import net.prototux.aare.aap.ServiceChannel
+import net.prototux.aare.aap.WifiProjectionMsg
+import net.prototux.aare.aap.wireless.WifiCredentials
+import net.prototux.aare.aap.wireless.WifiSecurity
 import java.util.concurrent.TimeUnit
 
 /** Touch screen, touch pad, buttons and rotary controller of the car. */
@@ -284,12 +290,58 @@ class MediaPlaybackChannel(service: Service) : ServiceChannel(service, "playback
 
 /**
  * Wi-Fi projection: listed by head units that offer wireless Android Auto, with their access
- * point's BSSID. Android Auto opens it whenever a head unit lists it, over USB too, so the car sees
- * the channels it was built against. AARE joins the car's Wi-Fi through the Bluetooth bootstrap
- * instead and has nothing to say on it, so it is only opened, and what the car sends is ignored.
+ * point's BSSID. Android Auto opens it whenever a head unit lists it, over USB too, and asks the car
+ * for its Wi-Fi's name and passphrase there ([requestCredentials]): a phone on the cable learns the
+ * car's network this way. Without a [listener] it is only opened, and what the car sends is ignored.
  */
-class WifiProjectionChannel(service: Service) : ServiceChannel(service, "wifi") {
-    override fun onMessage(msg: AapMessage) = Unit
+class WifiProjectionChannel(service: Service, private val listener: Listener? = null) : ServiceChannel(service, "wifi") {
+    fun interface Listener {
+        /** The car's answer to [requestCredentials]. Reader thread: don't block. */
+        fun onCredentials(credentials: WifiCredentials)
+    }
+
+    /** The access point's BSSID as the service lists it ("AA:BB:CC:DD:EE:FF"); null when it lists none or junk. */
+    val carBssid: String? = service.wifiProjectionService.carWifiBssid.trim().uppercase().takeIf { BSSID.matches(it) }
+
+    /** Asks the car for its Wi-Fi's name and passphrase. False when the channel isn't open. */
+    fun requestCredentials(): Boolean {
+        if (!opened) return false
+        send(WifiProjectionMsg.CREDENTIALS_REQUEST, WifiCredentialsRequest.getDefaultInstance())
+        return true
+    }
+
+    override fun onMessage(msg: AapMessage) {
+        if (msg.id != WifiProjectionMsg.CREDENTIALS_RESPONSE) return
+        val l = listener ?: return
+        l.onCredentials(credentials(WifiCredentialsResponse.parseFrom(msg.bodyBytes()), carBssid))
+    }
+
+    companion object {
+        private val BSSID = Regex("[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+
+        /**
+         * The in-session answer as the [WifiCredentials] the Bluetooth bootstrap gives. The security mode
+         * here is the in-session enum (WPA2_PERSONAL is 5), not the bootstrap's bit flags; a value outside
+         * the enum parses as absent, and a network with a passphrase can then only sensibly be a PSK one.
+         */
+        internal fun credentials(r: WifiCredentialsResponse, bssid: String?): WifiCredentials {
+            val password = r.carWifiPassword
+            val mode = if (r.hasCarWifiSecurityMode()) r.carWifiSecurityMode else null
+            val security = when (mode) {
+                WifiSecurityMode.OPEN -> WifiSecurity.OPEN
+                WifiSecurityMode.WPA_PERSONAL, WifiSecurityMode.WPA2_PERSONAL, WifiSecurityMode.WPA_WPA2_PERSONAL -> WifiSecurity.WPA2_PERSONAL
+                WifiSecurityMode.WPA3_PERSONAL -> WifiSecurity.WPA3_PERSONAL
+                WifiSecurityMode.WPA2_WPA3_PERSONAL -> WifiSecurity.WPA2_WPA3_PERSONAL
+                null, WifiSecurityMode.UNKNOWN_SECURITY_MODE -> if (password.isEmpty()) WifiSecurity.OPEN else WifiSecurity.WPA2_PERSONAL
+                else -> WifiSecurity.UNSUPPORTED
+            }
+            return WifiCredentials(
+                ssid = r.carWifiSsid, password = password, bssid = bssid, security = security,
+                securityMode = mode?.number ?: 0,
+                accessPointType = if (r.hasAccessPointType()) r.accessPointType.number else null,
+            )
+        }
+    }
 }
 
 /**

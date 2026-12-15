@@ -100,7 +100,7 @@ final class LiveButtonClicker {
 					if (d == sideId) trace.geminiSide += g;
 					else trace.geminiOther += g;
 				}
-				if (trace.geminiHidden > 0 && clickBest(windows, displayId, trace) == CLICKED) return CLICKED;
+				if (trace.geminiHidden > 0 && clickBest(windows, displayId, trace, false) == CLICKED) return CLICKED;
 				// Gemini reused an older task of its own elsewhere: its Live button there, never another app's. Only
 				// once the hidden display has had time to show Gemini and did not: while it loads there, a Google
 				// app window on the phone is not ours to tap.
@@ -108,7 +108,7 @@ final class LiveButtonClicker {
 				for (int k = 0; elsewhere && all != null && k < all.size(); k++) {
 					int d = all.keyAt(k);
 					if (d == displayId || geminiWindows(all.valueAt(k)) == 0) continue;
-					if (clickBest(all.valueAt(k), d, trace) == CLICKED) return (d == sideId) ? CLICKED_SIDE : CLICKED_OTHER;
+					if (clickBest(all.valueAt(k), d, trace, false) == CLICKED) return (d == sideId) ? CLICKED_SIDE : CLICKED_OTHER;
 				}
 				if (trace.geminiHidden + trace.geminiSide + trace.geminiOther > 0) return NOT_FOUND;
 				if (i >= WINDOW_READS - 1) return NOT_FOUND;
@@ -133,7 +133,230 @@ final class LiveButtonClicker {
 		return n;
 	}
 
-	private static int clickBest(List<AccessibilityWindowInfo> windows, int displayId, Trace trace) {
+	/**
+	 * Gemini Live's own End button on the hidden display (2026-12-10: removing Gemini's task left Live recording and
+	 * holding the audio focus for 33-66 s; it posts no notification with an end action). CLICKED, NOT_FOUND or
+	 * UNAVAILABLE.
+	 */
+	@SuppressLint("NewApi")
+	static int tryEnd(int displayId, Looper looper) {
+		UiAutomation ui;
+		try {
+			ui = create(looper);
+		} catch (Throwable t) {
+			Log.w(TAG, "UiAutomation not available: " + t.getClass().getSimpleName());
+			return UNAVAILABLE;
+		}
+		try {
+			try {
+				connect(ui);
+			} catch (Throwable t) {
+				Log.w(TAG, "UiAutomation connect failed: " + t.getClass().getSimpleName());
+				return UNAVAILABLE;
+			}
+			AccessibilityServiceInfo info = ui.getServiceInfo();
+			if (info != null) {
+				info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+						| AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+						| AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+				ui.setServiceInfo(info);
+			}
+			Trace trace = new Trace();
+			for (int i = 0; i < WINDOW_READS; i++) {
+				SparseArray<List<AccessibilityWindowInfo>> all = ui.getWindowsOnAllDisplays();
+				List<AccessibilityWindowInfo> windows = (all == null) ? null : all.get(displayId);
+				if (geminiWindows(windows) > 0) return clickBest(windows, displayId, trace, true);
+				SystemClock.sleep(WINDOW_READ_GAP_MS);
+			}
+			Log.i(TAG, "Live end: no Gemini window on the hidden display");
+			return NOT_FOUND;
+		} catch (Throwable t) {
+			Log.w(TAG, "Live end search failed: " + t.getClass().getSimpleName());
+			return NOT_FOUND;
+		} finally {
+			disconnect(ui);
+		}
+	}
+
+	static final int LIVE_SHOWN = 1;
+	static final int LIVE_NOT_SHOWN = 0;
+	static final int LIVE_NOT_SHOWN_KEYBOARD = 2;
+
+	/**
+	 * Whether Live itself is up on the hidden display (its End button is there): a tap on the Live button did not
+	 * always open it (2026-12-10: twice in a row the tap landed while a keyboard was up and Live never started, while
+	 * the app thought it had). LIVE_SHOWN, LIVE_NOT_SHOWN, LIVE_NOT_SHOWN_KEYBOARD (an input method window is on that
+	 * display) or UNAVAILABLE.
+	 */
+	@SuppressLint("NewApi")
+	static int liveShown(int displayId, Looper looper) {
+		UiAutomation ui;
+		try {
+			ui = create(looper);
+		} catch (Throwable t) {
+			return UNAVAILABLE;
+		}
+		try {
+			try {
+				connect(ui);
+			} catch (Throwable t) {
+				return UNAVAILABLE;
+			}
+			AccessibilityServiceInfo info = ui.getServiceInfo();
+			if (info != null) {
+				info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+						| AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+						| AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+				ui.setServiceInfo(info);
+			}
+			for (int i = 0; i < WINDOW_READS; i++) {
+				SparseArray<List<AccessibilityWindowInfo>> all = ui.getWindowsOnAllDisplays();
+				List<AccessibilityWindowInfo> windows = (all == null) ? null : all.get(displayId);
+				if (geminiWindows(windows) > 0) {
+					if (best(windows, true, new int[2]) != null) return LIVE_SHOWN;
+					for (AccessibilityWindowInfo w : windows) {
+						if (w != null && w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return LIVE_NOT_SHOWN_KEYBOARD;
+					}
+					return LIVE_NOT_SHOWN;
+				}
+				SystemClock.sleep(WINDOW_READ_GAP_MS);
+			}
+			return LIVE_NOT_SHOWN;
+		} catch (Throwable t) {
+			return LIVE_NOT_SHOWN;
+		} finally {
+			disconnect(ui);
+		}
+	}
+
+	/** Gemini's lock screen overlay (KEYCODE_ASSIST on a locked phone): its microphone button's view id. */
+	private static final String LOCK_MIC_ID = ":id/assistant_robin_mic_button";
+	private static final long LOCK_LOOK_GAP_MS = 250;
+
+	/**
+	 * Taps the microphone of Gemini's lock screen overlay on that display, looking for up to searchMs: the overlay
+	 * does not listen by itself (2026-12-10), and it goes again after a few seconds untouched. CLICKED, NOT_FOUND
+	 * or UNAVAILABLE.
+	 */
+	@SuppressLint("NewApi")
+	static int tapLockMic(int displayId, Looper looper, long searchMs) {
+		UiAutomation ui = open(looper);
+		if (ui == null) return UNAVAILABLE;
+		try {
+			long end = SystemClock.elapsedRealtime() + searchMs;
+			int looks = 0;
+			while (SystemClock.elapsedRealtime() < end) {
+				looks++;
+				SparseArray<List<AccessibilityWindowInfo>> all = ui.getWindowsOnAllDisplays();
+				List<AccessibilityWindowInfo> windows = (all == null) ? null : all.get(displayId);
+				AccessibilityNodeInfo mic = (windows == null) ? null : byId(windows, LOCK_MIC_ID);
+				if (mic != null) {
+					boolean ok = mic.isClickable() && mic.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+					String why = ok ? "" : tapMiddle(mic, displayId);
+					Log.i(TAG, "lock screen mic: clicked " + ok + ", tapped " + (!ok && why.isEmpty())
+							+ (why.isEmpty() ? "" : " (" + why + ")") + ", looks " + looks);
+					return (ok || why.isEmpty()) ? CLICKED : NOT_FOUND;
+				}
+				SystemClock.sleep(LOCK_LOOK_GAP_MS);
+			}
+			Log.i(TAG, "lock screen mic not found, looks " + looks);
+			return NOT_FOUND;
+		} catch (Throwable t) {
+			Log.w(TAG, "lock screen mic search failed: " + t.getClass().getSimpleName());
+			return NOT_FOUND;
+		} finally {
+			disconnect(ui);
+		}
+	}
+
+	/** Whether a Gemini window is on that display: 1 yes, 0 no, UNAVAILABLE. */
+	@SuppressLint("NewApi")
+	static int geminiShown(int displayId, Looper looper) {
+		UiAutomation ui = open(looper);
+		if (ui == null) return UNAVAILABLE;
+		try {
+			// A fresh connection may see no windows at first: look a few times before saying none.
+			for (int i = 0; i < WINDOW_READS; i++) {
+				SparseArray<List<AccessibilityWindowInfo>> all = ui.getWindowsOnAllDisplays();
+				if (geminiWindows((all == null) ? null : all.get(displayId)) > 0) return 1;
+				SystemClock.sleep(WINDOW_READ_GAP_MS);
+			}
+			return 0;
+		} catch (Throwable t) {
+			return UNAVAILABLE;
+		} finally {
+			disconnect(ui);
+		}
+	}
+
+	/** A connected UiAutomation that reports windows and view ids, null if none. */
+	@Nullable
+	private static UiAutomation open(Looper looper) {
+		UiAutomation ui;
+		try {
+			ui = create(looper);
+		} catch (Throwable t) {
+			Log.w(TAG, "UiAutomation not available: " + t.getClass().getSimpleName());
+			return null;
+		}
+		try {
+			connect(ui);
+			AccessibilityServiceInfo info = ui.getServiceInfo();
+			if (info != null) {
+				info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+						| AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+						| AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+				ui.setServiceInfo(info);
+			}
+			return ui;
+		} catch (Throwable t) {
+			Log.w(TAG, "UiAutomation connect failed: " + t.getClass().getSimpleName());
+			disconnect(ui);
+			return null;
+		}
+	}
+
+	/** Gemini's enabled, laid-out node whose view id ends with idSuffix, null if none. */
+	@Nullable
+	private static AccessibilityNodeInfo byId(List<AccessibilityWindowInfo> windows, String idSuffix) {
+		ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+		for (AccessibilityWindowInfo w : windows) {
+			AccessibilityNodeInfo root = (w == null) ? null : w.getRoot();
+			if (root != null && isGemini(root.getPackageName())) queue.add(root);
+		}
+		int seen = 0;
+		while (!queue.isEmpty() && seen++ < MAX_NODES) {
+			AccessibilityNodeInfo n = queue.poll();
+			String id = n.getViewIdResourceName();
+			if (id != null && id.endsWith(idSuffix) && n.isEnabled() && isGemini(n.getPackageName()) && hasBounds(n)) {
+				return n;
+			}
+			for (int i = 0; i < n.getChildCount(); i++) {
+				AccessibilityNodeInfo c = n.getChild(i);
+				if (c != null) queue.add(c);
+			}
+		}
+		return null;
+	}
+
+	/** A key on that display through the shell's `input` (Back closes a keyboard). True if it ran. */
+	static boolean key(int displayId, int keyCode) {
+		try {
+			Process p = Runtime.getRuntime().exec(new String[]{"input", "-d", String.valueOf(displayId), "keyevent",
+					String.valueOf(keyCode)});
+			if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) return p.exitValue() == 0;
+			p.destroy();
+		} catch (Throwable ignored) {
+		}
+		return false;
+	}
+
+	/**
+	 * Gemini's best-scoring laid-out node for the Live button (end false) or Live's End button (end true), null if
+	 * none; out[0] gets the nodes seen, out[1] the best score.
+	 */
+	@Nullable
+	private static AccessibilityNodeInfo best(List<AccessibilityWindowInfo> windows, boolean end, int[] out) {
 		AccessibilityNodeInfo best = null;
 		int bestScore = 0;
 		int seen = 0;
@@ -148,8 +371,11 @@ final class LiveButtonClicker {
 			// Only Gemini's own nodes (the Google app hosts its UI): never a keyboard's or another app's "Live".
 			// Not isVisibleToUser: nobody looks at this display, it may report nothing visible.
 			if (n.isEnabled() && isGemini(n.getPackageName())) {
-				int s = LiveButtonMatcher.score(n.getViewIdResourceName(), str(n.getContentDescription()),
-						str(n.getText()), n.isClickable());
+				int s = end
+						? LiveButtonMatcher.endScore(n.getViewIdResourceName(), str(n.getContentDescription()),
+								str(n.getText()), n.isClickable())
+						: LiveButtonMatcher.score(n.getViewIdResourceName(), str(n.getContentDescription()),
+								str(n.getText()), n.isClickable());
 				// Not laid out (a collapsed or off-screen copy): nothing there to tap. A laid-out one wins a tie.
 				if (s > 0 && !hasBounds(n)) s = 0;
 				if (s > bestScore) {
@@ -162,11 +388,22 @@ final class LiveButtonClicker {
 				if (c != null) queue.add(c);
 			}
 		}
+		out[0] = seen;
+		out[1] = bestScore;
+		return best;
+	}
+
+	/** The best Live button (end false) or Live's End button (end true) in the windows, clicked or tapped. */
+	private static int clickBest(List<AccessibilityWindowInfo> windows, int displayId, Trace trace, boolean end) {
+		int[] counts = new int[2];
+		AccessibilityNodeInfo best = best(windows, end, counts);
+		int seen = counts[0];
+		int bestScore = counts[1];
 		trace.nodes = seen;
 		trace.bestScore = bestScore;
 		if (best == null) {
 			trace.result = "no button";
-			Log.i(TAG, "Live button not found, windows " + windows.size() + ", nodes " + seen);
+			Log.i(TAG, (end ? "Live end" : "Live") + " button not found, windows " + windows.size() + ", nodes " + seen);
 			return NOT_FOUND;
 		}
 		// Gemini's Live button is a Compose node that is not marked clickable, inside clickable input panels: clicking
@@ -177,7 +414,7 @@ final class LiveButtonClicker {
 		String why = ok ? "" : tapMiddle(target, displayId);
 		boolean tapped = !ok && why.isEmpty();
 		trace.result = (ok || tapped) ? "tapped" : "tap failed";
-		Log.i(TAG, "Live button score " + bestScore + ", clicked " + ok + ", tapped " + tapped
+		Log.i(TAG, (end ? "Live end" : "Live") + " button score " + bestScore + ", clicked " + ok + ", tapped " + tapped
 				+ (why.isEmpty() ? "" : " (" + why + ")") + ", nodes " + seen);
 		return (ok || tapped) ? CLICKED : NOT_FOUND;
 	}

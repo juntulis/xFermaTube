@@ -26,6 +26,7 @@ object ProjLog {
 
     private const val REPEAT_MS = 60_000L   // The same line again (a retry every 2 s) is kept once a minute
     private const val RECENT = 48
+    private const val ALWAYS = " car audio focus "
     private const val LINES_PER_MIN = 90    // The file is a small ring: a burst must not push the drive out of it
     private val recent = object : LinkedHashMap<String, Long>(RECENT, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > RECENT
@@ -75,7 +76,8 @@ object ProjLog {
     @Synchronized
     internal fun admit(key: String, now: Long): Boolean {
         val last = recent[key]
-        if (last != null && now - last < REPEAT_MS) return false
+        // The car's focus answers come once per stream: a hidden GAIN read as "the car never let us play" (2026-12-10).
+        if (last != null && now - last < REPEAT_MS && !key.contains(ALWAYS)) return false
         if (now - windowStart > 60_000L) {
             windowStart = now
             windowLines = 0

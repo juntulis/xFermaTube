@@ -41,7 +41,9 @@ public class FermataToolBarView extends ToolBarView {
 
 	public void applyGlassThemeIfNeeded() {
 		MainActivityDelegate a = MainActivityDelegate.get(getContext());
-		if (a.getPrefs().isGlassTheme(a.isCarActivity())) {
+		if (isCarInterface()) {
+			styleCarBar();   // xFermaTube: the car screen has the dashboard's look, glass or not
+		} else if (a.getPrefs().isGlassTheme(a.isCarActivity())) {
 			Context ctx = getContext();
 			boolean isNight = a.getPrefs().isGlassNightMode();
 			int tbBg = isNight ? 0xF00E141D : 0xF4FFFFFF;
@@ -78,6 +80,121 @@ public class FermataToolBarView extends ToolBarView {
 	public void onViewAdded(View child) {
 		super.onViewAdded(child);
 		applyGlassThemeIfNeeded();
+	}
+
+	/** xFermaTube: the car top bar's height (dp) – room for 64 dp round buttons (≈14 mm in the Taycan). */
+	private static final int CAR_BAR_DP = 76;
+	private static final int CAR_GLASS = 0x10FFFFFF, CAR_BORDER = 0x17FFFFFF, CAR_PRESSED = 0x33FFFFFF;
+
+	/**
+	 * xFermaTube: the car dashboard's look for the top bar (XfProjDashboardViews): round glass buttons,
+	 * a rounded "pill" text field, the dashboard's dark warm-to-cool background.
+	 */
+	private void styleCarChild(View child) {
+		Context ctx = getContext();
+		int in = UiUtils.toIntPx(ctx, 5);
+		if (child instanceof android.widget.EditText et) {
+			android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+			pill.setCornerRadius(UiUtils.toPx(ctx, 32));
+			pill.setColor(CAR_GLASS);
+			pill.setStroke(Math.max(1, UiUtils.toIntPx(ctx, 1)), CAR_BORDER);
+			et.setBackground(new android.graphics.drawable.InsetDrawable(pill, UiUtils.toIntPx(ctx, 6), in,
+					UiUtils.toIntPx(ctx, 6), in));
+			int padH = UiUtils.toIntPx(ctx, 26), padV = UiUtils.toIntPx(ctx, 14);
+			et.setPadding(padH, padV, padH, padV);
+			et.setTextColor(0xFFF1F5F9);
+			et.setHintTextColor(0xFF94A3B8);
+		} else if (child instanceof ImageButton b) {
+			b.setBackground(carRound(ctx, null, 0, in));
+			b.setColorFilter(0xFFF1F5F9);
+			b.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+			carSize(b);
+			int pad = (UiUtils.toIntPx(ctx, CAR_BTN_DP) - UiUtils.toIntPx(ctx, carIconDp(b))) / 2;
+			b.setPadding(pad, pad, pad, pad);
+		} else if ((child instanceof TextView t) && t.isClickable() &&
+				!((t.getBackground() instanceof android.graphics.drawable.InsetDrawable d) &&
+						(d.getDrawable() instanceof android.graphics.drawable.RippleDrawable))) {
+			// A text button (the web browser's [N] open pages): the same round glass as the icons, with a
+			// small rounded box around the text in its centre.
+			android.graphics.drawable.GradientDrawable box = new android.graphics.drawable.GradientDrawable();
+			box.setCornerRadius(UiUtils.toPx(ctx, 5));
+			box.setStroke(UiUtils.toIntPx(ctx, 2), 0xFFF1F5F9);
+			t.setBackground(carRound(ctx, box, UiUtils.toIntPx(ctx, 26), in));
+			t.setTextColor(0xFFF1F5F9);
+			t.setTextSize(COMPLEX_UNIT_SP, 15);
+			t.setPadding(0, 0, 0, 0);
+			t.setGravity(android.view.Gravity.CENTER);
+			carSize(t);
+		}
+	}
+
+	/** The cell of a car top bar button (dp); the round glass is this minus 5 dp on each side. */
+	private static final int CAR_BTN_DP = 72;
+
+	/** Every button the same size, so the round glasses line up (the [N] button was taller). */
+	private void carSize(View v) {
+		ViewGroup.LayoutParams lp = v.getLayoutParams();
+		if (lp == null) return;
+		int s = UiUtils.toIntPx(getContext(), CAR_BTN_DP);
+		if ((lp.width == s) && (lp.height == s)) return;
+		lp.width = s;
+		lp.height = s;
+		v.setLayoutParams(lp);
+	}
+
+	/**
+	 * The icon box (dp) that gives every icon about the same visible size (~18 dp): the drawables fill
+	 * their boxes differently (the car's Back arrow uses half of its box, Home most of it).
+	 */
+	private int carIconDp(View b) {
+		String name = "";
+		try {
+			if (b.getId() != NO_ID) name = getResources().getResourceEntryName(b.getId());
+		} catch (Exception ignore) {
+		}
+		switch (name) {
+			case "tool_bar_back_button":
+				return 40;
+			case "fullscreen":
+				return 34;
+			case "browser_home":
+				return 24;
+			case "bookmarks":
+				return 26;
+			default:
+				return 30;
+		}
+	}
+
+	private static android.graphics.drawable.Drawable carRound(Context ctx,
+			@Nullable android.graphics.drawable.Drawable top, int topSize, int inset) {
+		android.graphics.drawable.GradientDrawable c = new android.graphics.drawable.GradientDrawable();
+		c.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+		c.setColor(CAR_GLASS);
+		c.setStroke(Math.max(1, UiUtils.toIntPx(ctx, 1)), CAR_BORDER);
+		android.graphics.drawable.GradientDrawable mask = new android.graphics.drawable.GradientDrawable();
+		mask.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+		mask.setColor(0xFFFFFFFF);
+		android.graphics.drawable.Drawable base = c;
+		if (top != null) {
+			android.graphics.drawable.LayerDrawable ld =
+					new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{c, top});
+			ld.setLayerGravity(1, android.view.Gravity.CENTER);
+			ld.setLayerSize(1, topSize, topSize);
+			base = ld;
+		}
+		android.graphics.drawable.RippleDrawable r = new android.graphics.drawable.RippleDrawable(
+				android.content.res.ColorStateList.valueOf(CAR_PRESSED), base, mask);
+		return new android.graphics.drawable.InsetDrawable(r, inset);
+	}
+
+	private void styleCarBar() {
+		// The dashboard's background: dark, warm on the left (YouTube), cool on the right (Web).
+		android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable(
+				android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+				new int[]{0xFF1A120E, 0xFF0B0D12, 0xFF0B0D12, 0xFF0D1626});
+		setBackground(bg);
+		for (int i = 0, n = getChildCount(); i < n; i++) styleCarChild(getChildAt(i));
 	}
 
 	@Override
@@ -136,16 +253,22 @@ public class FermataToolBarView extends ToolBarView {
 		super.setSize(scale);
 		MainActivityDelegate a = MainActivityDelegate.get(getContext());
 		boolean isGlass = a.getPrefs().isGlassTheme(a.isCarActivity());
-		if (isGlass) {
+		if (isGlass && !isCarInterface()) {
 			Context ctx = getContext();
 			boolean isNight = a.getPrefs().isGlassNightMode();
 			setBackground(me.aap.fermata.ui.glass.theme.GlassDrawables.createGlassCardDrawable(ctx, 0f, isNight));
 			int horizontalPadding = UiUtils.toIntPx(ctx, 14);
 			setPadding(horizontalPadding, 0, horizontalPadding, 0);
 		} else if (isCarInterface()) {
-			setBackgroundResource(R.drawable.aa_top_bar_bg);
+			styleCarBar();
 			int horizontalPadding = UiUtils.toIntPx(getContext(), 14);
 			setPadding(horizontalPadding, 0, horizontalPadding, 0);
+			ViewGroup.LayoutParams blp = getLayoutParams();
+			int min = UiUtils.toIntPx(getContext(), CAR_BAR_DP);
+			if ((blp.height > 0) && (blp.height < min)) {
+				blp.height = min;
+				setLayoutParams(blp);
+			}
 		} else {
 			return;
 		}
@@ -157,13 +280,17 @@ public class FermataToolBarView extends ToolBarView {
 
 		for (int i = 0, count = getChildCount(); i < count; i++) {
 			View child = getChildAt(i);
+			if (isCarInterface() && ((child instanceof ImageButton) ||
+					((child instanceof TextView t) && t.isClickable() && !(child instanceof android.widget.EditText)))) {
+				continue;   // sized and padded by styleCarChild(): equal round buttons, icons of one visible size
+			}
 			if (child instanceof TextView text) {
 				text.setTextSize(COMPLEX_UNIT_SP, titleSize);
 			} else if (child instanceof ImageButton button) {
 				boolean dashboardSettings = button.getId() == R.id.dashboard_settings;
 				int childSize = dashboardSettings ?
 						Math.max(0, height - UiUtils.toIntPx(getContext(), 8)) : buttonSize;
-				int iconSize = UiUtils.toIntPx(getContext(), dashboardSettings ? 28 : 30);
+				int iconSize = UiUtils.toIntPx(getContext(), (dashboardSettings || isCarInterface()) ? 28 : 30);
 				int iconPadding = Math.max(0, (childSize - iconSize) / 2);
 				ViewGroup.LayoutParams lp = button.getLayoutParams();
 				lp.width = childSize;

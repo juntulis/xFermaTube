@@ -97,6 +97,7 @@ public class CarDisplayClient {
 	private volatile boolean phoneAsleep;
 	private volatile boolean phoneLocked;
 	private volatile boolean ownPowerGroup;
+	private volatile boolean secondDisplay;
 	private boolean sessionUnlocked;
 	private Surface carSurface;
 	private int carWidth;
@@ -127,6 +128,46 @@ public class CarDisplayClient {
 	private boolean pingUnanswered;
 	private volatile boolean failedForWifi;
 	private volatile String lastFailure = "none";
+
+	/** The car's own Wi-Fi during a cable session (CarWifiAccess): a start over wireless debugging needs some Wi-Fi. */
+	interface CarWifi {
+		/** False and no callback when there is no car on a cable to ask; else the callback tells whether it is joined. */
+		boolean join(Consumer<Boolean> onResult);
+
+		void leave();
+	}
+
+	private static final CarWifi SESSION_CAR_WIFI = new CarWifi() {
+		@Override
+		public boolean join(Consumer<Boolean> onResult) {
+			return me.aap.fermata.projection.CarWifiAccess.join(onResult);
+		}
+
+		@Override
+		public void leave() {
+			me.aap.fermata.projection.CarWifiAccess.leave();
+		}
+	};
+	/** A join that fails is asked again this much later, while the helper still waits for Wi-Fi. */
+	static final long CAR_WIFI_RETRY_MS = 15_000;
+	static final int CAR_WIFI_TRIES = 3;
+	/** After this long without a question the tries start anew: another drive, or the car's Wi-Fi came up late. */
+	static final long CAR_WIFI_FORGET_MS = 120_000;
+	/** The start, its retries included, gets this long on the car's network. */
+	static final long CAR_WIFI_HOLD_MS = 90_000;
+	/** The command in flight ends by itself once the helper answered. */
+	static final long CAR_WIFI_LEAVE_MS = 5_000;
+	private volatile CarWifi carWifi = SESSION_CAR_WIFI;
+	private boolean carWifiAsking;
+	private int carWifiTries;
+	private long carWifiAskedMs;
+	private volatile boolean carWifiHeld;
+	private final Runnable carWifiLeave = this::leaveCarWifi;
+	private final Runnable carWifiRetry = () -> {
+		synchronized (CarDisplayClient.this) {
+			if (failedForWifi()) askCarWifi();
+		}
+	};
 	/** When the current start began (uptime), for the time a server took to answer. */
 	private volatile long startedAtMs;
 	private final Runnable serverPingTimeout = () -> {
@@ -343,7 +384,73 @@ public class CarDisplayClient {
 			Context ctx = lastContext;
 			if (ctx != null) restoreAdbWifiIfIdle(ctx);
 		}
+		if (carWifiHeld && (newState == State.READY || newState == State.IDLE)) {
+			// the helper runs without Wi-Fi from here on (or nobody waits for it any more)
+			mainHandler.removeCallbacks(carWifiLeave);
+			mainHandler.postDelayed(carWifiLeave, (newState == State.READY) ? CAR_WIFI_LEAVE_MS : 0);
+		}
+		if (newState == State.READY) carWifiTries = 0;
 		notifyStateListeners();
+	}
+
+	/**
+	 * The helper cannot start for want of Wi-Fi. On a cable the car is asked for its own network; once the phone is on
+	 * it, the start runs again. Nothing happens without a car on a cable, and nothing of the network is kept.
+	 */
+	private synchronized void askCarWifi() {
+		long now = SystemClock.elapsedRealtime();
+		if ((carWifiTries > 0) && (now - carWifiAskedMs >= CAR_WIFI_FORGET_MS)) carWifiTries = 0;
+		if (carWifiAsking || carWifiHeld || (carWifiTries >= CAR_WIFI_TRIES)) return;
+		boolean asked;
+		try {
+			carWifiAsking = true; // before the call: an answer may come at once
+			asked = carWifi.join(ok -> mainHandler.post(() -> onCarWifi(ok)));
+		} catch (Throwable t) {
+			Log.e(t, "Cannot ask the car for its Wi-Fi");
+			asked = false;
+		}
+		if (!asked) {
+			carWifiAsking = false;
+			return;
+		}
+		carWifiTries++;
+		carWifiAskedMs = now;
+		recordDiagnostic("car_wifi", Map.of("state", "asked", "attempt", carWifiTries));
+	}
+
+	private synchronized void onCarWifi(boolean joined) {
+		carWifiAsking = false;
+		recordDiagnostic("car_wifi", Map.of("state", joined ? "joined" : "failed"));
+		Context ctx = lastContext;
+		if (!joined) {
+			mainHandler.removeCallbacks(carWifiRetry);
+			if (carWifiTries < CAR_WIFI_TRIES) mainHandler.postDelayed(carWifiRetry, CAR_WIFI_RETRY_MS);
+			return;
+		}
+		carWifiHeld = true;
+		mainHandler.removeCallbacks(carWifiLeave);
+		if ((ctx == null) || (state == State.READY) || (state == State.IDLE)) {
+			leaveCarWifi(); // nobody waits for the helper any more
+			return;
+		}
+		mainHandler.postDelayed(carWifiLeave, CAR_WIFI_HOLD_MS);
+		ensureRunning(ctx, "car_wifi");
+	}
+
+	private void leaveCarWifi() {
+		mainHandler.removeCallbacks(carWifiLeave);
+		if (!carWifiHeld) return;
+		carWifiHeld = false;
+		recordDiagnostic("car_wifi", Map.of("state", "left"));
+		try {
+			carWifi.leave();
+		} catch (Throwable t) {
+			Log.e(t, "Cannot leave the car's Wi-Fi");
+		}
+	}
+
+	void setCarWifiForTest(CarWifi wifi) {
+		this.carWifi = wifi;
 	}
 
 	/** To the app's log too: after a drive it tells why the car had no sound or no second app. */
@@ -780,6 +887,8 @@ public class CarDisplayClient {
 				AdbRecoveryJob.schedule(ctx);
 				failedForWifi = true;
 				setState(State.FAILED);
+				// Only with no Wi-Fi at all: on a network where the user refused wireless debugging the refusal stands.
+				if (!AdbRecoveryJob.wifiCheck.test(ctx)) askCarWifi();
 				return;
 			}
 			startViaAdb(ctx, ServerCommand.buildForAdb(apkPath, appUid, versionCode, pkg));
@@ -909,6 +1018,9 @@ public class CarDisplayClient {
 
 		boolean start = AutoStartPolicy.shouldStart(carActive, rootState, autoStartPref, Build.VERSION.SDK_INT);
 		recordDiagnostic("car_session", Map.of("state", "started", "auto_start", start));
+		synchronized (this) {
+			carWifiTries = 0; // a new car, or the same one again: it may be asked for its Wi-Fi anew
+		}
 		if (start) ensureRunning(ctx, "car_session");
 	}
 
@@ -924,6 +1036,7 @@ public class CarDisplayClient {
 				// Only now are they true: creating the display can lower CAP_TRUSTED and CAP_FOCUS
 				int caps = srv.capabilities();
 				ownPowerGroup = (caps & ICarDisplayServer.CAP_OWN_POWER_GROUP) != 0;
+				secondDisplay = (caps & ICarDisplayServer.CAP_SECOND_DISPLAY) != 0;
 				saveCapabilities(caps);
 				recordDiagnostic("display_attach", Map.of("result", "ok", "epoch", serverEpoch));
 				recordChecks(caps);
@@ -1133,6 +1246,34 @@ public class CarDisplayClient {
 		}
 	}
 
+	/**
+	 * Locked phone: Gemini's lock screen overlay with its microphone tapped; blocks up to ~5 s, call off the UI
+	 * thread: 1 tapped, 0 no overlay or microphone, negative on failure (-1 no server).
+	 */
+	public int startGeminiOnLockScreen() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			int result = srv.startGeminiOnLockScreen();
+			if (result < 0) recordCallFailure("start_gemini_lock", "result_" + result);
+			return result;
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("start_gemini_lock", e);
+			return -1;
+		}
+	}
+
+	/** Whether Gemini's lock screen overlay is on the phone's screen: 1, 0, -1 unknown. Call off the UI thread. */
+	public int geminiOnLockScreen() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			return srv.geminiOnLockScreen();
+		} catch (RemoteException | RuntimeException e) {
+			return -1;
+		}
+	}
+
 	/** Closes Waze through the server (the car is gone); false without a server. Call off the UI thread. */
 	public boolean stopWaze() {
 		ICarDisplayServer srv = this.server;
@@ -1267,6 +1408,22 @@ public class CarDisplayClient {
 		}
 	}
 
+	/**
+	 * The phone's microphone for one sync measurement, recorded by the server (works on a locked
+	 * phone); null without a ready server, with an older one, or when refused. Close it to stop.
+	 */
+	@Nullable
+	public android.os.ParcelFileDescriptor startMicCapture(int sampleRate) {
+		ICarDisplayServer srv = this.server;
+		if ((srv == null) || (state() != State.READY)) return null;
+		try {
+			return srv.startMicCapture(sampleRate);
+		} catch (RemoteException | RuntimeException e) {
+			Log.w("CarDisplayServer.startMicCapture failed: ", e);
+			return null;
+		}
+	}
+
 	public void stopAudioCapture() {
 		ICarDisplayServer srv = this.server;
 		if (srv == null) return;
@@ -1274,6 +1431,105 @@ public class CarDisplayClient {
 			srv.stopAudioCapture();
 		} catch (RemoteException | RuntimeException e) {
 			Log.e(e, "CarDisplayServer.stopAudioCapture failed");
+		}
+	}
+
+	// ------------------------------------------------------------------ the second display (two apps side by side)
+
+	/**
+	 * A second display beside the car's side display, for a second phone app: its id, -1 if there is none (no side
+	 * display attached, no virtual device on this Android, an older server). Only where the car display has its own
+	 * power group: there the phone's lock doesn't hold the car's displays back.
+	 */
+	public int attachSecond(Surface s, int w, int h, int dpi) {
+		ICarDisplayServer srv = this.server;
+		if ((srv == null) || !secondDisplay) return -1;
+		try {
+			return srv.attachSecond(s, w, h, dpi);
+		} catch (RemoteException | RuntimeException e) {
+			// An older server without the method fails too: there is just no second app.
+			recordCallFailure("attach_second", e);
+			return -1;
+		}
+	}
+
+	public void setSecondSurface(@Nullable Surface s, int w, int h, int dpi) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return;
+		try {
+			srv.setSecondSurface(s, w, h, dpi);
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("set_second_surface", e);
+		}
+	}
+
+	/** A copy of the event is sent (the caller keeps its own, as with inject), in order on the touch thread. */
+	public void injectSecond(MotionEvent event) {
+		if ((event == null) || (this.server == null)) return;
+		MotionEvent e = MotionEvent.obtain(event);
+		try {
+			getSendExecutor().execute(() -> {
+				ICarDisplayServer srv = this.server;
+				try {
+					if (srv != null) srv.injectSecond(e);
+				} catch (RemoteException | RuntimeException ex) {
+					recordCallFailure("inject_second", ex);
+				} finally {
+					e.recycle();
+				}
+			});
+		} catch (RuntimeException ex) {
+			e.recycle();
+		}
+	}
+
+	public void injectSecondKey(int keyCode) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return;
+		try {
+			srv.injectSecondKey(keyCode);
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("inject_second_key", e);
+		}
+	}
+
+	public int launchSecond(ComponentName c, int intentFlags) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			int result = srv.launchSecond(c, intentFlags);
+			if (result != 0) recordCallFailure("launch_second", "exit_" + result);
+			return result;
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("launch_second", e);
+			return -1;
+		}
+	}
+
+	/** As sideTasksShown, for the second display: -1 when unknown. */
+	public int secondTasksShown() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return -1;
+		try {
+			int r = srv.secondTasksShown();
+			return (r <= 0) ? -1 : r - 1;
+		} catch (RemoteException | RuntimeException e) {
+			return -1;
+		}
+	}
+
+	/** The helper can give a second display (its virtual device, Android 16+): two apps side by side. */
+	public boolean hasSecondDisplay() {
+		return secondDisplay;
+	}
+
+	public void releaseSecond() {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return;
+		try {
+			srv.releaseSecond();
+		} catch (RemoteException | RuntimeException e) {
+			recordCallFailure("release_second", e);
 		}
 	}
 
@@ -1403,7 +1659,7 @@ public class CarDisplayClient {
 	private synchronized void setPhoneState(boolean asleep, boolean locked) {
 		if (ownPowerGroup) {
 			// The car screen has its own power: neither the phone sleeping nor its lock touches the car. The car
-			// screen replaces the phone's own, so its apps show without unlocking (Justas 2026-12-09).
+			// screen replaces the phone's own, so its apps show without unlocking (owner 2026-12-09).
 			asleep = false;
 			locked = false;
 		}
@@ -1546,6 +1802,7 @@ public class CarDisplayClient {
 		stopKeepingPhoneAwake();
 		flushTouchQueueDiagnosticsAndClear();
 		ownPowerGroup = false;
+		secondDisplay = false;
 		sessionUnlocked = false;
 		if (panelOff) {
 			restorePanelAndWake("release");
@@ -1619,6 +1876,7 @@ public class CarDisplayClient {
 		restorePanelOnReconnect = false;
 		stopKeepingPhoneAwake();
 		this.ownPowerGroup = false;
+		this.secondDisplay = false;
 		this.sessionUnlocked = false;
 		unlinkServerBinder();
 		this.server = null;
@@ -1628,6 +1886,22 @@ public class CarDisplayClient {
 		mainHandler.removeCallbacks(serverPingTimeout);
 		this.askingRunningServer = false;
 		this.pingUnanswered = false;
+		mainHandler.removeCallbacks(carWifiLeave);
+		mainHandler.removeCallbacks(carWifiRetry);
+		this.carWifi = new CarWifi() { // no car in a unit test
+			@Override
+			public boolean join(Consumer<Boolean> onResult) {
+				return false;
+			}
+
+			@Override
+			public void leave() {
+			}
+		};
+		this.carWifiAsking = false;
+		this.carWifiHeld = false;
+		this.carWifiTries = 0;
+		this.carWifiAskedMs = 0;
 		this.serverPing = c -> false; // tests that start over ADB expect the command at once; ping tests set their own
 		this.serverStop = c -> false;
 		this.state = State.IDLE;

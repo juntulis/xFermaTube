@@ -23,6 +23,8 @@ import kotlin.math.abs
  *    1:1 + margin — scaling by the declared panel would land every tap short of the far edge;
  *  - otherwise the declared panel, scaled into the visible area — correct whether the panel is
  *    smaller than the display (upscale) or larger (downscale);
+ *  - a panel that is the full frame on one axis and the visible area on the other, with margins on
+ *    both (Porsche Taycan): visible-area pixels on both axes;
  *  - plus a runtime guard: a coordinate past the declared panel proves the panel is too small, so
  *    that axis falls back to the visible area.
  *
@@ -56,9 +58,19 @@ class TouchMapper(
     private val visiblePixels = touchWidth > natW && touchHeight > natH &&
         aspectClose(touchWidth, touchHeight, natW, natH)
 
+    // Porsche Taycan PCM (2026-12-10): a 1920x1080 frame with margins on both axes (visible 1602x720)
+    // and a declared panel of 1920x720: the frame's width with the visible height. The height shows the
+    // unit counts visible pixels, and the user's calibration (x = 0.986 * raw + 177) proved the same
+    // for x; scaling x by 1602/1920 put every tap up to 265 px left of the finger. Only this exact
+    // shape: one axis the full frame, the other the visible area, margins on both.
+    private val frameWideX = visW == natW && visH == natH && touchWidth == layout.width && touchHeight == visH &&
+        layout.width > visW && layout.height > visH
+    private val frameWideY = visW == natW && visH == natH && touchHeight == layout.height && touchWidth == visW &&
+        layout.width > visW && layout.height > visH
+
     // The source extent each axis's coordinates are expressed in; may latch to the visible area.
-    private var srcX = if (visiblePixels) natW else if (touchWidth > 0) touchWidth else visW
-    private var srcY = if (visiblePixels) natH else if (touchHeight > 0) touchHeight else visH
+    private var srcX = if (visiblePixels || frameWideX) natW else if (touchWidth > 0) touchWidth else visW
+    private var srcY = if (visiblePixels || frameWideY) natH else if (touchHeight > 0) touchHeight else visH
 
     private var downTime = 0L
 

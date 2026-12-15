@@ -17,6 +17,7 @@ interface ICarDisplayServer {
     const int CAP_OWN_POWER_GROUP = 32;
     const int CAP_TASKS = 64;
     const int CAP_FOCUS = 128;
+    const int CAP_SECOND_DISPLAY = 256;
 
     int capabilities();
     int attach(in Surface s, int w, int h, int dpi, IBinder client);
@@ -62,7 +63,11 @@ interface ICarDisplayServer {
      * hears each one. Off again with false or on release.
      */
     void setNavRedirect(boolean enabled, @nullable INavRedirectListener listener);
-    /** The last startGeminiLive's counts (where Gemini's windows were, looks, result), never text from the screen. */
+    /**
+     * The last Gemini start's counts (where its windows were, looks, result) and, once Google Maps was seen, the
+     * navigation redirect's counts (opened, to Waze, failed, left in Maps). Never text from the screen, a place or
+     * a link.
+     */
     String lastGeminiTrace();
     /** The car is gone: Waze (the car's navigation, see IntentPolicy) is closed, true if it was. Nothing else. */
     boolean stopWaze();
@@ -77,4 +82,32 @@ interface ICarDisplayServer {
      * task list, or an older server without this method (its empty reply reads as 0). Never names an app.
      */
     int sideTasksShown();
+    /**
+     * Locked phone: Gemini's lock screen overlay (ASSIST, the screen woken first) and a tap on its microphone. 1 tapped,
+     * 0 no overlay or microphone (or an older server), negative failed. stopHiddenAssistant closes the overlay.
+     */
+    int startGeminiOnLockScreen();
+    /** Whether Gemini (its lock screen overlay) is on the phone's screen: 1, 0, -1 unknown (or an older server: 0). */
+    int geminiOnLockScreen();
+    /**
+     * The phone's microphone for one A/V sync measurement (the app's own is silenced while the phone is locked):
+     * a pipe of blocks as ShellMicCapture describes, null if refused (or an older server). Mono, 48000, 44100 or
+     * 16000 Hz. Ends when the app closes the pipe, and by itself after 25 s.
+     */
+    @nullable ParcelFileDescriptor startMicCapture(int sampleRate);
+    /**
+     * Two apps side by side: a second display beside the attached one, in the same virtual device (so only where the
+     * car display has its own power group, Android 16+). Its id, -1 if there is no car display, no virtual device,
+     * or an older server. It sleeps and wakes with the first one and goes with it.
+     */
+    int attachSecond(in Surface s, int w, int h, int dpi);
+    void setSecondSurface(in @nullable Surface s, int w, int h, int dpi);
+    void injectSecond(in MotionEvent e);
+    oneway void injectSecondKey(int keyCode);
+    /** Like launch, on the second display. */
+    int launchSecond(in ComponentName c, int intentFlags);
+    /** Like sideTasksShown, for the second display. */
+    int secondTasksShown();
+    /** Closes the second display's apps (so they don't land on the phone's screen) and removes the display. */
+    void releaseSecond();
 }

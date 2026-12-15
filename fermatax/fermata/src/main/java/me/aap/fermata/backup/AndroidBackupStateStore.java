@@ -22,8 +22,9 @@ public final class AndroidBackupStateStore implements BackupStateStore {
 			"__androidx_security_crypto_encrypted_prefs_key_keyset__";
 	private static final String VALUE_KEYSET =
 			"__androidx_security_crypto_encrypted_prefs_value_keyset__";
+	// "fermata_car_finder": Find Car is removed (XfCarFinderGone); an old backup must not bring the parking place back.
 	private static final Set<String> EXCLUDED_NORMAL_STORES = Set.of(
-			"image-cache", "diagnostics", SecurePreferenceStore.REGISTRY_PREFERENCES);
+			"image-cache", "diagnostics", "fermata_car_finder", SecurePreferenceStore.REGISTRY_PREFERENCES);
 	// Phone Apps state of this phone (AdbRecoveryJob, RootProbe, CarDisplayClient): never exported, and a restore keeps
 	// this phone's values. Another phone's wireless-debugging marker would rewrite a system setting here.
 	static final Set<String> DEVICE_ONLY_KEYS = Set.of(

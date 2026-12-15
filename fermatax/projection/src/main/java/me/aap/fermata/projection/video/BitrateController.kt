@@ -17,6 +17,11 @@ import kotlin.math.roundToInt
  * A congestion also sets a ceiling a step below the rate it happened at: climbing back to the same
  * rate only repeats it (on Wi-Fi it looped every few minutes: up to 8 Mb/s, congestion, drop, up
  * again). The ceiling rises a step only after [CEILING_RELAX_MS] without a congestion.
+ *
+ * One stall is one congestion, however often it is reported while it lasts (the backlog drop, then the
+ * stalled link every tick): it ends with the first clean tick. Counted per report, an 8 s stall alone took
+ * 3.5 Mb/s to the floor, and the ceiling ended below the rate just applied, which blocked the way back up
+ * for ten minutes (station 2026-12-10 and 12-11: 3500, 2450, 1715, 1500 kb/s and no step up).
  */
 class BitrateController(
     val start: Int,
@@ -29,6 +34,14 @@ class BitrateController(
      */
     private val apply: (Int) -> Boolean = { true },
 ) {
+    /**
+     * Step down already on the first congestion, by the smaller [DOWN_FIRST]. Wi-Fi (Taycan, 2026-12-10): single
+     * 2.5 s stalls came every minute or two, never two within [REPEAT_WINDOW_MS], so the rate stayed at the
+     * start and kept stalling.
+     */
+    var stepOnFirst = false
+    /** The thermal status from which the rate is capped: [THERMAL_SEVERE], or [THERMAL_MODERATE] on Wi-Fi. */
+    var hotStatus: Int = THERMAL_SEVERE
     @Volatile var current = start
         private set
     /** The highest rate allowed now: [start], or less while the phone is hot. */
@@ -40,16 +53,33 @@ class BitrateController(
     /** The highest rate the link has carried without a congestion: see the class comment. */
     private var ceiling = start
     private var ceilingSinceMs = nowMs
+    /** A stall is going on: further reports of it are not new congestions. */
+    private var stalled = false
+    private var stallSinceMs = NEVER
+    private var steppedInStall = false
 
     /** The channel dropped its backlog (and asks for a key frame): call before requesting it. */
     @Synchronized
     fun onCongestion(nowMs: Long): Int? {
+        cleanSinceMs = nowMs
+        ceilingSinceMs = nowMs
+        if (stalled) {
+            // A stall that lasts gets its one step, if its beginning gave none.
+            if (steppedInStall || nowMs - stallSinceMs < LONG_STALL_MS) return null
+            return stepDown(nowMs, DOWN)?.also { steppedInStall = true }
+        }
+        stalled = true
+        stallSinceMs = nowMs
         val repeated = nowMs - lastCongestionMs <= REPEAT_WINDOW_MS
         lastCongestionMs = nowMs
-        cleanSinceMs = nowMs
         ceiling = minOf(ceiling, maxOf(floor, (current * CEILING).roundToInt()))
-        ceilingSinceMs = nowMs
-        return if (repeated) stepDown(nowMs) else null
+        val wanted = repeated || stepOnFirst
+        val stepped = if (repeated) stepDown(nowMs, DOWN) else if (stepOnFirst) stepDown(nowMs, DOWN_FIRST) else null
+        // A step the cooldown refused came right after another: the ceiling stays at the rate just applied,
+        // not a step under it, which only blocked the way back up.
+        if (wanted && stepped == null) ceiling = maxOf(ceiling, current)
+        steppedInStall = stepped != null
+        return stepped
     }
 
     /**
@@ -64,9 +94,10 @@ class BitrateController(
             cleanSinceMs = nowMs
             if (++slowTicks < SLOW_TICKS) return null
             slowTicks = 0
-            return stepDown(nowMs)
+            return stepDown(nowMs, DOWN)
         }
         slowTicks = 0
+        stalled = false
         if (ceiling < start && nowMs - ceilingSinceMs >= CEILING_RELAX_MS) {
             ceiling = minOf(start, (ceiling * UP).roundToInt())
             ceilingSinceMs = nowMs
@@ -80,15 +111,15 @@ class BitrateController(
     /** Thermal status (PowerManager.THERMAL_STATUS_*): from SEVERE on, the rate is capped. */
     @Synchronized
     fun onThermal(status: Int, nowMs: Long): Int? {
-        val hot = status >= THERMAL_SEVERE
+        val hot = status >= hotStatus
         cap = if (hot) maxOf(floor, (start * HOT_CAP).roundToInt()) else start
         // Cooled down: back up by the usual clean-stretch steps, not at once.
         return if (current > cap) change(cap, nowMs) else null
     }
 
-    private fun stepDown(nowMs: Long): Int? {
+    private fun stepDown(nowMs: Long, factor: Double): Int? {
         if (nowMs - lastChangeMs < DOWN_COOLDOWN_MS) return null
-        return change(minOf(cap, maxOf(floor, (current * DOWN).roundToInt())), nowMs)
+        return change(minOf(cap, maxOf(floor, (current * factor).roundToInt())), nowMs)
     }
 
     /** The applied rate, or null: no change, or the encoder refused it (state unchanged). */
@@ -112,17 +143,31 @@ class BitrateController(
         const val DOWN_COOLDOWN_MS = 4_000L
         /** Clean time before each step back up. */
         const val RECOVER_AFTER_MS = 20_000L
+        /** A stall reported for this long steps down once even if its first report did not. */
+        const val LONG_STALL_MS = 4_000L
         const val DOWN = 0.7
+        /** The step for a first congestion with [stepOnFirst]: one stall says little about the rate. */
+        const val DOWN_FIRST = 0.85
         const val UP = 1.15
         /** The ceiling after a congestion: this share of the rate it happened at. */
         const val CEILING = 0.85
         /** Congestion-free time before the ceiling rises a step. */
-        const val CEILING_RELAX_MS = 300_000L
+        const val CEILING_RELAX_MS = 60_000L
         /** Share of the start rate allowed while the phone is hot. */
         const val HOT_CAP = 0.6
         /** PowerManager.THERMAL_STATUS_SEVERE. */
         const val THERMAL_SEVERE = 3
+        /** PowerManager.THERMAL_STATUS_MODERATE. */
+        const val THERMAL_MODERATE = 2
         private const val NEVER = Long.MIN_VALUE / 4
+        /**
+         * The lowest rate on Wi-Fi (constant bitrate, 1080p). Below about 2.5 Mb/s the encoder (c2.qti.avc) keeps
+         * its budget by skipping frames: station 2026-12-11, a 30 fps video reached the head unit at 23 fps with
+         * 2975 kb/s, 19 at 2149 and 11 to 18 at 1500, a picture that stutters all the time.
+         */
+        const val WIFI_FLOOR = 2_500_000
+
+        fun wifiFloorFor(start: Int) = minOf(start, maxOf(WIFI_FLOOR, floorFor(start)))
 
         /** 40 % of the start, at least 1.5 Mb/s (UI text stays readable), never above the start. */
         fun floorFor(start: Int) = minOf(start, maxOf(1_500_000, (start * 0.4).roundToInt()))

@@ -135,6 +135,16 @@ public class PhoneDimActivityTest {
 		@Override public boolean stopWaze() { return false; }
 		@Override public void setAssistantApps(boolean enabled, IAssistantAppListener listener) {}
 		@Override public int sideTasksShown() { return 0; }
+		@Override public int startGeminiOnLockScreen() { return 0; }
+		@Override public int geminiOnLockScreen() { return 0; }
+		@Override public android.os.ParcelFileDescriptor startMicCapture(int sampleRate) { return null; }
+		@Override public int attachSecond(android.view.Surface s, int w, int h, int dpi) { return -1; }
+		@Override public void setSecondSurface(android.view.Surface s, int w, int h, int dpi) {}
+		@Override public void injectSecond(android.view.MotionEvent e) {}
+		@Override public void injectSecondKey(int keyCode) {}
+		@Override public int launchSecond(android.content.ComponentName c, int intentFlags) { return -1; }
+		@Override public int secondTasksShown() { return 0; }
+		@Override public void releaseSecond() {}
 		@Override public void stopHiddenAssistant() {}
 		@Override public void setNavRedirect(boolean enabled, INavRedirectListener listener) {}
 		@Override public void setDisplayAwake(boolean awake) {}

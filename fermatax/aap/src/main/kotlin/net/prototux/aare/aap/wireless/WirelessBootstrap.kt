@@ -129,6 +129,13 @@ class WirelessBootstrap(
          * [Options.holdLink]), so hand the connect off to another thread or return promptly.
          */
         fun onReady(ip: String, port: Int)
+
+        /**
+         * After [sessionEnded]: the head unit's AAP server is at [ip]:[port] again (its own
+         * WifiStartRequest, or its answer to ours after [askAgain]), and it was told so: open a new
+         * TCP connection. Called on the [run] thread; return promptly.
+         */
+        fun onStartAgain(ip: String, port: Int) {}
     }
 
     /** A data class so a caller can [copy] it for one attempt (see [isDongle]). */
@@ -205,11 +212,13 @@ class WirelessBootstrap(
         private set
 
     /** The head unit's AAP server, from its WifiStartRequest or from its answer to ours ([phoneStarted]). */
-    private class Endpoint(val ip: String, val port: Int, val phoneStarted: Boolean)
+    private class Endpoint(val ip: String, val port: Int, val phoneStarted: Boolean, val hasPort: Boolean = true)
 
     private sealed class Inbound {
         class Message(val frame: WppFrame) : Inbound()
         class End(val error: Throwable?) : Inbound()
+        /** [askAgain] was called. */
+        object Ask : Inbound()
     }
 
     private val inbox = LinkedBlockingQueue<Inbound>()
@@ -228,6 +237,14 @@ class WirelessBootstrap(
     private var sessionUp = false
     /** The head unit restarted its setup before [sessionUp] (see [restartsSetup]). */
     private var setupRestarted = false
+    /** The phone's session ended and the link is held for the next one ([sessionEnded]); guarded by [sessionLock]. */
+    private var sessionOver = false
+    /** Counts [sessionEnded] calls (guarded by [sessionLock]): which ended session a new start is for. */
+    private var endings = 0
+    /** How long [askAgain] waits for the head unit's own WifiStartRequest. */
+    @Volatile private var askDelayMs = 0L
+    /** The network we joined, for the answers of a later session ([startAgain]). */
+    @Volatile private var joined: JoinResult.Joined? = null
     /** WPP version (major, minor) from the head unit's WifiVersionRequest; null before one (or if unparsable). */
     @Volatile private var headUnitVersion: Pair<Int, Int>? = null
 
@@ -245,6 +262,7 @@ class WirelessBootstrap(
             val (endpoint, credentials) = negotiate()
             state = State.JOINING
             val joined = join(credentials)
+            this.joined = joined
             val ip = endpoint.ip.trim().takeUnless { it.isEmpty() || it == "0.0.0.0" } ?: joined.gateway
             if (ip.isNullOrEmpty()) {
                 sendConnectionStatus(WppStatus.INVALID_HOST)
@@ -281,9 +299,39 @@ class WirelessBootstrap(
      * connection then goes to a setup the head unit has left, and the caller should drop it.
      */
     fun sessionConnected(): Boolean = synchronized(sessionLock) {
-        if (!setupRestarted) sessionUp = true
+        if (!setupRestarted) {
+            sessionUp = true
+            sessionOver = false
+        }
         sessionUp
     }
+
+    /**
+     * The phone's AAP session over TCP ended, but the RFCOMM link is kept: a car takes a closed link
+     * for a phone that left and drops its Bluetooth, calls included (Taycan, 2026-12-10). From now on
+     * the head unit's WifiStartRequest goes to [Listener.onStartAgain] instead of being ignored. A new
+     * [sessionConnected] ends this.
+     */
+    fun sessionEnded() {
+        synchronized(sessionLock) {
+            sessionUp = false
+            sessionOver = true
+            endings++
+        }
+    }
+
+    /**
+     * After [sessionEnded], once the phone wants a new session: a WifiStartRequest the head unit sent
+     * during the last one goes to [Listener.onStartAgain] now; without one, send our own if the head
+     * unit has sent none [delayMs] from now, and ask again as [negotiate] does while it answers "not yet".
+     */
+    fun askAgain(delayMs: Long) {
+        askDelayMs = delayMs
+        inbox.offer(Inbound.Ask)
+    }
+
+    /** The number of the ended session while the link is held after it ([sessionEnded]), else null. */
+    private fun sessionEnding(): Int? = synchronized(sessionLock) { if (sessionOver) endings else null }
 
     /** Ends the bootstrap or the held link: closes both streams, which unblocks [run]. Idempotent. */
     fun close() {
@@ -351,6 +399,7 @@ class WirelessBootstrap(
                     cause = event.error,
                 )
                 is Inbound.Message -> event.frame
+                Inbound.Ask -> continue
             }
             if (!heardFromHeadUnit) {
                 heardFromHeadUnit = true
@@ -585,22 +634,124 @@ class WirelessBootstrap(
 
     /** Holds the link to the AAP server at [port] (on the head unit's network) until it ends. */
     private fun hold(port: Int) {
+        var serverPort = port
+        // A WifiStartRequest the head unit sent during the session: where it waits if the session drops.
+        var pending: Endpoint? = null
+        // Our own WifiStartRequest after the session ([askAgain]): when it is due, and when the first went out.
+        var askAt = Long.MAX_VALUE
+        var askFirst = 0L
+        // The ended session ([sessionEnding]) a new start went to the listener for: no more asking for it.
+        var startedFor: Int? = null
+        fun startFor(ending: Int, e: Endpoint) {
+            askAt = Long.MAX_VALUE; askFirst = 0L
+            serverPort = e.port
+            if (startAgain(e)) startedFor = ending
+        }
         while (true) {
-            when (val event = inbox.take()) {
+            val event = if (askAt == Long.MAX_VALUE) inbox.take()
+                else inbox.poll(maxOf(0, askAt - now()), TimeUnit.MILLISECONDS)
+            if (event == null) {
+                askAt = Long.MAX_VALUE
+                val ending = sessionEnding()
+                if (ending == null || ending == startedFor) continue
+                if (askFirst == 0L) askFirst = now()
+                log.i("wireless: no WifiStartRequest from the head unit after the session, sending ours")
+                sendQuietly(WppMessageId.START_REQUEST, ByteArray(0))
+                continue
+            }
+            val ending = sessionEnding()
+            val over = ending != null
+            when (event) {
                 is Inbound.End -> {
                     if (!closed.get()) log.i("wireless: head unit closed the Bluetooth link" + (event.error?.let { " ($it)" } ?: ""))
                     return
                 }
-                is Inbound.Message -> when {
-                    event.frame.id == WppMessageId.INFO_RESPONSE -> log.d("wireless: late ${event.frame}")
-                    restartsSetup(event.frame, port) -> {
-                        log.w("wireless: the head unit sent ${WppMessageId.name(event.frame.id)} again before the TCP connection was up")
-                        throw WirelessBootstrapException(SETUP_RESTARTED, WppStatus.WIFI_NETWORK_UNAVAILABLE, setupRestarted = true)
+                Inbound.Ask -> {
+                    val p = pending
+                    if (ending == null || ending == startedFor) {
+                        // A new session connected in between, or the head unit's request came first: nothing to ask for.
+                    } else if (p != null) {
+                        pending = null
+                        log.i("wireless: the head unit asked for a new session during the last one, starting it")
+                        startFor(ending, p)
+                    } else if (askFirst == 0L && askAt == Long.MAX_VALUE) {
+                        askAt = now() + askDelayMs
                     }
-                    else -> onOtherMessage(event.frame)
+                }
+                is Inbound.Message -> {
+                    val frame = event.frame
+                    when {
+                        frame.id == WppMessageId.INFO_RESPONSE -> log.d("wireless: late $frame")
+                        over && frame.id == WppMessageId.VERSION_REQUEST -> {
+                            log.i("wireless: the head unit starts its setup over on the held link")
+                            answerVersionRequest(frame.payload)
+                        }
+                        ending != null && frame.id == WppMessageId.START_REQUEST -> {
+                            val r = runCatching { WifiStartRequest.parseFrom(frame.payload) }.getOrNull()
+                            if (r == null) {
+                                log.w("wireless: unparsable WifiStartRequest after the session")
+                            } else {
+                                log.i("wireless: head unit AAP server ${r.ipAddress}:${r.port} again" +
+                                    if (r.hasReason()) " (reason ${r.reason})" else "")
+                                // Again for a start already handed out: the listener keeps the first one.
+                                startFor(ending, Endpoint(r.ipAddress, r.port, phoneStarted = false, hasPort = r.hasPort()))
+                            }
+                        }
+                        ending != null && frame.id == WppMessageId.START_RESPONSE && askFirst != 0L -> {
+                            val r = runCatching { WifiStartResponse.parseFrom(frame.payload) }.getOrNull()
+                            when (val status = r?.status?.number) {
+                                WppStatus.SUCCESS -> {
+                                    log.i("wireless: head unit accepted our WifiStartRequest again, AAP server ${r.ipAddress}:${r.port}")
+                                    startFor(ending, Endpoint(r.ipAddress, r.port, phoneStarted = true, hasPort = r.hasPort()))
+                                }
+                                WppStatus.WIFI_NOT_YET_STARTED, WppStatus.PROJECTION_ALREADY_STARTED ->
+                                    // The limit holds for when the next request would go out.
+                                    if (now() + options.phoneStartRetryMs - askFirst <= options.phoneStartRetryLimitMs) {
+                                        log.i("wireless: head unit answered our WifiStartRequest with status $status, asking again")
+                                        askAt = now() + options.phoneStartRetryMs
+                                    } else {
+                                        log.w("wireless: head unit still answers our WifiStartRequest with status $status, no longer asking")
+                                    }
+                                else -> log.w("wireless: head unit answered our WifiStartRequest with status $status")
+                            }
+                        }
+                        restartsSetup(frame, serverPort) -> {
+                            log.w("wireless: the head unit sent ${WppMessageId.name(frame.id)} again before the TCP connection was up")
+                            throw WirelessBootstrapException(SETUP_RESTARTED, WppStatus.WIFI_NETWORK_UNAVAILABLE, setupRestarted = true)
+                        }
+                        frame.id == WppMessageId.START_REQUEST -> {
+                            val r = runCatching { WifiStartRequest.parseFrom(frame.payload) }.getOrNull()
+                            if (r != null) pending = Endpoint(r.ipAddress, r.port, phoneStarted = false, hasPort = r.hasPort())
+                            log.w("wireless: ignoring WifiStartRequest during the session (kept in case the session drops)")
+                        }
+                        else -> onOtherMessage(frame)
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * After [sessionEnded]: tells the head unit we are (still) on its network and hands [e] to the
+     * listener, answering as the first start did ([negotiate], [run]). A bad endpoint is refused like
+     * there, but the link stays: false then.
+     */
+    private fun startAgain(e: Endpoint): Boolean {
+        val j = joined
+        val ip = e.ip.trim().takeUnless { it.isEmpty() || it == "0.0.0.0" } ?: j?.gateway
+        val badPort = !(e.port in 0..65535 && (e.hasPort || !headUnitAtLeast(4, 5)))
+        if (ip.isNullOrEmpty() || badPort) {
+            log.w("wireless: unusable AAP server for the new session (" +
+                (if (badPort) "port ${e.port}" else "no IP address and the network has no gateway") + ")")
+            sendConnectionStatus(WppStatus.INVALID_HOST)
+            return false
+        }
+        if (!e.phoneStarted) {
+            sendQuietly(WppMessageId.START_RESPONSE, startResponse(if (adapterOrder) null else j?.localAddress, WppStatus.SUCCESS))
+        }
+        sendConnectionStatus(WppStatus.SUCCESS)
+        listener.onStartAgain(ip, e.port)
+        return true
     }
 
     /**
@@ -617,6 +768,8 @@ class WirelessBootstrap(
         }
         if (!newSetup) return false
         return synchronized(sessionLock) {
+            // Ended just now (after hold() read the state): a start request then waits for the next session.
+            if (sessionOver) return false
             if (!sessionUp) setupRestarted = true
             setupRestarted
         }

@@ -38,7 +38,30 @@ public interface XfProjHost {
 	/** Menu / Back opacity in % while untouched: one of {@link #MENU_RAIL_ALPHAS} (100 = always solid). */
 	String PREF_MENU_RAIL_ALPHA = "menu_rail_alpha";
 	int[] MENU_RAIL_ALPHAS = {15, 25, 50, 100};
-	int DEFAULT_MENU_RAIL_ALPHA = 25;
+	int DEFAULT_MENU_RAIL_ALPHA = 50;
+	/**
+	 * How Menu and Back look: "rail" (default: two buttons on the edge) or "island" (one floating pill at the
+	 * top corner of that edge: Back · the sync delay · Menu; Back held goes to the dashboard).
+	 */
+	String PREF_MENU_STYLE = "menu_style";
+	String MENU_STYLE_RAIL = "rail", MENU_STYLE_ISLAND = "island";
+
+	static boolean menuIsland(@Nullable SharedPreferences prefs) {
+		return (prefs != null) && !XfProjRail.on(prefs) && MENU_STYLE_ISLAND.equals(prefs.getString(PREF_MENU_STYLE, MENU_STYLE_RAIL));
+	}
+
+	/**
+	 * Where the menu island is now, in window coordinates (what the dashboard's header keeps clear of), or
+	 * null with the side rail.
+	 */
+	@Nullable
+	default android.graphics.Rect menuIslandRect() {
+		return null;
+	}
+
+	/** The menu island was laid out (moved, resized, turned on or off): the dashboard keeps clear of it. */
+	default void menuIslandMoved() {
+	}
 
 	/** The size setting, clamped to the offered range. */
 	static int railScale(SharedPreferences prefs) {
@@ -182,6 +205,32 @@ public interface XfProjHost {
 
 	/** The call ended: the side gets back what it showed before the call. */
 	void callScreenEnded();
+
+	/**
+	 * A phone app on that side of the screen whatever is there now: in place of the side app when that is its
+	 * side, else beside it as a second app (where the phone can show two), else as the side app on that side.
+	 */
+	default void openAppAt(@NonNull String pkg, int side) {
+		openSideApp(pkg, side);
+	}
+
+	/** A phone app over the whole screen. */
+	default void openAppFull(@NonNull String pkg) {
+		openSideApp(pkg, SIDE_DEFAULT);
+	}
+
+	/** The new side menu folded or unfolded: the home screen keeps clear of it. */
+	default void railInsetChanged() {
+	}
+
+	/** + the app's key: where it opened last ("l", "r", "f"); a touch in the app list opens it there again. */
+	String PREF_APP_PLACE = "app_place:";
+	/** + the app's key: its window's share of the width (float), from the question's choice or a dragged divider. */
+	String PREF_APP_SHARE = "app_share:";
+
+	/** Our side's share of the width, with the split open. */
+	default void setOurShare(float share) {
+	}
 
 	/** The package shown on the side, or null. */
 	@Nullable

@@ -75,6 +75,22 @@ public class ServerCommandTest {
 	}
 
 	/**
+	 * The server of a replaced APK starts its successor itself (no Wi-Fi in the car for the app to do it): the same
+	 * launch line as over ADB, persistent, marked as respawned, and backgrounded so the launching sh ends at once.
+	 */
+	@Test
+	public void theReplacedServerStartsItsSuccessorDetached() {
+		String adb = ServerCommand.buildForAdb("/data/app/~~n/pkg-2/base.apk", 10150, 21001, "pkg");
+		String cmd = ServerCommand.buildForRespawn("/data/app/~~n/pkg-2/base.apk", 10150, 21001, "pkg");
+		assertEquals("CLASSPATH='/data/app/~~n/pkg-2/base.apk' nohup app_process / me.app.fermatax.auto.carapps.server.Main"
+				+ " 10150 21001 pkg persist respawn >/dev/null 2>&1 </dev/null &", cmd);
+		String launch = adb.substring(0, adb.indexOf(" >/dev/null"));
+		assertTrue("one source of the launch line", cmd.startsWith(launch + " respawn "));
+		assertTrue(ServerCommand.buildForRespawn("/data/app/foo'bar/base.apk", 10150, 21001, "pkg")
+				.startsWith("CLASSPATH='/data/app/foo'\\''bar/base.apk' "));
+	}
+
+	/**
 	 * Measured on wireless ADB: a server backgrounded with & dies with the shell command; the foreground one survives.
 	 * The session is a PTY whose hangup sends SIGHUP to it, so it runs under nohup (still in the foreground).
 	 */

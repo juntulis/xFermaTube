@@ -26,18 +26,14 @@ public class AutoShutdownSequenceTest {
 	}
 
 	@Test
-	public void carDisplayStepPrecedesMirrorDisplayInShutdownSequence() {
+	public void stepsRunInDeclaredOrder() {
 		List<String> executed = new ArrayList<>();
 		AutoShutdownSequence.run(
 				new AutoShutdownSequence.Step("media", () -> executed.add("media")),
-				new AutoShutdownSequence.Step("mirror_surface", () -> executed.add("mirror_surface")),
 				new AutoShutdownSequence.Step("car_display", () -> executed.add("car_display")),
-				new AutoShutdownSequence.Step("mirror_display", () -> executed.add("mirror_display")),
-				new AutoShutdownSequence.Step("projection_service", () -> executed.add("projection_service")));
+				new AutoShutdownSequence.Step("addons", () -> executed.add("addons")),
+				new AutoShutdownSequence.Step("media_service", () -> executed.add("media_service")));
 
-		assertEquals(List.of("media", "mirror_surface", "car_display", "mirror_display", "projection_service"), executed);
-		int carDisplayIdx = executed.indexOf("car_display");
-		int mirrorDisplayIdx = executed.indexOf("mirror_display");
-		assertTrue(carDisplayIdx >= 0 && mirrorDisplayIdx >= 0 && carDisplayIdx < mirrorDisplayIdx);
+		assertEquals(List.of("media", "car_display", "addons", "media_service"), executed);
 	}
 }

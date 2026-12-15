@@ -125,7 +125,7 @@ final class ShellAudioCapture {
 	}
 
 	/** Says "the shell", so the recording is attributed to the uid that may capture the phone's output. */
-	private static final class ShellContext extends ContextWrapper {
+	static final class ShellContext extends ContextWrapper {
 		ShellContext(Context base) {
 			super(base);
 		}

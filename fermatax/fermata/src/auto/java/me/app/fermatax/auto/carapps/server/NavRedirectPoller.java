@@ -14,8 +14,10 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 
 import java.lang.reflect.Field;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
@@ -27,8 +29,9 @@ import me.app.fermatax.auto.carapps.INavRedirectListener;
  * Looks at the running tasks once a second for what the voice assistant opened, while either part is on:
  * <ul>
  * <li>Navigation redirect: the assistant's Google Maps navigation goes to Waze on the side display instead
- * (NavRedirect). Each Maps task is looked at once: one open before enabling, or one the user opened, is never touched
- * later.</li>
+ * (NavRedirect). Each Maps task is looked at once per link it was started with: one open before enabling, or one the
+ * user opened, is not touched later, unless it is started again with another link (Maps was already open when the
+ * assistant sent its navigation there).</li>
  * <li>Assistant apps: an app the assistant opened on the hidden assistant display or the phone's screen moves to the
  * side display (AssistantLaunch), at most one per assistant start ({@link #armApps()}).</li>
  * </ul>
@@ -54,7 +57,9 @@ final class NavRedirectPoller {
 	private volatile boolean navOn;
 	private volatile IAssistantAppListener appListener;
 	private volatile boolean appsOn;
-	private int redirects;
+	private volatile int redirects;
+	/** For trace(): Maps tasks (or new links in one) looked at, and why they stayed in Maps. The poller thread writes. */
+	private volatile int navLooked, navFailed, navNotNavigation, navNotAssistant;
 
 	/** Assistant apps, guarded by appLock: the poller thread and stopHiddenAssistant's binder thread look. */
 	private final Object appLock = new Object();
@@ -69,8 +74,8 @@ final class NavRedirectPoller {
 	private static final class Run {
 		final HandlerThread thread;
 		final Handler handler;
-		/** Maps tasks looked at (poller thread only); null while the redirect is off. */
-		Set<Integer> navSeen;
+		/** Maps tasks looked at, each with its link's hash then (poller thread only); null while the redirect is off. */
+		Map<Integer, Integer> navSeen;
 
 		Run(HandlerThread thread) {
 			this.thread = thread;
@@ -206,9 +211,9 @@ final class NavRedirectPoller {
 
 	private void seedNav(Run r) {
 		if (!navOn || r.navSeen != null) return;
-		Set<Integer> seen = new HashSet<>();
+		Map<Integer, Integer> seen = new HashMap<>();
 		for (ActivityManager.RunningTaskInfo t : Hidden.getAllTasks()) {
-			if (isMaps(t)) seen.add(t.taskId);
+			if (isMaps(t)) seen.put(t.taskId, linkHash(dataOf(t)));
 		}
 		r.navSeen = seen;
 	}
@@ -229,16 +234,53 @@ final class NavRedirectPoller {
 
 	// ------------------------------------------------------------ navigation redirect
 
-	private void scanNav(Set<Integer> seen) {
+	private void scanNav(Map<Integer, Integer> seen) {
 		List<ActivityManager.RunningTaskInfo> tasks = Hidden.getAllTasks();
 		for (ActivityManager.RunningTaskInfo t : tasks) {
-			if (!isMaps(t) || seen.contains(t.taskId)) continue;
+			if (!isMaps(t)) continue;
+			String data = dataOf(t);
+			if (!isNewLink(seen.get(t.taskId), data)) continue;
 			if (seen.size() >= MAX_SEEN) seen.clear();
-			seen.add(t.taskId);
-			String data = (t.baseIntent == null) ? null : t.baseIntent.getDataString();
-			if (!NavRedirect.shouldRedirect(data, assistantRecent.getAsBoolean())) continue;
-			redirect(NavRedirect.parse(data));
+			seen.put(t.taskId, linkHash(data));
+			navLooked++;
+			if (NavRedirect.parse(data) == null) {
+				navNotNavigation++;
+			} else if (!NavRedirect.shouldRedirect(data, assistantRecent.getAsBoolean())) {
+				navNotAssistant++;
+				Log.i(TAG, "nav redirect: Maps navigation not the assistant's, left in Maps");
+			} else {
+				redirect(NavRedirect.parse(data));
+			}
 		}
+	}
+
+	/** The link a task was started with (its base intent's data), null if none. */
+	@Nullable
+	private static String dataOf(ActivityManager.RunningTaskInfo t) {
+		return (t.baseIntent == null) ? null : t.baseIntent.getDataString();
+	}
+
+	static int linkHash(@Nullable String data) {
+		return (data == null) ? 0 : data.hashCode();
+	}
+
+	/**
+	 * A Maps task is looked at when it is new (seenHash null), and again only when it was started anew with
+	 * another link: Maps open in the background takes the assistant's navigation in its old task.
+	 */
+	static boolean isNewLink(@Nullable Integer seenHash, @Nullable String data) {
+		return (seenHash == null) || (seenHash != linkHash(data));
+	}
+
+	/**
+	 * What the redirect saw since the server started, for the app's log; "" before any Maps task. Counts only,
+	 * never a place or a link.
+	 */
+	String trace() {
+		int looked = navLooked;
+		if (looked == 0) return "";
+		return "maps opened " + looked + ", to waze " + redirects + ", failed " + navFailed + ", not navigation "
+				+ navNotNavigation + ", not the assistant's " + navNotAssistant;
 	}
 
 	private void redirect(NavRedirect.Target target) {
@@ -252,6 +294,7 @@ final class NavRedirectPoller {
 			if (ok) run(new String[]{"am", "force-stop", NavRedirect.MAPS_PACKAGE});
 		}
 		if (ok) redirects++;
+		else navFailed++;
 		Log.i(TAG, (ok ? "nav redirect ok" : "nav redirect failed") + ", count " + redirects);
 		INavRedirectListener l = listener;
 		if (l != null) {

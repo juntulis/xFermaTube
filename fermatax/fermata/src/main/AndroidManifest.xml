@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- xFermaTube (YouTube only): the FermataX features behind these permissions are not reachable
-         (speedometer/trip, car finder, weather, local files, mirror, car apps over ADB, TV channels),
+         (speedometer/trip, weather, local files, mirror, car apps over ADB, TV channels),
          so they are not requested. The code checks each permission before use. tools:node="remove"
          also drops copies merged in from libraries and feature modules. -->
     <uses-permission
@@ -25,7 +25,7 @@
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
         tools:node="remove" />
-    <!-- Only the approximate location, for the weather on the projection dashboard (Justas 2026-12-09).
+    <!-- Only the approximate location, for the weather on the projection dashboard (owner 2026-12-09).
          The car screen runs while the phone shows something else, so it needs "Allow all the time". -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -57,6 +57,9 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         tools:node="remove" />
+    <!-- The car menu writes the mobile network's kind (5G, 4G) beside the signal: a normal permission
+         of Android 13+, nothing is asked of the user and no number or identity is readable with it. -->
+    <uses-permission android:name="android.permission.READ_BASIC_PHONE_STATE" />
 
     <permission
         android:name="${applicationId}.permission.WRITE_FERMATA_CONTENT"
@@ -364,16 +367,6 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/diagnostics_file_paths" />
-        </provider>
-
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.FileProvider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/car_finder_file_paths" />
         </provider>
     </application>
 

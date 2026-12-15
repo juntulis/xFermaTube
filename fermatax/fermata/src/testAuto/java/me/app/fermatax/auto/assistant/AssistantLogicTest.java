@@ -2,7 +2,6 @@ package me.app.fermatax.auto.assistant;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
@@ -19,7 +18,7 @@ import java.util.Map;
 import me.app.fermatax.auto.assistant.AssistantController.Card;
 import me.app.fermatax.auto.assistant.AssistantController.State;
 
-/** The voice key, the assistant's state machine and the Waze link: no Android needed. */
+/** The voice key and the assistant's state machine: no Android needed. */
 public class AssistantLogicTest {
 	// ------------------------------------------------------------ VoiceKeyGate
 
@@ -51,21 +50,6 @@ public class AssistantLogicTest {
 		assertEquals(VoiceKeyGate.LONG, g.onKey(false, true));
 	}
 
-	// ------------------------------------------------------------ WazeUri
-
-	@Test
-	public void wazeUri() {
-		assertEquals("waze://?q=Laisv%C4%97s%20al.%2010%2C%20Kaunas&navigate=yes",
-				WazeUri.navigate("  Laisvės al. 10, Kaunas "));
-		assertEquals("waze://?q=a%20b&navigate=yes", WazeUri.navigate("a\nb"));
-		assertEquals("waze://?q=%26navigate%3Dno&navigate=yes", WazeUri.navigate("&navigate=no"));
-		assertNull(WazeUri.navigate("   "));
-		assertNull(WazeUri.navigate(null));
-		String longOne = WazeUri.navigate("ą".repeat(500));
-		assertTrue(longOne.length() < 600);
-		assertFalse(longOne.contains(" "));
-	}
-
 	// ------------------------------------------------------------ AssistantChoice
 
 	@Test
@@ -93,27 +77,16 @@ public class AssistantLogicTest {
 		c.onVoiceKey(true);
 		assertEquals(State.STARTING, c.state());
 		assertEquals(Card.STARTING, env.card);
-		assertEquals(1, env.geminiStarts);
+		assertEquals(1, env.lockedStarts);
 		c.onGeminiStarted(1);
-		c.onLiveChanged(true);
 		assertEquals(State.LISTENING, c.state());
 		assertEquals(Card.LISTENING, env.card);
-		// A second press while listening stops it, ending Live.
+		// A second press while listening stops it.
 		c.onVoiceKey(false);
 		assertEquals(State.IDLE, c.state());
 		assertEquals(Card.HIDDEN, env.card);
 		assertEquals(List.of(true), env.stops);
 		assertTrue(env.timers.isEmpty());
-	}
-
-	@Test
-	public void liveEndedElsewhereClosesHiddenGemini() {
-		c.onVoiceKey(false);
-		c.onLiveChanged(true);
-		c.onLiveChanged(false);
-		assertEquals(State.IDLE, c.state());
-		assertEquals(Card.HIDDEN, env.card);
-		assertEquals(List.of(false), env.stops);
 	}
 
 	@Test
@@ -127,17 +100,94 @@ public class AssistantLogicTest {
 		assertEquals(Card.HIDDEN, env.card);
 
 		c.onVoiceKey(false);
-		c.onGeminiStarted(0);
 		assertEquals(State.STARTING, c.state());
 		env.fire(AssistantController.LIVE_WAIT_MS);
+		assertEquals(State.IDLE, c.state());
 		assertEquals(Card.FAILED, env.card);
 		assertEquals(2, env.stops.size());
+	}
+
+	@Test
+	public void lockedPhoneAsksGeminiOnTheLockScreen() {
+		env.locked = true;
+		c.onVoiceKey(false);
+		assertEquals(State.STARTING, c.state());
+		assertEquals(1, env.lockedStarts);
+		assertEquals(0, env.geminiStarts);
+		c.onGeminiStarted(1);
+		assertEquals(State.LISTENING, c.state());
+		assertEquals(Card.LISTENING, env.card);
+		assertTrue(env.lockedWatching);
+		// Live's notification has nothing to do with it.
+		c.onLiveChanged(false);
+		assertEquals(State.LISTENING, c.state());
+		c.onLockedGeminiGone();
+		assertEquals(State.IDLE, c.state());
+		assertEquals(Card.HIDDEN, env.card);
+		assertFalse(env.lockedWatching);
+		assertEquals(List.of(false), env.stops);
+	}
+
+	@Test
+	public void voiceKeyEndsTheLockScreenGemini() {
+		env.locked = true;
+		c.onVoiceKey(false);
+		c.onGeminiStarted(1);
+		c.onVoiceKey(false);
+		assertEquals(State.IDLE, c.state());
+		assertFalse(env.lockedWatching);
+		assertEquals(List.of(true), env.stops);
+		c.onLockedGeminiGone();
+		assertEquals(Card.HIDDEN, env.card);
+		assertEquals(1, env.stops.size());
+	}
+
+	@Test
+	public void lockScreenGeminiTimesOutToUnlock() {
+		env.locked = true;
+		c.onVoiceKey(false);
+		env.fire(AssistantController.LIVE_WAIT_MS);
+		assertEquals(State.WAITING_UNLOCK, c.state());
+		assertEquals(Card.UNLOCK, env.card);
+	}
+
+	@Test
+	public void unlockedGeminiUsesTheOverlayNotLive() {
+		c.onVoiceKey(false);
+		assertEquals(1, env.lockedStarts);
+		assertEquals(0, env.geminiStarts);
+		c.onGeminiStarted(2); // Gemini up without a microphone tap
+		assertEquals(State.LISTENING, c.state());
+		c.end();
+		// It fails unlocked: a short note, no unlock wait and no Live.
+		c.onVoiceKey(false);
+		c.onGeminiStarted(0);
+		assertEquals(State.IDLE, c.state());
+		assertEquals(Card.FAILED, env.card);
+		assertFalse(env.watching);
+		assertEquals(0, env.geminiStarts);
+	}
+
+	@Test
+	public void lockedClaudeWaitsForUnlock() {
+		env.locked = true;
+		env.choice = AssistantChoice.CLAUDE;
+		c.onVoiceKey(true);
+		assertEquals(State.WAITING_UNLOCK, c.state());
+		assertEquals(0, env.lockedStarts);
+		env.locked = false;
+		c.onUnlocked();
+		assertEquals(1, env.claude);
 	}
 
 	@Test
 	public void lockedPhoneWaitsForUnlock() {
 		env.locked = true;
 		c.onVoiceKey(true);
+		// No lock screen Gemini (its setting off, or no overlay): unlocking starts it as usual.
+		c.onGeminiStarted(0);
+		assertEquals(List.of(false), env.stops);
+		assertFalse(env.lockedWatching);
 		assertEquals(State.WAITING_UNLOCK, c.state());
 		assertEquals(Card.UNLOCK, env.card);
 		assertEquals("Gemini", env.assistant);
@@ -147,13 +197,16 @@ public class AssistantLogicTest {
 		c.onUnlocked();
 		assertFalse(env.watching);
 		assertEquals(State.STARTING, c.state());
-		assertEquals(1, env.geminiStarts);
+		// Unlocked it is the overlay again, never Live.
+		assertEquals(2, env.lockedStarts);
+		assertEquals(0, env.geminiStarts);
 	}
 
 	@Test
 	public void unlockWaitGivesUp() {
 		env.locked = true;
 		c.onVoiceKey(true);
+		c.onGeminiStarted(-1);
 		env.fire(AssistantController.UNLOCK_WAIT_MS);
 		assertEquals(State.IDLE, c.state());
 		assertEquals(Card.HIDDEN, env.card);
@@ -174,65 +227,50 @@ public class AssistantLogicTest {
 	}
 
 	@Test
-	public void whereToConfirmsBeforeNavigating() {
-		c.whereTo();
-		assertEquals(State.WHERE_TO, c.state());
-		assertEquals(Card.WHERE_TO, env.card);
-		c.onHeard("Kaunas");
-		assertEquals(Card.WHERE_TO_CONFIRM, env.card);
-		assertEquals("Kaunas", env.text);
-		assertTrue(env.navigated.isEmpty());
-		env.fire(AssistantController.CONFIRM_MS);
-		assertEquals(List.of("Kaunas"), env.navigated);
-		assertEquals(Card.HIDDEN, env.card);
-	}
-
-	@Test
-	public void whereToCancel() {
-		c.whereTo();
-		c.onHeard("Vilnius");
-		assertTrue(c.back());
-		env.fire(AssistantController.CONFIRM_MS);
-		assertTrue(env.navigated.isEmpty());
-		assertEquals(Card.HIDDEN, env.card);
-
-		c.whereTo();
-		c.end();
-		assertEquals(1, env.listenCancels);
-		c.onHeard("late");
-		assertEquals(State.IDLE, c.state());
-	}
-
-	@Test
-	public void whereToHeardNothing() {
-		c.whereTo();
-		c.onHeard(null);
-		assertEquals(Card.WHERE_TO_NOTHING, env.card);
-		assertEquals(State.IDLE, c.state());
-	}
-
-	@Test
-	public void offMakesTheVoiceKeyWhereTo() {
+	public void offOnlySaysThatItIsOff() {
 		env.choice = AssistantChoice.OFF;
 		c.onVoiceKey(true);
-		assertEquals(State.WHERE_TO, c.state());
+		// Nothing starts and nothing listens: a short note, then the card goes.
+		assertEquals(State.IDLE, c.state());
+		assertEquals(Card.OFF, env.card);
 		assertEquals(0, env.geminiStarts);
+		assertEquals(0, env.lockedStarts);
+		assertEquals(0, env.claude + env.system);
+		assertTrue(env.stops.isEmpty());
+		assertFalse(c.back());
+		env.fire(AssistantController.NOTE_MS);
+		assertEquals(Card.HIDDEN, env.card);
+		// Turned on again, the key starts the assistant as before.
+		env.choice = AssistantChoice.GEMINI;
+		c.onVoiceKey(true);
+		assertEquals(State.STARTING, c.state());
 	}
 
 	@Test
-	public void backLeavesLiveAlone() {
+	public void backCancelsTheUnlockWait() {
+		env.locked = true;
+		env.choice = AssistantChoice.CLAUDE;
 		c.onVoiceKey(true);
-		c.onLiveChanged(true);
+		assertEquals(State.WAITING_UNLOCK, c.state());
+		assertTrue(c.back());
+		assertEquals(State.IDLE, c.state());
+		assertEquals(Card.HIDDEN, env.card);
+		assertFalse(env.watching);
+	}
+
+	@Test
+	public void backLeavesGeminiAlone() {
+		c.onVoiceKey(true);
+		c.onGeminiStarted(1);
 		assertFalse(c.back());
 		assertEquals(State.LISTENING, c.state());
 	}
 
 	private static final class FakeEnv implements AssistantController.Env {
 		String choice = AssistantChoice.GEMINI;
-		boolean locked, watching;
-		int geminiStarts, claude, system, listenCancels;
+		boolean locked, watching, lockedWatching;
+		int geminiStarts, lockedStarts, claude, system;
 		final List<Boolean> stops = new ArrayList<>();
-		final List<String> navigated = new ArrayList<>();
 		Card card = Card.HIDDEN;
 		String assistant, text;
 		final Map<Runnable, Long> timers = new LinkedHashMap<>();
@@ -266,6 +304,16 @@ public class AssistantLogicTest {
 		}
 
 		@Override
+		public void startGeminiLocked() {
+			lockedStarts++;
+		}
+
+		@Override
+		public void watchLockedGemini(boolean on) {
+			lockedWatching = on;
+		}
+
+		@Override
 		public void stopGemini(boolean endLive) {
 			stops.add(endLive);
 		}
@@ -278,22 +326,6 @@ public class AssistantLogicTest {
 		@Override
 		public void openSystemAssistant() {
 			system++;
-		}
-
-		@Override
-		public boolean startListening() {
-			return true;
-		}
-
-		@Override
-		public void cancelListening() {
-			listenCancels++;
-		}
-
-		@Override
-		public boolean navigate(@NonNull String destination) {
-			navigated.add(destination);
-			return true;
 		}
 
 		@Override

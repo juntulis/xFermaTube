@@ -889,7 +889,7 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 
 	public EditText createEditText(Context ctx) {
 		CarEditText et = new CarEditText(ctx);
-		et.setOnClickListener(v -> {
+		Runnable open = () -> {
 			if ((keyboardOverlay == null) || !keyboardOverlay.isShowing()) {
 				cancelTextInputSession();
 				inputGeneration++;
@@ -897,6 +897,13 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 				et.requestFocus();
 				showKeyboardOverlay(et, false);
 			}
+		};
+		et.setOnClickListener(v -> open.run());
+		// A tap on a field that isn't focused yet only focuses it (no click), so the car keyboard
+		// came only with a second tap (the web address line): the first tap's release opens it too.
+		et.setOnTouchListener((v, e) -> {
+			if ((e.getActionMasked() == android.view.MotionEvent.ACTION_UP) && !v.isFocused()) v.post(open);
+			return false;
 		});
 		return et;
 	}

@@ -6,12 +6,22 @@ import static me.app.fermatax.auto.projui.XfProjDashboardViews.*;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.animation.ValueAnimator;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -35,6 +45,7 @@ import java.util.List;
 import java.util.Set;
 
 import me.aap.fermata.xf.XfLog;
+import me.aap.fermata.xf.XfNotifState;
 
 /** Screen-edge controls owned by the Presentation, independent of the split position. */
 public final class XfProjMenu {
@@ -46,14 +57,54 @@ public final class XfProjMenu {
 	private static final int ROW_SHIFT = 18, RAIL_SHIFT = 28, STAGGER_CAP = 8;
 	/** The auto-close countdown moves in this many steps: a frame each, not a frame per vsync. */
 	private static final int STEPS = 10;
-	// The rail at 100 %: buttons this big (dp, the whole button is its touch target), this far apart, icons this
-	// big; the size setting scales them all. Always there and live on the first tap; idle it fades to the rest
-	// opacity setting, a touch makes it opaque at once.
-	private static final int RAIL_W = 64, RAIL_H = 80, RAIL_GAP = 8, RAIL_ICON = 26;
+	// The edge capsule (docs/proto/nav-edge-tabs.html) at 100 %: one glass capsule grown out of the screen edge,
+	// ☰ over ←, each RAIL_W × RAIL_H dp (≈ 12 × 24 mm on the Taycan, all of it the touch target), a hairline
+	// between; the size setting scales them all. Always there and live on the first tap; idle it fades to the
+	// rest opacity setting and shrinks a little toward its edge, a touch makes it whole and opaque at once.
+	// 72 dp wide (≈ 15.5 mm) and a 16 dp dead gap between the two (2026-12-11: 58 dp with no gap was too easy to miss).
+	private static final int RAIL_W = 72, RAIL_H = 112, RAIL_GAP = 16, RAIL_ICON = 28;
 	private static final int RAIL_HOLD_MS = 1000, RAIL_IDLE_MS = 4000, RAIL_FADE_MS = 300;
+	/** Resting, the capsule is this much of its size (toward its edge) and the island this much (in place). */
+	private static final float REST_SCALE_X = .86f, REST_SCALE_Y = .94f, ISLE_REST_SCALE = .94f;
 	private int railW = RAIL_W, railH = RAIL_H, railGap = RAIL_GAP, railIcon = RAIL_ICON;
 	private float railRest = XfProjHost.DEFAULT_MENU_RAIL_ALPHA / 100f;
 	private static final String PREF_RAIL_Y = XfProjHost.PREF_MENU_RAIL_Y;
+	/** Where the floating island was dropped: 0..1 of the free room across and down (0, 0 = the top left). */
+	private static final String PREF_ISLE_X = "menu_isle_x", PREF_ISLE_Y = "menu_isle_y";
+	// The island (docs/proto/nav-island2.html), dp at 100 %: a 76 dp pill (≈ 16 mm on the Taycan; 56 dp was too low to hit, so it now overlaps the black
+	// band over 16:9 video), Back and Menu ≈ 18 mm wide, a ≈ 3 mm dead gap after Back, a notification between
+	// while one shows. Back held ISLE_HOLD_MS goes to the dashboard; the rest of it held ISLE_LIFT_MS lifts it to
+	// be dropped anywhere; a finger that drifts ≈ 5 mm before that cancels the touch.
+	private static final int ISLE_H = 76, ISLE_BTN = 84, ISLE_GAP = 14, ISLE_NOTE = 360, ISLE_TOP = 4, ISLE_SIDE = 6;
+	private static final int ISLE_HOLD_MS = 600, ISLE_FILL_DELAY_MS = 120, ISLE_REPEAT_MS = 350, ISLE_DRIFT = 23;
+	private static final int ISLE_LIFT_MS = 700;
+	private static final long ISLE_STAT_MS = 3000, NOTE_SYNC_MS = 3000, NOTE_MESSAGE_MS = 6000;
+	private int isleH = ISLE_H, isleBtn = ISLE_BTN, isleGap = ISLE_GAP, isleNote = ISLE_NOTE;
+	private final Runnable statTick = this::refreshStat;
+	private final Runnable noteDone = this::hideNote;
+	private boolean island;
+	private ImageView backButton;
+	/** The island's notification: GONE until one comes, then it widens the island for a few seconds. */
+	private TextView islandNote;
+	private Runnable noteOpen;
+	private String noteKey, lastSync;
+	/** The island's place without a notification in it (what the dashboard and split bar keep clear of). */
+	private Rect isleRest;
+	private HoldRing holdRing;
+	private long lastBack = Long.MIN_VALUE / 2;
+	private final XfNotifState.Listener messages = new XfNotifState.Listener() {
+		@Override
+		public void onMessage(XfNotifState.Message m) {
+			if (!island || (rail == null)) return;
+			String title = (m.title == null) ? "" : m.title, text = (m.text == null) ? "" : m.text;
+			showNote(title, text, m.key, () -> host.openMessage(m.pkg, m.contentIntent), NOTE_MESSAGE_MS);
+		}
+
+		@Override
+		public void onMessageRemoved(String key) {
+			if ((key != null) && key.equals(noteKey)) hideNote();
+		}
+	};
 	// The Motion lab's menu (docs/proto/animations-claude.html, .menu / .mrow / .msec).
 	private static final int SUB = 0xffa3abb8, ON_OURS = 0xffff9f43, ON_PHONE = 0xff6ea8ff;
 	private static final int LABEL_OURS = 0xffffb36b, LABEL_PHONE = 0xff91baff;
@@ -87,17 +138,179 @@ public final class XfProjMenu {
 		if (root != null) return;
 		root = host.overlayRoot();
 		rail = new Dock();
-		addRailButton("menu", "Open control menu", this::open);
-		// The same Back as the menu's footer: the pane touched last (XfProjHost.backActive).
-		addRailButton("arrow", "Back", host::backActive);
+		island = XfProjHost.menuIsland(host.prefs());
+		buildButtons();
 		root.addView(rail);
+		XfNotifState.get().addListener(messages);
 		applySettings();
+	}
+
+	/** The capsule's two buttons (☰ over ←), or the island's Back · notification · Menu. */
+	private void buildButtons() {
+		hideNote();
+		tab.removeAllViews();
+		backButton = null;
+		islandNote = null;
+		holdRing = null;
+		isleRest = null;
+		if (!island) {
+			tab.setOrientation(LinearLayout.VERTICAL);
+			tab.setGravity(Gravity.CENTER_HORIZONTAL);
+			tab.setPadding(0, 0, 0, 0);
+			addRailButton("menu", "Open control menu", this::open);
+			// The same Back as the menu's footer: the pane touched last (XfProjHost.backActive). Held: the dashboard.
+			backButton = addRailButton("arrow", "Back, hold for the dashboard", this::islandBack);
+			holdRing = new HoldRing();
+			backButton.setForeground(holdRing);
+			return;
+		}
+		tab.setOrientation(LinearLayout.HORIZONTAL);
+		tab.setGravity(Gravity.CENTER_VERTICAL);
+		tab.setPadding(0, 0, 0, 0);
+		backButton = islandButton("arrow", "Back, hold for the dashboard", this::islandBack);
+		holdRing = new HoldRing();
+		backButton.setForeground(holdRing);
+		// A dead gap between Back and the rest: a bump that lands between them does nothing.
+		tab.addView(new View(ctx), new LinearLayout.LayoutParams(0, 0));
+		islandNote = new TextView(ctx);
+		islandNote.setTextColor(0xe6ffffff);
+		islandNote.setGravity(Gravity.CENTER_VERTICAL);
+		islandNote.setSingleLine(true);
+		islandNote.setEllipsize(TextUtils.TruncateAt.END);
+		islandNote.setVisibility(View.GONE);
+		islandNote.setOnClickListener(v -> {
+			Runnable open = noteOpen;
+			hideNote();
+			if (open != null) open.run();
+		});
+		tab.addView(islandNote, new LinearLayout.LayoutParams(0, 0));
+		islandButton("menu", "Open control menu", this::open);
+	}
+
+	/** An island button: the whole ISLE_BTN × ISLE_H segment is its touch target. */
+	private ImageView islandButton(String icon, String description, Runnable action) {
+		ImageView button = new ImageView(ctx);
+		button.setImageDrawable(new XfProjMenuIcon(icon, 0xffffffff));
+		button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+		GradientDrawable mask = new GradientDrawable();
+		mask.setColor(0xffffffff);
+		mask.setCornerRadius(dp(28));
+		button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x26ffffff), null, mask));
+		button.setContentDescription(description);
+		button.setFocusable(true);
+		button.setOnClickListener(v -> action.run());
+		tab.addView(button, new LinearLayout.LayoutParams(0, 0));
+		return button;
+	}
+
+	/**
+	 * A notification in the island: it widens to show "title text" for a while, a tap opens it (when it can
+	 * be opened). A newer one takes its place. Only the island shows them; the side capsule has no room.
+	 */
+	private void showNote(String title, String text, @androidx.annotation.Nullable String key,
+			@androidx.annotation.Nullable Runnable open, long ms) {
+		TextView note = islandNote;
+		if ((note == null) || (rail == null)) return;
+		SpannableStringBuilder s = new SpannableStringBuilder();
+		if (!title.isEmpty()) {
+			s.append(title);
+			s.setSpan(new StyleSpan(Typeface.BOLD), 0, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		}
+		if (!text.isEmpty()) {
+			if (s.length() > 0) s.append("  ");
+			int at = s.length();
+			s.append(text.replace('\n', ' '));
+			s.setSpan(new ForegroundColorSpan(0xffb6c1d1), at, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		}
+		if (s.length() == 0) return;
+		noteKey = key;
+		noteOpen = open;
+		note.setText(s);
+		note.setClickable(true);
+		note.setContentDescription(s);
+		if (note.getVisibility() != View.VISIBLE) {
+			note.setVisibility(View.VISIBLE);
+			if (!XfMotion.reduced(ctx)) {
+				note.setAlpha(0f);
+				note.animate().alpha(1f).setDuration(200).setStartDelay(60).setInterpolator(XfMotion.DECEL);
+			}
+		}
+		// It is news: whole and opaque while it shows (also over the open menu? no: the island is tucked then).
+		if (!isShowing()) wakeRail();
+		handler.removeCallbacks(noteDone);
+		handler.postDelayed(noteDone, ms);
+		XfLog.i(TAG, "island: notification shown");
+	}
+
+	/** The island narrows back to Back · Menu. */
+	private void hideNote() {
+		handler.removeCallbacks(noteDone);
+		noteKey = null;
+		noteOpen = null;
+		TextView note = islandNote;
+		if ((note == null) || (note.getVisibility() == View.GONE)) return;
+		note.animate().cancel();
+		note.setAlpha(1f);
+		note.setText("");
+		note.setVisibility(View.GONE);
+		if ((rail != null) && !isShowing()) restartRest();
+	}
+
+	/** Back from the island; a second one within ISLE_REPEAT_MS is a bump on a rough road and does nothing. */
+	private void islandBack() {
+		long now = SystemClock.uptimeMillis();
+		if (now - lastBack < ISLE_REPEAT_MS) {
+			XfLog.i(TAG, "island: a second Back within " + ISLE_REPEAT_MS + " ms ignored");
+			return;
+		}
+		lastBack = now;
+		host.backActive();
+	}
+
+	/**
+	 * The sync delay isn't shown all the time (owner 2026-12-10): a change of it shows in the island for a
+	 * moment ("Sync −140 ms"). It may change elsewhere (the dashboard chip, auto sync): looked at now and then.
+	 */
+	private void refreshStat() {
+		handler.removeCallbacks(statTick);
+		if (!island || (rail == null)) {
+			lastSync = null;
+			return;
+		}
+		String label = host.syncLabel();
+		if ((label != null) && (lastSync != null) && !label.equals(lastSync)) {
+			showNote("Sync", label, null, null, NOTE_SYNC_MS);
+		}
+		if (label != null) lastSync = label;
+		handler.postDelayed(statTick, ISLE_STAT_MS);
+	}
+
+	/**
+	 * Where the island is in window coordinates, without a notification widening it (that passes over what
+	 * is below for a few seconds); null with the side capsule or before it is laid out.
+	 */
+	@androidx.annotation.Nullable
+	public Rect islandRect() {
+		LinearLayout t = tab;
+		if (!island || (t == null) || (rail == null) || (t.getWidth() == 0)) return null;
+		TextView note = islandNote;
+		if ((note != null) && (note.getVisibility() == View.VISIBLE)) return (isleRest == null) ? null : new Rect(isleRest);
+		int[] at = new int[2];
+		rail.getLocationInWindow(at);
+		// Without the slide-in / tuck or drag offset and the resting shrink: where it rests, at its full size.
+		int x = at[0] - Math.round(rail.getTranslationX()) + t.getLeft();
+		int y = at[1] - Math.round(rail.getTranslationY()) + t.getTop();
+		isleRest = new Rect(x, y, x + t.getWidth(), y + t.getHeight());
+		return new Rect(isleRest);
 	}
 
 	public void detach() {
 		if (root == null) return;
 		afterClose = null;
 		removePanel();
+		rail.endHold();
+		XfNotifState.get().removeListener(messages);
+		hideNote();
 		tab.animate().cancel();
 		rail.animate().cancel();
 		root.removeView(rail);
@@ -121,9 +334,32 @@ public final class XfProjMenu {
 		railGap = Math.round(RAIL_GAP * scale);
 		railIcon = Math.round(RAIL_ICON * scale);
 		railRest = XfProjHost.railAlpha(host.prefs()) / 100f;
+		boolean isl = XfProjHost.menuIsland(host.prefs());
+		if (isl != island) {
+			island = isl;
+			rail.reset();
+			buildButtons();
+			XfLog.i(TAG, "menu style: " + (island ? "island" : "side rail"));
+			// Off: the dashboard gives its header the room back now (on: it follows the island's first layout).
+			if (!island) host.menuIslandMoved();
+		}
+		isleH = Math.round(ISLE_H * scale);
+		isleBtn = Math.round(ISLE_BTN * scale);
+		isleGap = Math.round(ISLE_GAP * scale);
+		isleNote = Math.round(ISLE_NOTE * scale);
 		sizeRailButtons();
-		int gravity = edge() | Gravity.CENTER_VERTICAL;
-		rail.setLayoutParams(new FrameLayout.LayoutParams(dp(railW), WRAP_CONTENT, gravity));
+		if (island) {
+			// Placed by its margins where it was dropped (placeIsland); until it is measured, where it was.
+			FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP | Gravity.LEFT);
+			if (rail.getLayoutParams() instanceof FrameLayout.LayoutParams old) {
+				lp.leftMargin = old.leftMargin;
+				lp.topMargin = old.topMargin;
+			}
+			rail.setLayoutParams(lp);
+		} else {
+			rail.setLayoutParams(new FrameLayout.LayoutParams(dp(railW), WRAP_CONTENT, edge() | Gravity.CENTER_VERTICAL));
+		}
+		refreshStat();
 		rail.shape();
 		rail.restAlphaChanged();
 		placeRail();
@@ -386,7 +622,7 @@ public final class XfProjMenu {
 
 	/**
 	 * Our sync apps (YouTube, Web) share one place, our side: only one can play with the sync, so
-	 * each opens in place of the other wherever our side is now (Justas 2026-12-09). Other browsers
+	 * each opens in place of the other wherever our side is now (owner 2026-12-09). Other browsers
 	 * open from the app drawer as phone apps.
 	 */
 	private Runnable here(Runnable open) {
@@ -398,10 +634,10 @@ public final class XfProjMenu {
 	}
 
 	/**
-	 * One glass tab: big icon buttons (RAIL_W × RAIL_H, all of it the touch target) RAIL_GAP apart, a
-	 * hairline in the middle of the gap. Vector icons, so they sit exactly in the middle.
+	 * One button of the capsule (RAIL_W × RAIL_H, all of it the touch target), a hairline above it when it
+	 * isn't the first. Vector icons, so they sit exactly in the middle.
 	 */
-	private void addRailButton(String icon, String description, Runnable action) {
+	private ImageView addRailButton(String icon, String description, Runnable action) {
 		if (tab.getChildCount() != 0) {
 			View line = new View(ctx);
 			line.setBackgroundColor(0x2effffff);
@@ -412,21 +648,58 @@ public final class XfProjMenu {
 		ImageView button = new ImageView(ctx);
 		button.setImageDrawable(new XfProjMenuIcon(icon, 0xffffffff));
 		button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-		// The press shows as a soft rounded square inside the tab, not a bubble swelling past its edge.
-		GradientDrawable mask = new GradientDrawable();
-		mask.setColor(0xffffffff);
-		mask.setCornerRadius(dp(14));
-		button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x26ffffff), null,
-				new InsetDrawable(mask, dp(6), dp(4), dp(6), dp(4))));
 		button.setContentDescription(description);
 		button.setFocusable(true);
 		button.setOnClickListener(v -> action.run());
-		// Its size and press dip (XfMotion.press) are set in applySettings, which attach() runs next.
+		// Its size, press glow (railRipple) and press dip (XfMotion.press) are set in applySettings, which
+		// attach() runs next.
 		tab.addView(button, new LinearLayout.LayoutParams(0, 0));
+		return button;
+	}
+
+	/**
+	 * The press of a capsule button: a soft glow spreading from the finger (a ripple), filling exactly its
+	 * part of the capsule (round on the inner side of the end it sits at, square at the edge and the hairline).
+	 */
+	private Drawable railRipple(boolean top) {
+		float c = dp(railW) / 2f;
+		float[] radii = new float[8];
+		// Corners: top-left, top-right, bottom-right, bottom-left (x, y each).
+		int inner = right ? 0 : 1, at = top ? inner : 3 - inner;
+		radii[at * 2] = radii[at * 2 + 1] = c;
+		GradientDrawable mask = new GradientDrawable();
+		mask.setColor(0xffffffff);
+		mask.setCornerRadii(radii);
+		return new RippleDrawable(ColorStateList.valueOf(0x2effffff), null, mask);
 	}
 
 	/** Buttons, icons and the hairlines between them at the size setting (railW × railH, railGap apart). */
 	private void sizeRailButtons() {
+		if (island) {
+			int icon = railIcon;
+			for (int i = 0; i < tab.getChildCount(); i++) {
+				View v = tab.getChildAt(i);
+				LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
+				lp.height = dp(isleH);
+				if (v instanceof ImageView) {
+					lp.width = dp(isleBtn);
+					int padX = (isleBtn - icon) / 2, padY = (isleH - icon) / 2;
+					v.setPadding(dp(padX), dp(padY), dp(padX), dp(padY));
+				} else if (v instanceof TextView note) {
+					// The notification: as wide as its text, up to isleNote, ending a gap before Menu.
+					lp.width = WRAP_CONTENT;
+					note.setMaxWidth(dp(isleNote));
+					note.setPadding(0, 0, dp(isleGap), 0);
+					note.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, dp(isleH) * .3f);
+				} else {
+					lp.width = dp(isleGap);
+				}
+				v.setLayoutParams(lp);
+			}
+			if (holdRing != null) holdRing.radius = dp(isleH) / 2f - dp(6);
+			return;
+		}
+		boolean first = true;
 		for (int i = 0; i < tab.getChildCount(); i++) {
 			View v = tab.getChildAt(i);
 			LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
@@ -435,22 +708,72 @@ public final class XfProjMenu {
 				lp.height = dp(railH);
 				int padX = (railW - railIcon) / 2, padY = (railH - railIcon) / 2;
 				v.setPadding(dp(padX), dp(padY), dp(padX), dp(padY));
+				v.setBackground(railRipple(first));
+				first = false;
 			} else {
-				lp.width = dp(Math.max(16, railW - 32));
+				lp.width = dp(Math.max(16, railW - 28));
 				lp.height = dp(1);
 				lp.topMargin = dp(railGap / 2);
 				lp.bottomMargin = dp(railGap - railGap / 2) - lp.height;
 			}
 			v.setLayoutParams(lp);
 		}
+		// The hold ring runs round the icon, a little off it.
+		if (holdRing != null) holdRing.radius = dp(railIcon) / 2f + dp(9);
 	}
 
 	/** The rail's place along its edge, from -1 (top) through 0 (middle) to 1 (bottom). */
 	private void placeRail() {
 		Dock d = rail;
 		if ((d == null) || (root == null) || d.dragging) return;
+		if (island) {
+			placeIsland();
+			return;
+		}
 		float f = Math.max(-1f, Math.min(1f, host.prefs().getFloat(PREF_RAIL_Y, 0f)));
 		d.setTranslationY(f * d.range());
+	}
+
+	/**
+	 * The island where it was dropped: its margins from the saved share of the free room, so it stays on the
+	 * screen whatever its width (a notification widens it toward the free side) and the screen's size. First
+	 * time: the top corner of the menu's edge.
+	 */
+	private void placeIsland() {
+		Dock d = rail;
+		if ((d.getWidth() == 0) || (root.getWidth() == 0)) return;
+		d.setTranslationY(0);
+		float fx = clamp01(host.prefs().getFloat(PREF_ISLE_X, right ? 1f : 0f));
+		float fy = clamp01(host.prefs().getFloat(PREF_ISLE_Y, 0f));
+		// Margins count from the padding (FrameLayout lays children inside it): the free room is the visible one.
+		int l = Math.round(fx * Math.max(0, innerW() - d.getWidth()));
+		int t = Math.round(fy * Math.max(0, innerH() - d.getHeight()));
+		if (!(d.getLayoutParams() instanceof FrameLayout.LayoutParams lp)) return;
+		if ((lp.leftMargin == l) && (lp.topMargin == t)) return;
+		lp.leftMargin = l;
+		lp.topMargin = t;
+		// Called from a layout pass: the new place is laid out in the next one.
+		d.post(() -> {
+			if (rail == d) d.requestLayout();
+		});
+	}
+
+	private static float clamp01(float f) {
+		return Math.max(0f, Math.min(1f, f));
+	}
+
+	/*
+	 * The car's visible area: the root is padded by the car's margins (Taycan: 159 / 180 px of the 1920x1080
+	 * picture are not on the screen). 2026-12-10: the island dragged into them was gone off the screen.
+	 */
+	private int innerW() {
+		FrameLayout r = root;
+		return (r == null) ? 0 : r.getWidth() - r.getPaddingLeft() - r.getPaddingRight();
+	}
+
+	private int innerH() {
+		FrameLayout r = root;
+		return (r == null) ? 0 : r.getHeight() - r.getPaddingTop() - r.getPaddingBottom();
 	}
 
 	/**
@@ -460,7 +783,9 @@ public final class XfProjMenu {
 	 */
 	private final class Dock extends FrameLayout {
 		private final Runnable lift = this::lift;
-		private float x, y, rawY, startY;
+		private final Runnable held = this::held;
+		private ValueAnimator holdAnim;
+		private float x, y, rawX, rawY, startX, startY;
 		private boolean swallow, resting;
 		boolean dragging;
 
@@ -469,22 +794,39 @@ public final class XfProjMenu {
 			setClipChildren(false);
 			setClipToPadding(false);
 			tab = new LinearLayout(ctx);
-			tab.setOrientation(LinearLayout.VERTICAL);
-			tab.setGravity(Gravity.CENTER_HORIZONTAL);
-			tab.setPadding(0, dp(4), 0, dp(4));
 			tab.setElevation(dp(10));
 			addView(tab);
-			addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeRail());
+			addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+				placeRail();
+				if (island && ((l != ol) || (t != ot) || (r != or) || (b != ob))) host.menuIslandMoved();
+			});
 		}
 
 		/** The shape and place follow the edge it sits on. */
 		void shape() {
-			float c = dp(20);
-			GradientDrawable glass = new GradientDrawable();
-			glass.setColor(0xeb181b22);
+			if (island) {
+				// A pill floating over the content: dark glass, a hairline, a soft shadow (the tab's elevation).
+				GradientDrawable pill = new GradientDrawable();
+				pill.setColor(0xf20e1218);
+				pill.setCornerRadius(dp(isleH) / 2f);
+				pill.setStroke(dp(1), 0x24ffffff);
+				tab.setBackground(pill);
+				tab.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+				tab.setClipToOutline(true);
+				FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP | Gravity.LEFT);
+				lp.topMargin = lp.bottomMargin = dp(ISLE_TOP);
+				lp.leftMargin = lp.rightMargin = dp(ISLE_SIDE);
+				tab.setLayoutParams(lp);
+				return;
+			}
+			tab.setClipToOutline(false);
+			// A capsule cut in half by the edge: round on the inside (half its width), lit a little from above.
+			float c = dp(railW) / 2f;
+			GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+					new int[]{0xf2222834, 0xf20e1117});
 			glass.setCornerRadii(right ? new float[]{c, c, 0, 0, 0, 0, c, c} : new float[]{0, 0, c, c, c, c, 0, 0});
 			// The stroke on the edge side lies just off the screen (see the margin): it melts into the edge.
-			glass.setStroke(dp(1), 0x1cffffff);
+			glass.setStroke(dp(1), 0x24ffffff);
 			tab.setBackground(glass);
 			FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(railW), WRAP_CONTENT,
 					edge() | Gravity.CENTER_VERTICAL);
@@ -494,16 +836,16 @@ public final class XfProjMenu {
 
 		/** How far the middle of the rail may move up or down. */
 		float range() {
-			return (root == null) ? 0 : Math.max(0, (root.getHeight() - getHeight()) / 2f);
+			return (root == null) ? 0 : Math.max(0, (innerH() - getHeight()) / 2f);
 		}
 
-		/** Opaque at once (no fade in: the finger is already on it). */
+		/** Whole and opaque at once (no animation: the finger is already on it). */
 		void wake() {
 			if (!resting) return;
 			resting = false;
 			tab.animate().cancel();
 			tab.setAlpha(1f);
-			// The cancel may have stopped a drop's shrink half way.
+			// Back from the resting shrink (the cancel may also have stopped a drop's shrink half way).
 			if (!dragging) {
 				tab.setScaleX(1f);
 				tab.setScaleY(1f);
@@ -511,7 +853,10 @@ public final class XfProjMenu {
 			tab.setLayerType(LAYER_TYPE_NONE, null);
 		}
 
-		/** Idle: fades to RAIL_REST (300 ms), or (reduce motion) is simply there at once. */
+		/**
+		 * Idle: fades to RAIL_REST and shrinks a little (300 ms): the capsule toward its edge, the island in
+		 * place. With reduce motion it is simply there at once. Its touch target stays the full size.
+		 */
 		void rest() {
 			if (dragging || resting) return;
 			resting = true;
@@ -519,11 +864,17 @@ public final class XfProjMenu {
 			// frame of the window (perf audit #13). Dropped again when it wakes.
 			tab.setLayerType(LAYER_TYPE_HARDWARE, null);
 			tab.animate().cancel();
+			float sx = island ? ISLE_REST_SCALE : REST_SCALE_X, sy = island ? ISLE_REST_SCALE : REST_SCALE_Y;
+			tab.setPivotX(island ? tab.getWidth() / 2f : right ? tab.getWidth() : 0);
+			tab.setPivotY(tab.getHeight() / 2f);
 			if (XfMotion.reduced(ctx)) {
 				tab.setAlpha(railRest);
+				tab.setScaleX(sx);
+				tab.setScaleY(sy);
 				return;
 			}
-			tab.animate().alpha(railRest).setDuration(RAIL_FADE_MS).setInterpolator(XfMotion.STANDARD);
+			tab.animate().alpha(railRest).scaleX(sx).scaleY(sy).setDuration(RAIL_FADE_MS)
+					.setInterpolator(XfMotion.STANDARD);
 		}
 
 		/** The rest opacity setting changed: already resting, it shows the new one at once. */
@@ -542,14 +893,30 @@ public final class XfProjMenu {
 
 		private void lift() {
 			dragging = true;
+			endHold();
 			wakeRail();
-			MotionEvent cancel = MotionEvent.obtain(0, 0, MotionEvent.ACTION_CANCEL, 0, 0, 0);
-			super.dispatchTouchEvent(cancel);
-			cancel.recycle();
+			cancelChildren();
 			performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+			startX = getTranslationX();
 			startY = getTranslationY();
-			// Lifted: it grows a little (not with reduce motion; the haptic tick says it).
+			// Lifted: it grows a little from its middle (not with reduce motion; the haptic tick says it).
+			tab.setPivotX(tab.getWidth() / 2f);
+			tab.setPivotY(tab.getHeight() / 2f);
 			if (!XfMotion.reduced(ctx)) tab.animate().scaleX(1.08f).scaleY(1.08f).setDuration(120);
+			XfLog.i(TAG, (island ? "island" : "rail") + " lifted");
+		}
+
+		/** Follows the finger: the capsule along its edge, the island anywhere on the screen (all of it on it). */
+		private void drag(MotionEvent e) {
+			if (!island) {
+				float range = range();
+				setTranslationY(Math.max(-range, Math.min(range, startY + e.getRawY() - rawY)));
+				return;
+			}
+			float tx = startX + e.getRawX() - rawX, ty = startY + e.getRawY() - rawY;
+			int pl = root.getPaddingLeft(), pt = root.getPaddingTop();
+			setTranslationX(Math.max(pl - getLeft(), Math.min(root.getWidth() - root.getPaddingRight() - getRight(), tx)));
+			setTranslationY(Math.max(pt - getTop(), Math.min(root.getHeight() - root.getPaddingBottom() - getBottom(), ty)));
 		}
 
 		private void drop() {
@@ -560,42 +927,165 @@ public final class XfProjMenu {
 			} else {
 				tab.animate().scaleX(1f).scaleY(1f).setDuration(120);
 			}
-			float range = range();
-			float f = (range > 0) ? getTranslationY() / range : 0f;
-			host.prefs().edit().putFloat(PREF_RAIL_Y, Math.max(-1f, Math.min(1f, f))).apply();
-			XfLog.i(TAG, "rail moved along the edge");
+			if (island) {
+				// Where it was let go, as a share of the free room; laid out there by its margins (placeIsland).
+				int freeX = Math.max(1, innerW() - getWidth()), freeY = Math.max(1, innerH() - getHeight());
+				float fx = clamp01((getLeft() + getTranslationX() - root.getPaddingLeft()) / freeX);
+				float fy = clamp01((getTop() + getTranslationY() - root.getPaddingTop()) / freeY);
+				host.prefs().edit().putFloat(PREF_ISLE_X, fx).putFloat(PREF_ISLE_Y, fy).apply();
+				if (getLayoutParams() instanceof FrameLayout.LayoutParams lp) {
+					lp.leftMargin = Math.round(fx * freeX);
+					lp.topMargin = Math.round(fy * freeY);
+				}
+				setTranslationX(0);
+				setTranslationY(0);
+				requestLayout();
+				XfLog.i(TAG, "island dropped at " + Math.round(fx * 100) + "% / " + Math.round(fy * 100) + "%");
+			} else {
+				float range = range();
+				float f = (range > 0) ? getTranslationY() / range : 0f;
+				host.prefs().edit().putFloat(PREF_RAIL_Y, Math.max(-1f, Math.min(1f, f))).apply();
+				XfLog.i(TAG, "rail moved along the edge");
+			}
 			restartRest();
+		}
+
+		/** On Back: the hold to the dashboard starts (the orange ring shows after ISLE_FILL_DELAY_MS). */
+		private void startHold() {
+			endHold();
+			postDelayed(held, ISLE_HOLD_MS);
+			HoldRing ring = holdRing;
+			if ((ring == null) || XfMotion.reduced(ctx)) return;
+			holdAnim = ValueAnimator.ofInt(0, 10000);
+			holdAnim.setStartDelay(ISLE_FILL_DELAY_MS);
+			holdAnim.setDuration(ISLE_HOLD_MS - ISLE_FILL_DELAY_MS);
+			holdAnim.setInterpolator(XfMotion.STANDARD);
+			holdAnim.addUpdateListener(a -> ring.setLevel((Integer) a.getAnimatedValue()));
+			holdAnim.start();
+		}
+
+		/** The hold ends (let go, drifted, done, or the buttons are rebuilt): no ring, nothing pending. */
+		void endHold() {
+			removeCallbacks(held);
+			if (holdAnim != null) {
+				holdAnim.cancel();
+				holdAnim = null;
+			}
+			if (holdRing != null) holdRing.setLevel(0);
+		}
+
+		/** The style changes: no hold, lift or drag left over from the old one, at its normal size. */
+		void reset() {
+			endHold();
+			removeCallbacks(lift);
+			dragging = false;
+			swallow = false;
+			tab.animate().cancel();
+			tab.setScaleX(1f);
+			tab.setScaleY(1f);
+		}
+
+		/** Back held long enough: the dashboard, and the rest of this touch does nothing (no Back on lift). */
+		private void held() {
+			endHold();
+			cancelChildren();
+			swallow = true;
+			performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+			removeCallbacks(lift);
+			XfLog.i(TAG, (island ? "island" : "rail") + ": Back held, dashboard");
+			host.showDashboard();
+		}
+
+		private void cancelChildren() {
+			MotionEvent cancel = MotionEvent.obtain(0, 0, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+			super.dispatchTouchEvent(cancel);
+			cancel.recycle();
+		}
+
+		private boolean onBack(MotionEvent e) {
+			ImageView b = backButton;
+			if (b == null) return false;
+			float left = tab.getLeft() + tab.getTranslationX() + b.getLeft();
+			float top = tab.getTop() + tab.getTranslationY() + b.getTop();
+			return (e.getX() >= left) && (e.getX() < left + b.getWidth()) && (e.getY() >= top) && (e.getY() < top + b.getHeight());
+		}
+
+		/** Opaque and in place at once (also mid slide-back after the menu); the touch goes on to the button. */
+		private void touched(MotionEvent e) {
+			swallow = false;
+			x = e.getX();
+			y = e.getY();
+			rawX = e.getRawX();
+			rawY = e.getRawY();
+			if (!isShowing() && ((getAlpha() < 1f) || (getTranslationX() != 0))) {
+				animate().cancel();
+				setAlpha(1f);
+				setTranslationX(0);
+			}
+			wakeRail();
+			removeCallbacks(lift);
+			endHold();
+		}
+
+		/**
+		 * The island: taps act on lift (the buttons' own clicks), Back held goes to the dashboard, the rest of
+		 * it held lifts it to be dragged and dropped anywhere, and a finger that slides more than ISLE_DRIFT
+		 * before that (a bump, a swipe across) cancels the touch.
+		 */
+		private boolean islandTouch(MotionEvent e) {
+			int action = e.getActionMasked();
+			if (dragging) {
+				if (action == MotionEvent.ACTION_MOVE) drag(e);
+				else if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) drop();
+				return true;
+			}
+			if (action == MotionEvent.ACTION_DOWN) {
+				if (!onTab(e)) return false;
+				touched(e);
+				if (onBack(e)) startHold();
+				else postDelayed(lift, ISLE_LIFT_MS);
+			}
+			if (swallow) {
+				if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) restartRest();
+				return true;
+			}
+			// A second finger, or one that slid (also when only the lift shows it): nothing for the rest of this touch.
+			if ((action == MotionEvent.ACTION_POINTER_DOWN) || (((action == MotionEvent.ACTION_MOVE)
+					|| (action == MotionEvent.ACTION_UP)) && (Math.hypot(e.getX() - x, e.getY() - y) > dp(ISLE_DRIFT)))) {
+				endHold();
+				removeCallbacks(lift);
+				cancelChildren();
+				swallow = true;
+				if (action == MotionEvent.ACTION_UP) restartRest();
+				return true;
+			}
+			if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) {
+				endHold();
+				removeCallbacks(lift);
+			}
+			super.dispatchTouchEvent(e);
+			if (!isShowing() && ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL))) {
+				restartRest();
+			}
+			return true;
 		}
 
 		@Override
 		public boolean dispatchTouchEvent(MotionEvent e) {
+			if (island) return islandTouch(e);
 			int action = e.getActionMasked();
 			if (dragging) {
-				if (action == MotionEvent.ACTION_MOVE) {
-					float range = range();
-					setTranslationY(Math.max(-range, Math.min(range, startY + e.getRawY() - rawY)));
-				} else if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) {
-					drop();
-				}
+				if (action == MotionEvent.ACTION_MOVE) drag(e);
+				else if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) drop();
 				return true;
 			}
 			if (action == MotionEvent.ACTION_DOWN) {
 				// Only the tab is ours (mid-lift it may be off its place): what is beside it belongs to the app below.
 				if (!onTab(e)) return false;
-				swallow = false;
-				x = e.getX();
-				y = e.getY();
-				rawY = e.getRawY();
-				// Opaque at once (also mid slide-back after the menu); the touch goes on to the button,
-				// so it acts on the first tap.
-				if (!isShowing() && ((getAlpha() < 1f) || (getTranslationX() != 0))) {
-					animate().cancel();
-					setAlpha(1f);
-					setTranslationX(0);
-				}
-				wakeRail();
-				removeCallbacks(lift);
-				postDelayed(lift, RAIL_HOLD_MS);
+				touched(e);
+				// Back held: the dashboard; ☰ (or the hairline) held: it lifts to slide along the edge.
+				if (onBack(e)) startHold();
+				else postDelayed(lift, RAIL_HOLD_MS);
 			}
 			if (swallow) {
 				if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) restartRest();
@@ -603,14 +1093,18 @@ public final class XfProjMenu {
 			}
 			if ((action == MotionEvent.ACTION_UP) || (action == MotionEvent.ACTION_CANCEL)) {
 				removeCallbacks(lift);
-			} else if ((action == MotionEvent.ACTION_MOVE)
-					&& (Math.hypot(e.getX() - x, e.getY() - y) > ViewConfiguration.get(ctx).getScaledTouchSlop())) {
-				removeCallbacks(lift);
+				endHold();
+			} else if (action == MotionEvent.ACTION_MOVE) {
+				double moved = Math.hypot(e.getX() - x, e.getY() - y);
+				if (moved > ViewConfiguration.get(ctx).getScaledTouchSlop()) removeCallbacks(lift);
+				// The hold on Back forgives a finger shaken by the road, as the island's does.
+				if (moved > dp(ISLE_DRIFT)) endHold();
 			}
 			if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
 				float dx = (e.getX() - x) * (right ? -1 : 1);
 				if (dx >= dp(24) && dx > Math.abs(e.getY() - y)) {
 					removeCallbacks(lift);
+					endHold();
 					MotionEvent cancel = MotionEvent.obtain(e);
 					cancel.setAction(MotionEvent.ACTION_CANCEL);
 					super.dispatchTouchEvent(cancel);
@@ -634,8 +1128,61 @@ public final class XfProjMenu {
 		@Override
 		protected void onDetachedFromWindow() {
 			removeCallbacks(lift);
+			endHold();
 			dragging = false;
 			super.onDetachedFromWindow();
+		}
+	}
+
+	/**
+	 * The hold on Back (docs/proto/nav-edge-tabs.html): an orange ring drawn round the icon as the hold goes
+	 * on (its level 0..10000 is the sweep), over a faint track. Nothing at level 0.
+	 */
+	private final class HoldRing extends Drawable {
+		private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), arc = new Paint(Paint.ANTI_ALIAS_FLAG);
+		private final RectF oval = new RectF();
+		float radius = dp(22);
+
+		HoldRing() {
+			for (Paint p : new Paint[]{track, arc}) {
+				p.setStyle(Paint.Style.STROKE);
+				p.setStrokeWidth(dp(3));
+			}
+			track.setColor(0x33ffffff);
+			arc.setColor(0xffff9f43);
+			arc.setStrokeCap(Paint.Cap.ROUND);
+		}
+
+		@Override
+		public void draw(Canvas c) {
+			int level = getLevel();
+			if (level <= 0) return;
+			Rect b = getBounds();
+			float r = Math.min(radius, Math.min(b.width(), b.height()) / 2f - dp(2));
+			oval.set(b.exactCenterX() - r, b.exactCenterY() - r, b.exactCenterX() + r, b.exactCenterY() + r);
+			c.drawOval(oval, track);
+			c.drawArc(oval, -90, 360f * level / 10000f, false, arc);
+		}
+
+		@Override
+		protected boolean onLevelChange(int level) {
+			invalidateSelf();
+			return true;
+		}
+
+		@Override
+		public void setAlpha(int alpha) {
+			arc.setAlpha(alpha);
+		}
+
+		@Override
+		public void setColorFilter(ColorFilter cf) {
+			arc.setColorFilter(cf);
+		}
+
+		@Override
+		public int getOpacity() {
+			return PixelFormat.TRANSLUCENT;
 		}
 	}
 

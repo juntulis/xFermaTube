@@ -300,8 +300,6 @@
     <string name="other">Другое</string>
     <string name="update">Обновление</string>
     <string name="open_log">Открыть лог файл</string>
-    <string name="unlock_phone_and_grant">Разблокируйте телефон и предоставьте запрошенные разрешения.</string>
-    <string name="screen_capture_rejected">Запрос на трянсляцию экрана отклонен.</string>
     <string name="accessibility_dsc">Эта служба используется Fermata Mirror для взаимодействия с экраном телефона.</string>
 
     <string name="about">О приложении</string>
@@ -438,56 +436,8 @@
     <string name="glass_quick_manage_title">Управление ярлыками</string>
     <string name="glass_quick_manage_sub">Настройка 6 ярлыков панели</string>
 
-    <!-- Car Finder Strings -->
-    <string name="car_finder_title">Поиск машины</string>
-    <string name="car_finder_my_car">Моя машина</string>
-    <string name="car_finder_you">Вы</string>
-    <string name="car_finder_no_location">Место парковки ещё не сохранено.\nОно сохранится автоматически при отключении от Android Auto.</string>
-    <string name="car_finder_pin_here">Отметить текущее место</string>
-    <string name="car_finder_pinned_success">Текущее место сохранено</string>
-    <string name="car_finder_waiting_gps">Ожидание сигнала GPS…</string>
-    <string name="car_finder_measuring_gps">Определение координат…</string>
-    <string name="car_finder_precise_find">Точный радар</string>
-    <string name="car_finder_found_car">Машина найдена</string>
-    <string name="car_finder_found_confirm_title">Подтверждение</string>
-    <string name="car_finder_found_confirm_msg">Вы нашли свою машину? Сохранённое место парковки будет очищено.</string>
-    <string name="car_finder_cleared_toast">Место парковки удалено.</string>
-    <string name="car_finder_settings_title">Настройки поиска машины</string>
-    <string name="car_finder_pref_auto_save">Автоматически сохранять место при выходе</string>
-    <string name="car_finder_pref_notif">Уведомлять при отключении от машины</string>
-    <string name="car_finder_clear_location">Очистить текущее место парковки</string>
-    <string name="car_finder_clear_confirm_title">Очистить место парковки</string>
-    <string name="car_finder_clear_confirm_msg">Вы уверены, что хотите удалить сохранённое место парковки?</string>
-    <string name="car_finder_saved_title">Парковка сохранена</string>
-    <string name="car_finder_notif_desc">Уведомления о сохранении места парковки после выхода из машины</string>
-    <string name="car_finder_parked_auto">Место парковки сохранено при отключении от Android Auto.</string>
-    <string name="car_finder_address_resolving">Определение адреса…</string>
-    <string name="car_finder_parked_ago_minutes">Припарковано %1$d мин назад</string>
-    <string name="car_finder_parked_ago_hours">Припарковано %1$d ч назад</string>
-    <string name="car_finder_walk_minutes">· %1$d мин пешком</string>
-    <string name="car_finder_straight_ahead">Прямо перед вами</string>
-    <string name="car_finder_front_right">Впереди правее</string>
-    <string name="car_finder_front_left">Впереди левее</string>
-    <string name="car_finder_right">Направо</string>
-    <string name="car_finder_left">Налево</string>
-    <string name="car_finder_rear_right">Сзади правее</string>
-    <string name="car_finder_rear_left">Сзади левее</string>
-    <string name="car_finder_behind">Позади вас</string>
-    <string name="car_finder_right_here">Ваша машина прямо здесь</string>
-    <string name="car_finder_follow_arrow">Следуйте по стрелке</string>
     <string name="car_finder_back">Назад</string>
     <string name="car_finder_close">Закрыть</string>
-    <string name="car_finder_take_photo">Сфотографировать место</string>
-    <string name="car_finder_retake_photo">Переснять</string>
-    <string name="car_finder_delete_photo">Удалить</string>
-    <string name="car_finder_add_note">Добавить заметку (напр., Колонна B2 №15)</string>
-    <string name="car_finder_note_hint">Колонна, этаж, номер места…</string>
-    <string name="car_finder_near_car_hint">Вы рядом с машиной (~%1$d м). Используйте радар для точного направления.</string>
-    <string name="car_finder_conf_high">Точно (±%1$d м)</string>
-    <string name="car_finder_conf_med">Примерно (±%1$d м)</string>
-    <string name="car_finder_conf_basement">Въезд в паркинг · Проверьте</string>
-    <string name="car_finder_basement_hint">Припарковано на крытом паркинге. Сфотографируйте колонну или запишите этаж!</string>
-    <string name="car_finder_view_on_map">Показать на карте</string>
     <string name="about_support">О приложении и поддержка</string>
     <string name="app_version">Версия</string>
     <string name="support_kofi_title">Угостить разработчика кофе ☕</string>
@@ -506,7 +456,7 @@
     <string name="initial_setup_perm_notifications">Уведомления</string>
     <string name="initial_setup_perm_notifications_sub">Показ кнопок воспроизведения в шторке уведомлений и на экране блокировки.</string>
     <string name="initial_setup_perm_location">Геоданные</string>
-    <string name="initial_setup_perm_location_sub">Карточка скорости, погода и сохранение места парковки.</string>
+    <string name="initial_setup_perm_location_sub">Карточка скорости и погода.</string>
     <string name="initial_setup_perm_nav">Уведомления навигации</string>
     <string name="initial_setup_perm_nav_sub">Показ подсказок поворотов из Карт или Waze на карточке погоды. Используются только уведомления навигации.</string>
     <string name="initial_setup_advanced_note">Расширенные разрешения (зеркалирование, поверх других приложений, батарея) — в Настройках → Проверка подключения и разрешений.</string>
@@ -589,12 +539,6 @@
     <string name="unit_km">км</string>
     <string name="unit_ft">фт</string>
 
-    <!-- Car Finder Radar Telemetry -->
-    <string name="car_finder_radar_sub_here">МАШИНА ЗДЕСЬ</string>
-    <string name="car_finder_radar_sub_front">МАШИНА ВПЕРЕДИ</string>
-    <string name="car_finder_radar_sub_arrow">СЛЕДУЙТЕ ПО СТРЕЛКЕ</string>
-    <string name="car_finder_radar_accuracy_in_range">±%1$d %2$s  ·  В пределах погрешности GPS — оглянитесь</string>
-    <string name="car_finder_camera_error">Ошибка камеры: %1$s</string>
 
     <!-- Glass Addons & Headers -->
     <string name="glass_addon_module_desc">Модуль дополнения</string>

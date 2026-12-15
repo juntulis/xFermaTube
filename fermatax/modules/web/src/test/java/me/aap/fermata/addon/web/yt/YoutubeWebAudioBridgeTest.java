@@ -49,6 +49,52 @@ public class YoutubeWebAudioBridgeTest {
 		assertTrue(YoutubeWebAudioBridge.teardownSource(7L).contains("teardown(7)"));
 	}
 
+	@Test
+	public void carSoundTapIsPartOfTheScriptAndGenerationBound() throws Exception {
+		String source = YoutubeWebAudioBridge.shimSource(7L, WebAudioProfile.unity(), 48_000);
+		assertTrue(source.contains("var tapRate = 48000;"));
+		assertTrue(source.contains("new Context({sampleRate: tapRate > 0 ? tapRate : 48000})"));
+		assertTrue(source.contains("owner !== active"));
+		assertTrue(source.contains("(profile.m && profile.e) || tapRate > 0"));
+		assertTrue(source.contains("window[TAP_PORT]"));
+		assertTrue(source.contains("location.origin + TAP_MODULE"));
+		assertTrue(source.contains("createScriptProcessor(2048, 2, 2)"));
+		assertTrue(source.contains("setCarTap: function(messageGeneration, value)"));
+		assertEquals(1, occurrences(source, "createMediaElementSource("));
+		assertTrue(YoutubeWebAudioBridge.shimSource(7L, WebAudioProfile.unity()).contains("var tapRate = 0;"));
+		assertTrue(YoutubeCarSound.setTapSource(7L, 48_000).contains("setCarTap(7,48000)"));
+		assertTrue(source.contains("'" + YoutubeCarSound.PORT + "'"));
+		assertTrue(source.contains("'" + YoutubeCarSound.MODULE_PATH + "'"));
+		assertTrue(YoutubeCarSound.MODULE.contains("registerProcessor('xf-car-sound'"));
+		// For the check in a real browser (NOTES.lt.md): the script and the worklet as the page gets them.
+		java.io.File dir = new java.io.File("build/xf");
+		if (dir.isDirectory() || dir.mkdirs()) {
+			java.nio.file.Files.write(new java.io.File(dir, "youtube-audio-shim.js").toPath(),
+					source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			java.nio.file.Files.write(new java.io.File(dir, "xf-car-sound-worklet.js").toPath(),
+					YoutubeCarSound.MODULE.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		}
+	}
+
+	@Test
+	public void carSoundWorkletIsServedOnlyAtItsPathOnTheTwoOrigins() {
+		assertTrue(YoutubeCarSound.isModuleUrl("https://m.youtube.com/xf-car-sound-worklet.js"));
+		assertTrue(YoutubeCarSound.isModuleUrl("https://www.youtube.com/xf-car-sound-worklet.js"));
+		assertFalse(YoutubeCarSound.isModuleUrl("https://music.youtube.com/xf-car-sound-worklet.js"));
+		assertFalse(YoutubeCarSound.isModuleUrl("http://m.youtube.com/xf-car-sound-worklet.js"));
+		assertFalse(YoutubeCarSound.isModuleUrl("https://m.youtube.com/a/xf-car-sound-worklet.js"));
+		assertFalse(YoutubeCarSound.isModuleUrl("https://m.youtube.com/xf-car-sound-worklet.js?x=1"));
+		assertFalse(YoutubeCarSound.isModuleUrl("https://m.youtube.com/watch?v=abc"));
+		assertFalse(YoutubeCarSound.isModuleUrl(null));
+	}
+
+	@Test
+	public void onlyKnownWordsOfThePagesReportReachTheLog() {
+		assertEquals("on", YoutubeCarSound.known("on", "on", "off"));
+		assertEquals("?", YoutubeCarSound.known("<script>", "on", "off"));
+		assertEquals("?", YoutubeCarSound.known(null, "on", "off"));
+	}
+
 	private static int occurrences(String value, String needle) {
 		int count = 0, index = 0;
 		while ((index = value.indexOf(needle, index)) >= 0) {

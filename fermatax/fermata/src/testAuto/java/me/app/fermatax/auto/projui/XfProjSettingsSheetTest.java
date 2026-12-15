@@ -183,6 +183,12 @@ public class XfProjSettingsSheetTest {
 	public void menuAndBackWritesTheRailKeys() {
 		XfProjSettingsSheet s = open(XfProjSettingsSheet.TAB_RAIL);
 		assertEquals("Menu & Back", heading(s));
+		assertFalse(XfProjHost.menuIsland(prefs));
+		find(pane(s), "Floating").performClick();
+		assertEquals(XfProjHost.MENU_STYLE_ISLAND, prefs.getString(XfProjHost.PREF_MENU_STYLE, null));
+		assertTrue(XfProjHost.menuIsland(prefs));
+		find(pane(s), "Edge").performClick();
+		assertFalse(XfProjHost.menuIsland(prefs));
 		find(pane(s), "Right").performClick();
 		assertEquals("right", prefs.getString(XfProjHost.PREF_MENU_EDGE, null));
 		find(pane(s), "XL").performClick();
@@ -225,12 +231,8 @@ public class XfProjSettingsSheetTest {
 	}
 
 	@Test
-	public void lookSetsColoursControlsAndMotion() {
+	public void lookSetsControlsAndMotion() {
 		XfProjSettingsSheet s = open(XfProjSettingsSheet.TAB_LOOK);
-		find(pane(s), "Day").performClick();
-		assertEquals(XfProjHost.COLOURS_DAY, prefs.getString(XfProjHost.PREF_COLOURS, null));
-		assertEquals(MainActivityPrefs.GLASS_APPEARANCE_DAY, app.getIntPref(MainActivityPrefs.GLASS_APPEARANCE));
-		assertNotNull(find(pane(s), "Auto"));
 		View controls = rowOf(find(pane(s), "Player controls"));
 		find(controls, "+").performClick();
 		assertEquals(110, app.getIntPref(MainActivityPrefs.XF_CAR_CONTROLS_SIZE));
@@ -267,6 +269,18 @@ public class XfProjSettingsSheetTest {
 		assertEquals(.75f, prefs.getFloat(XfProjHost.PREF_SPLIT_FRACTION, 0f), 1e-4f);
 		assertNotNull(find(row, "75 %"));
 		assertTrue(plus.isEnabled());
+	}
+
+	@Test
+	public void framesPerSecondAreSixtyUntilThirtyIsChosen() {
+		assertEquals(60, me.aap.fermata.projection.ProjectionPrefs.fps(c));
+		XfProjSettingsSheet s = open(XfProjSettingsSheet.TAB_SCREEN);
+		View row = rowOf(find(pane(s), "Frames per second"));
+		assertTrue(find(row, "60").isSelected());
+		find(row, "30").performClick();
+		assertEquals(30, me.aap.fermata.projection.ProjectionPrefs.fps(c));
+		find(row, "60").performClick();
+		assertEquals(60, me.aap.fermata.projection.ProjectionPrefs.fps(c));
 	}
 
 	@Test

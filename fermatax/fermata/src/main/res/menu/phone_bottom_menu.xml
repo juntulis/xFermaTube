@@ -5,10 +5,6 @@
         android:icon="@drawable/view_grid"
         android:title="@string/addons" />
     <item
-        android:id="@id/car_finder_fragment"
-        android:icon="@drawable/ic_car_find"
-        android:title="@string/car_finder_title" />
-    <item
         android:id="@id/settings_fragment"
         android:icon="@drawable/settings"
         android:title="@string/settings" />

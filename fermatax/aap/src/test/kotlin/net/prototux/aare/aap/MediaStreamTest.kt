@@ -65,6 +65,10 @@ class MediaStreamTest {
         val laidOut = LinkedBlockingQueue<UiConfig>()
         /** Video frames the head unit had when each layout was done. */
         val framesWhenLaidOut = LinkedBlockingQueue<Int>()
+        /** Backlog drops reported to the encoder's side. */
+        val keyFramesNeeded = java.util.concurrent.atomic.AtomicInteger()
+        /** Stalls reported over: (length in ms, key frame needed). */
+        val resumed = LinkedBlockingQueue<Pair<Long, Boolean>>()
 
         init {
             val server = ServerSocket(0)
@@ -136,7 +140,10 @@ class MediaStreamTest {
                     }
                 }.start()
             }
-            override fun onKeyFrameNeeded() {}
+            override fun onKeyFrameNeeded() { keyFramesNeeded.incrementAndGet() }
+            override fun onVideoResumed(stalledMs: Long, dropped: Long, keyFrameNeeded: Boolean) {
+                resumed.add(stalledMs to keyFrameNeeded)
+            }
             override fun onUiConfig(config: UiConfig, applied: () -> Unit) {
                 laidOut.add(config)
                 // Laid out a little later, on another thread, as on the phone's main thread.
@@ -151,6 +158,31 @@ class MediaStreamTest {
 
     private fun insets(top: Int) = Insets.newBuilder().setTop(top).setBottom(0).setLeft(0).setRight(0).build()
     private fun uiRequest(ui: UiConfig) = UpdateUiConfigRequest.newBuilder().setUiConfig(ui).build()
+
+    @Test
+    fun aStallDropsTheBacklogOnceAndAsksForOneKeyFrameWhenItEnds() {
+        val link = Link()
+        assertTrue(link.hu.firstVideoFrame.await(5, TimeUnit.SECONDS))
+        val session = link.start(link.hu.video).sessionId
+        // The head unit holds its acks back for 1.5 s; the stand-in encoder makes a key frame every 300 ms.
+        link.hu.ackVideo = false
+        Thread.sleep(1500)
+        assertEquals("one backlog drop for the whole stall", 1, link.keyFramesNeeded.get())
+        assertTrue(link.resumed.isEmpty())
+        val frames = link.hu.videoFrames.get()
+        Thread.sleep(200)
+        assertEquals("nothing is sent into a full window", frames, link.hu.videoFrames.get())
+        link.hu.ackVideo = true
+        link.hu.sendAck(link.hu.video, session, 2)
+        val over = link.resumed.poll(3, TimeUnit.SECONDS)
+        assertTrue("the stall is reported over: $over", over != null && over.first >= 1000)
+        assertTrue("its key frames were dropped, so one more is asked for", over!!.second)
+        val until = System.currentTimeMillis() + 3000
+        while (link.hu.videoFrames.get() <= frames + 5 && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertTrue("video flows again", link.hu.videoFrames.get() > frames + 5)
+        assertEquals(1, link.keyFramesNeeded.get())
+        assertTrue(link.resumed.isEmpty())
+    }
 
     @Test
     fun videoStartsAfterAWaitConfigThatNothingFollows() {

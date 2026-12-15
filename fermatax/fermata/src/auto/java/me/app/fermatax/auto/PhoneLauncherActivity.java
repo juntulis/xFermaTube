@@ -11,15 +11,11 @@ import androidx.annotation.Nullable;
 
 import me.aap.fermata.ui.activity.MainActivity;
 
-/** Phone launcher entry that resumes an AA fullscreen permission request when one is pending. */
+/** Phone launcher entry: a no-display trampoline that opens MainActivity. */
 public final class PhoneLauncherActivity extends Activity {
 	@Override
 	protected void onCreate(@Nullable Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
-		if (ProjectionActivity.resumePendingRequest(this)) {
-			finishAndRemoveTask();
-			return;
-		}
 
 		// Do not clone the launcher intent. Some OEM launchers attach task flags, categories,
 		// bounds and extras that make ActivityTaskManager deliver the request back to this

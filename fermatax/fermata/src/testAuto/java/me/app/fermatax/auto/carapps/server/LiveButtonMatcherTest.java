@@ -98,6 +98,22 @@ public class LiveButtonMatcherTest {
 		assertEquals(0, LiveButtonMatcher.score(null, null, null, true));
 	}
 
+	/** Live's End button (Gemini 2026-12-10: content-desc only, no view id), never its other buttons. */
+	@Test
+	public void endButtonIsFoundAndNothingElse() {
+		assertTrue(LiveButtonMatcher.endScore(null, "Baigti „Live“ režimą", null, true) > 0);
+		assertTrue(LiveButtonMatcher.endScore(null, "End Live", null, true) > 0);
+		assertTrue(LiveButtonMatcher.endScore("x:id/end_live_button", null, null, true) > 0);
+		assertTrue(LiveButtonMatcher.endScore(null, "End Live", null, true) > LiveButtonMatcher.endScore(null, "End Live", null, false));
+		for (String other : new String[]{"Perjungti mikrofoną", "Perjungti fotoaparatą", "Atidaryti įvesties meniu",
+				"Subtitrai realiuoju laiku", "Live", "Gemini Live", "End", "Stop live captions", "Mute Live", "Hold Live",
+				"Perjungti į teksto atsakymus"}) {
+			assertEquals(other, 0, LiveButtonMatcher.endScore(null, other, null, true));
+		}
+		// The start matcher never takes the End button.
+		assertEquals(0, LiveButtonMatcher.score(null, "Baigti „Live“ režimą", null, true));
+	}
+
 	@Test
 	public void wordsAndIdWordsSplitAsExpected() {
 		assertEquals(Arrays.asList("pradėti", "gemini", "live"), LiveButtonMatcher.words("Pradėti „Gemini Live“"));

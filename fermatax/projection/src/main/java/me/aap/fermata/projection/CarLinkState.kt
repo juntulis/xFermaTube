@@ -72,6 +72,23 @@ object CarLinkState {
         changed()
     }
 
+    /**
+     * When the last session in which a car answered ended ([android.os.SystemClock.elapsedRealtime]), or
+     * [NO_SESSION]. Kept here, not in the service: the service stops after every drive.
+     */
+    @Volatile internal var lastSessionEnd = NO_SESSION
+
+    /**
+     * Whether a connect that failed at [now] only found that the car had gone (its ignition off, the phone
+     * carried away): a session with a car ended less than [LEFT_MS] before. That is leaving the car, not a fault.
+     */
+    internal fun carJustLeft(now: Long, ended: Long = lastSessionEnd): Boolean =
+        ended != NO_SESSION && now - ended in 0 until LEFT_MS
+
+    internal const val NO_SESSION = Long.MIN_VALUE
+    /** The Taycan keeps its Bluetooth up for some minutes after it is locked, and the phone tries it again. */
+    internal const val LEFT_MS = 10 * 60_000L
+
     private fun changed() {
         post(Runnable { for (l in listeners) l.run() })
     }

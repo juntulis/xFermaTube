@@ -10,6 +10,7 @@ import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Looper;
 import android.os.UserHandle;
 import android.service.notification.StatusBarNotification;
@@ -363,6 +364,44 @@ public class XfProjStateTest {
 			XfSyncPrefs.removeProjectionListener(l);
 			XfSyncPrefs.adjustProjectionDelay(app, 1000);
 			app.getSharedPreferences(XfSyncPrefs.PREFS, Context.MODE_PRIVATE).edit().clear().commit();
+		}
+	}
+
+	@Test
+	public void projectionDelayIsKeptPerCar() {
+		Application app = RuntimeEnvironment.getApplication();
+		SharedPreferences p = app.getSharedPreferences(XfSyncPrefs.PREFS, Context.MODE_PRIVATE);
+		// Saved before cars were told apart.
+		p.edit().clear().putInt("d_proj", 360).putInt("o_proj", 5).putInt("k_proj", 88).commit();
+		try {
+			// A car seen for the first time starts from the values used last...
+			XfSyncPrefs.setCar(app, "Porsche 513 (G4x) DELPHI MIB3P");
+			assertEquals("d_proj@porsche_513_g4x_delphi_mib3p", XfSyncPrefs.prefName(app, "d_", "proj"));
+			assertEquals("d_usb", XfSyncPrefs.prefName(app, "d_", "usb"));
+			assertEquals(360, XfSyncPrefs.projectionDelayMs(app));
+			assertEquals(88, p.getInt(XfSyncPrefs.prefName(app, "k_", "proj"), 0));
+			// ...and keeps its own from then on.
+			assertEquals(950, XfSyncPrefs.adjustProjectionDelay(app, 590));
+			XfSyncPrefs.setCar(app, "AARE Desktop AARE desktop head unit");
+			assertEquals(950, XfSyncPrefs.projectionDelayMs(app));
+			assertEquals(-200, XfSyncPrefs.adjustProjectionDelay(app, -1150));
+			assertEquals(200, XfSoundDelay.get(app));
+			// Back in the first car: its delay, and the sound no longer waits.
+			XfSyncPrefs.setCar(app, "Porsche 513 (G4x) DELPHI MIB3P");
+			assertEquals(950, XfSyncPrefs.projectionDelayMs(app));
+			assertEquals(5, p.getInt(XfSyncPrefs.prefName(app, "o_", "proj"), -1));
+			assertEquals(0, XfSoundDelay.get(app));
+			XfSyncPrefs.setCar(app, "AARE Desktop AARE desktop head unit");
+			assertEquals(-200, XfSyncPrefs.projectionDelayMs(app));
+			assertEquals(200, XfSoundDelay.get(app));
+			// A car without a name: the last car's values stay.
+			XfSyncPrefs.setCar(app, "");
+			assertEquals(-200, XfSyncPrefs.projectionDelayMs(app));
+			assertEquals(360, p.getInt("d_proj", 0));
+			assertEquals("a_b", XfSyncPrefs.carId("  A--b!! "));
+		} finally {
+			XfSoundDelay.set(app, 0);
+			p.edit().clear().commit();
 		}
 	}
 }

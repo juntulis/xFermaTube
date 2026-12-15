@@ -22,6 +22,27 @@ class TouchMapperTest {
         assertEquals(899f, m.mapY(719), 0.001f)
     }
 
+    /** Taycan: frame 1920x1080, visible 1602x720, declared panel 1920x720, raw x in visible pixels. */
+    @Test
+    fun taycanFrameWidePanelMapsVisiblePixels() {
+        val m = TouchMapper(1920, 720, ProjectionLayout.of(1920, 1080, 318, 360, null, null))
+        assertEquals(1602, m.panelWidth)
+        assertEquals(720, m.panelHeight)
+        assertEquals(159f, m.mapX(0), 0.001f)
+        assertEquals(1761f, m.mapX(1602), 0.001f)
+        assertEquals(960f, m.mapX(801), 0.001f)
+        assertEquals(180f, m.mapY(0), 0.001f)
+        assertEquals(900f, m.mapY(720), 0.001f)
+    }
+
+    /** The same panel without margins on one axis is a real panel: scaled as before. */
+    @Test
+    fun framePanelWithMarginsOnOneAxisStillScales() {
+        val m = mapper(1920, 720, 1920, 1080, 0, 360)
+        assertEquals(1920, m.panelWidth)
+        assertEquals(960f, m.mapX(960), 0.001f)
+    }
+
     @Test
     fun validPanelStillScalesIntoVisibleVideoAndOffsetsMargins() {
         val m = mapper(1280, 480, 1920, 1080, 0, 360)

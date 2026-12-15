@@ -37,6 +37,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -68,9 +69,6 @@ class WirelessConnector(context: Context) {
 
     /** A wireless adapter got its one quick first try (see [WirelessBootstrap.isDongle]). */
     private val dongleQuickTryUsed = AtomicBoolean(false)
-    /** Head units that waited for the phone to send a WifiStartRequest: redials send one. */
-    private val waitingForPhone: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
     private var retries = 0
     private var restartRedials = 0
 
@@ -94,6 +92,22 @@ class WirelessConnector(context: Context) {
             adapter.getRemoteDevice(address)
         } catch (e: IllegalArgumentException) {
             throw WirelessException("bad Bluetooth address $address", e)
+        }
+        // A session that dropped left its Bluetooth link (and network) for this one: start over it.
+        parked.remove(device.address)?.let { p ->
+            // This connector owns the link now: its cancel() must also stop the session it resumes.
+            p.owner = this
+            current = p
+            try {
+                if (cancelled) p.abort()
+                return p.resume()
+            } catch (e: Exception) {
+                p.abort()
+                if (cancelled) throw e
+                l.w("wireless: no new session over the kept Bluetooth link (${e.message}), connecting afresh")
+            } finally {
+                current = null
+            }
         }
         val attempt = Attempt(adapter, device, l)
         current = attempt
@@ -153,6 +167,14 @@ class WirelessConnector(context: Context) {
         @Volatile private var setupRestart: WirelessBootstrapException? = null
         /** This attempt is an adapter's quick first try. */
         private var quickTry = false
+        /** While [parked]: the head unit's AAP server for the next session ([WirelessBootstrap.Listener.onStartAgain]). */
+        @Volatile private var again: CompletableFuture<Pair<String, Int>>? = null
+        /** The connector whose [cancel] ends this attempt: the one that resumed it, after a [resume]. */
+        @Volatile var owner: WirelessConnector = this@WirelessConnector
+        /** Counts [sessionClosed] parkings, so a timer from an earlier one leaves a later one alone. */
+        private val parkings = AtomicInteger()
+        /** The bootstrap's RFCOMM link has ended: nothing to keep. */
+        @Volatile private var linkEnded = false
 
         fun run(): Transport {
             // A secure RFCOMM connect to an unbonded device would start pairing.
@@ -173,7 +195,7 @@ class WirelessConnector(context: Context) {
                 }
                 val name = "wifi \"${net.ssid}\" $ip:$port (${deviceLabel(device)})"
                 // The transport's name goes into the session's own log lines: nothing private in it
-                val t = WirelessTransport(SocketTransport(tcpSocket, "wifi"), ::abort)
+                val t = WirelessTransport(SocketTransport(tcpSocket, "wifi"), ::sessionClosed)
                 transport = t
                 // A dead Wi-Fi link otherwise only shows up as a TCP timeout much later.
                 net.onLost = { t.close() }
@@ -192,7 +214,103 @@ class WirelessConnector(context: Context) {
 
         /** Stops the attempt (or the session) and releases everything it opened. Idempotent. */
         fun abort() {
+            parked.remove(device.address, this)
+            again?.completeExceptionally(WirelessException("cancelled"))
             if (aborted.compareAndSet(false, true)) releaseAll()
+        }
+
+        /**
+         * The session's TCP connection closed. A car takes a closed RFCOMM link for a phone that left and
+         * drops its Bluetooth, calls included (Taycan, 2026-12-10, 8dee48): keep the link and the network
+         * [PARK_MS] for a new session over them ([resume]), unless the link is gone already.
+         */
+        private fun sessionClosed() {
+            if (aborted.get()) return
+            val b = bootstrap
+            if (owner.cancelled || linkEnded || b == null || b.state != WirelessBootstrap.State.READY) {
+                abort()
+                return
+            }
+            again = CompletableFuture()
+            b.sessionEnded()
+            val parking = parkings.incrementAndGet()
+            parked.put(device.address, this)?.takeIf { it !== this }?.abort()
+            // TCP last: a lost Wi-Fi closes the transport from its callback, and the session's end
+            // reaches the service through this socket; by then the link must be parked (isKept).
+            tcp?.let { runCatching { it.close() } }
+            // The RFCOMM link ended while we parked it (see bootstrap()).
+            if (linkEnded) {
+                abort()
+                return
+            }
+            log.i("wireless: session over, keeping the Bluetooth link ${PARK_MS / 1000} s for the next one")
+            thread(name = "xf-wireless-parked", isDaemon = true) {
+                try { Thread.sleep(PARK_MS) } catch (_: InterruptedException) {}
+                if (parkings.get() == parking && parked.remove(device.address, this)) {
+                    log.i("wireless: no new session, releasing the kept Bluetooth link")
+                    abort()
+                }
+            }
+        }
+
+        /**
+         * A new session over the link [sessionClosed] kept: the head unit's WifiStartRequest (one sent
+         * during the last session, a new one, or its answer to ours), then TCP on the same network.
+         */
+        fun resume(): Transport = try {
+            resumeSession()
+        } catch (e: Throwable) {
+            // Like run(): whatever this try opened (a TCP socket an abort raced with) goes too.
+            aborted.set(true)
+            parked.remove(device.address, this)
+            releaseAll()
+            throw e
+        }
+
+        private fun resumeSession(): Transport {
+            checkNotAborted()
+            val future = again ?: throw WirelessException("no kept Bluetooth link")
+            val b = bootstrap ?: throw WirelessException("no kept Bluetooth link")
+            log.i("wireless: asking the car for a new session over the kept Bluetooth link")
+            b.askAgain(ASK_AGAIN_DELAY_MS)
+            val (ip, port) = try {
+                future.get(PARK_MS, TimeUnit.MILLISECONDS)
+            } catch (e: ExecutionException) {
+                throw (e.cause as? Exception) ?: e
+            } catch (e: TimeoutException) {
+                throw WirelessException("the car started no new session within ${PARK_MS / 1000} s", e)
+            }
+            val net = network ?: throw WirelessException("lost the head unit's network")
+            var n = net.network
+            val until = System.currentTimeMillis() + NETWORK_BACK_MS
+            while (n == null && System.currentTimeMillis() < until) {
+                checkNotAborted()
+                Thread.sleep(250)
+                n = net.network
+            }
+            if (n == null) throw WirelessException("the car's Wi-Fi did not come back")
+            val tcpSocket = connectTcp(n, ip, port)
+            if (!b.sessionConnected()) {
+                runCatching { tcpSocket.close() }
+                throw setupRestarted()
+            }
+            val t = WirelessTransport(SocketTransport(tcpSocket, "wifi"), ::sessionClosed)
+            transport = t
+            net.onLost = { t.close() }
+            checkNotAborted()
+            log.i("wireless: connected again over the kept Bluetooth link, ${ProjLog.p("$ip:$port")}")
+            return t
+        }
+
+        /**
+         * The bootstrap's RFCOMM link ended (closed by either side, or failed): a session running on goes on,
+         * but a link kept for the next one is no use any more. [sessionClosed] checks [linkEnded] after it
+         * parks, so one of the two always sees the other.
+         */
+        private fun linkEnded() {
+            linkEnded = true
+            again?.completeExceptionally(WirelessException("the car closed the Bluetooth link"))
+            if (parked.remove(device.address, this)) abort()
         }
 
         /** TCP, RFCOMM, then the network request (last, so a blocked join wakes up). Every close is idempotent. */
@@ -242,6 +360,10 @@ class WirelessConnector(context: Context) {
                 override fun onReady(ip: String, port: Int) {
                     ready.complete(ip to port)
                 }
+                override fun onStartAgain(ip: String, port: Int) {
+                    val f = again
+                    if (f == null || !f.complete(ip to port)) log.w("wireless: a new session offered with none expected, ignored")
+                }
             }, log, options)
             bootstrap = b
             checkNotAborted()
@@ -250,7 +372,9 @@ class WirelessConnector(context: Context) {
                     b.run()
                     // Some head units hang up once they have our answers; the session goes on.
                     log.i("wireless: Bluetooth bootstrap link ended")
+                    linkEnded()
                 } catch (e: Throwable) {
+                    linkEnded()
                     ready.completeExceptionally(e)
                     // The AAP server it announced is gone: don't let the TCP attempts run out on it.
                     if (e is WirelessBootstrapException && e.setupRestarted) {
@@ -361,8 +485,9 @@ class WirelessConnector(context: Context) {
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
-            tcp.close()
-            release()
+            // release() first: it keeps the Bluetooth link (or drops it) before the socket closes and the
+            // session's end reaches the service. It closes the same socket itself.
+            try { release() } finally { tcp.close() }
         }
     }
 
@@ -381,6 +506,29 @@ class WirelessConnector(context: Context) {
         private const val RETRY_DELAY_MS = 10_000L
         private const val RESTART_REDIALS = 2
         private const val PREFS = "xf_wireless"
+        /** How long a dropped session's Bluetooth link waits for the next session (our start requests run 50 s). */
+        private const val PARK_MS = 60_000L
+        /** The head unit's own WifiStartRequest gets this long before we send ours. */
+        private const val ASK_AGAIN_DELAY_MS = 2_000L
+        /** A car Wi-Fi that dropped gets this long to come back before a kept link is given up. */
+        private const val NETWORK_BACK_MS = 10_000L
+
+        /**
+         * Head units that waited for the phone to send a WifiStartRequest: redials send one. Kept for the
+         * process, not per connector: the next series (a new Bluetooth connection) must not wait in vain again.
+         */
+        private val waitingForPhone: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /** Links of dropped sessions kept for the next one, by car address (see Attempt.sessionClosed). */
+        private val parked = ConcurrentHashMap<String, Attempt>()
+
+        /** Whether the car at [address] has a Bluetooth link kept for a new session. */
+        fun isKept(address: String): Boolean = parked.containsKey(address)
+
+        /** Releases every kept link (projection stopped, or a session that ended on purpose). */
+        fun releaseKept() {
+            parked.values.toList().forEach { it.abort() }
+        }
 
         /**
          * A stable random id of this install, sent as device serial and phone_info.instance_id in the

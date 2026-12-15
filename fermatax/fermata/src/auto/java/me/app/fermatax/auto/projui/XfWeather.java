@@ -64,6 +64,15 @@ final class XfWeather {
 		return Math.max(0, nextFetch - SystemClock.elapsedRealtime());
 	}
 
+	/**
+	 * The last forecast fetched or restored, however old (see {@link #ageMs}); null before the first one.
+	 * For the light / night colours: its {@link #day} says whether the sun is up.
+	 */
+	@Nullable
+	static XfWeather latest() {
+		return cached;
+	}
+
 	/** Why there is (or isn't) a forecast. */
 	enum Status {
 		/** A forecast (possibly stale, see {@link #stale()}). */

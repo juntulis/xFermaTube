@@ -49,6 +49,7 @@ public class LauncherActivityDisplayTest {
 
 	private static final String TEST_PKG = "com.example.testapp";
 	private static final String TEST_CLS = "com.example.testapp.MainActivity";
+	private static final String REMOVED_MIRROR_MODE_EXTRA = "fermata.mirror.mode";
 	private static final int PHONE_SCREEN_FLAGS = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
 			WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD |
 			WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED;
@@ -153,7 +154,7 @@ public class LauncherActivityDisplayTest {
 	}
 
 	@Test
-	public void defaultDisplayKeepsMirrorPath() {
+	public void defaultDisplayStartsTheAppWithoutMirrorExtra() {
 		LauncherActivity activity = launchOnDisplay(null);
 		clickAppTile(activity, 0);
 
@@ -161,14 +162,12 @@ public class LauncherActivityDisplayTest {
 		assertNotNull(startedIntent);
 		assertEquals(TEST_PKG, startedIntent.getComponent().getPackageName());
 		assertEquals(TEST_CLS, startedIntent.getComponent().getClassName());
-		assertTrue("Default display must inject mirroring mode extra",
-				startedIntent.hasExtra(LauncherActivity.INTENT_EXTRA_MODE));
-		assertEquals(FermataApplication.get().getMirroringMode(),
-				startedIntent.getIntExtra(LauncherActivity.INTENT_EXTRA_MODE, -1));
+		assertFalse("The removed mirror mode extra must not be sent",
+				startedIntent.hasExtra(REMOVED_MIRROR_MODE_EXTRA));
 	}
 
 	@Test
-	public void virtualDisplaySkipsMirrorModeExtra() {
+	public void virtualDisplayStartsTheAppWithoutMirrorExtra() {
 		Display virtualDisplay = createSecondaryDisplay();
 		LauncherActivity activity = launchOnDisplay(virtualDisplay);
 		clickAppTile(activity, 0);
@@ -177,8 +176,8 @@ public class LauncherActivityDisplayTest {
 		assertNotNull(startedIntent);
 		assertEquals(TEST_PKG, startedIntent.getComponent().getPackageName());
 		assertEquals(TEST_CLS, startedIntent.getComponent().getClassName());
-		assertFalse("Virtual display must not inject mirroring mode extra",
-				startedIntent.hasExtra(LauncherActivity.INTENT_EXTRA_MODE));
+		assertFalse("The removed mirror mode extra must not be sent",
+				startedIntent.hasExtra(REMOVED_MIRROR_MODE_EXTRA));
 	}
 
 	@Test
@@ -189,7 +188,7 @@ public class LauncherActivityDisplayTest {
 	}
 
 	@Test
-	public void defaultDisplayKeepsThePhoneScreenFlagsForMirroring() {
+	public void defaultDisplayKeepsThePhoneScreenFlags() {
 		LauncherActivity activity = launchOnDisplay(null);
 
 		assertEquals(PHONE_SCREEN_FLAGS, activity.getWindow().getAttributes().flags & PHONE_SCREEN_FLAGS);

@@ -49,8 +49,8 @@ public final class XfNotifState {
 	private static final XfNotifState INSTANCE = new XfNotifState();
 	private final Handler main = new Handler(Looper.getMainLooper());
 	private final HashMap<String, String> lastText = new HashMap<>();
-	/** The message notifications present now: key -> package (main thread). */
-	private final HashMap<String, String> present = new HashMap<>();
+	/** The message notifications present now, by key (main thread). Memory only, gone with the notification. */
+	private final HashMap<String, Message> present = new HashMap<>();
 	private final CopyOnWriteArraySet<Listener> listeners = new CopyOnWriteArraySet<>();
 
 	private XfNotifState() {
@@ -72,8 +72,15 @@ public final class XfNotifState {
 	public int unreadCount(String pkg) {
 		if (pkg == null) return 0;
 		int n = 0;
-		for (String p : present.values()) if (pkg.equals(p)) n++;
+		for (Message m : present.values()) if (pkg.equals(m.pkg)) n++;
 		return n;
+	}
+
+	/** The unread message notifications present now, the newest first. Main thread. */
+	public java.util.List<Message> unread() {
+		java.util.ArrayList<Message> l = new java.util.ArrayList<>(present.values());
+		l.sort((a, b) -> Long.compare(b.when, a.when));
+		return l;
 	}
 
 	/** All unread message notifications present now. Main thread. */
@@ -150,8 +157,10 @@ public final class XfNotifState {
 		String seen = m.when + ":" + m.text.hashCode();
 		String pkg = m.pkg;
 		onMain(() -> {
-			if (!pkg.equals(present.put(key, pkg))) countsChanged();
-			if (seen.equals(lastText.put(key, seen)) || !announce) return;
+			Message old = present.put(key, m);
+			boolean same = seen.equals(lastText.put(key, seen));
+			if ((old == null) || !pkg.equals(old.pkg)) countsChanged();
+			if (same || !announce) return;
 			for (Listener l : listeners) l.onMessage(m);
 		});
 	}

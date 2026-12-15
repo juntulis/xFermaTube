@@ -116,26 +116,40 @@ final class XfProjDashboardViews {
 	}
 
 	/**
-	 * The dashboard's own day / night palette (mockup .scr and .scr.night): its background, text, glass
-	 * fills and hairlines, the status line, the section labels and the red badges.
+	 * The dashboard's palette. owner 2026-12-14: the white daytime palette (tried 12-12/13) was not wanted
+	 * and the dimmed night one neither, so the dashboard has one look again, the dark "day" one from before:
+	 * the LIGHT_* names hold those colours and the night palette below is never chosen
+	 * (XfProjDashboard.isNight).
 	 */
-	static final int DASH_BG = 0xff0b0d12, NIGHT_BG = 0xff040507;
-	static final int NIGHT_TEXT = 0xffbcc3cd, DASH_MUTED = 0xff9aa4b2, NIGHT_MUTED = 0xff6c7585;
-	static final int DASH_GLASS = 0x0dffffff, NIGHT_GLASS = 0x09ffffff, NIGHT_LINE = 0x0effffff;
-	static final int STATUS = 0xffc9d1dc, NIGHT_STATUS = 0xff9aa3b0, NIGHT_LIVE = 0xff2fa978;
+	static final int LIGHT_BG = 0xff0b0d12, LIGHT_CARD = 0x0dffffff, LIGHT_LINE = BORDER;
+	static final int LIGHT_GLASS = 0x0dffffff, LIGHT_PRESSED = PRESSED;
+	static final int LIGHT_TEXT = TEXT, LIGHT_MUTED = 0xff9aa4b2, LIGHT_STATUS = 0xffc9d1dc;
+	static final int LIGHT_ICON = 0xffe6ebf2;
+	static final int LIGHT_SYNC_LABEL = ORANGE_SOFT, LIGHT_PHONE_LABEL = BLUE_SOFT;
+	static final int LIGHT_LIVE = LIVE, LIGHT_DANGER = DANGER, LIGHT_BADGE = 0xffff4d5e;
+	/** Night (mockup .scr.night): near black, the text and the accents dimmed. Not used since 2026-12-14. */
+	static final int NIGHT_BG = 0xff040507, NIGHT_GLASS = 0x09ffffff, NIGHT_LINE = 0x0effffff;
+	static final int NIGHT_TEXT = 0xffbcc3cd, NIGHT_MUTED = 0xff6c7585, NIGHT_STATUS = 0xff9aa3b0;
+	static final int NIGHT_ICON = 0xffe6ebf2;
 	static final int NIGHT_SYNC_LABEL = 0xffb88452, NIGHT_PHONE_LABEL = 0xff6f8cbd;
-	static final int BADGE = 0xffff4d5e, NIGHT_BADGE = 0xffc23848;
+	static final int NIGHT_LIVE = 0xff2fa978, NIGHT_BADGE = 0xffc23848;
 
-	/** The dashboard's background: a warm glow top-left and a cool one top-right. */
-	static Drawable ambient(Context c) {
-		return ambient(c, false);
-	}
-
-	/** At night the background is darker and the glows at 30 %, so the screen's corners stay dark. */
+	/**
+	 * The dashboard's background: a warm glow top-left and a cool one top-right. On the light palette they
+	 * are a faint tint; at night the background is near black and the glows at 4 %, so the corners stay dark.
+	 */
 	static Drawable ambient(Context c, boolean night) {
 		int warm = night ? 0x0b000000 : 0x24000000, cool = night ? 0x0b000000 : 0x26000000;
-		return new LayerDrawable(new Drawable[]{new ColorDrawable(night ? NIGHT_BG : DASH_BG),
+		return new LayerDrawable(new Drawable[]{new ColorDrawable(night ? NIGHT_BG : LIGHT_BG),
 				glow(c, .04f, 0f, 460, warm | 0xff9f43), glow(c, 1f, 0f, 420, cool | 0x4f8dff)});
+	}
+
+	/** The press ripple of a {@link #pressable} view: dark on the light palette, white on the dark ones. */
+	static void rippleOn(View v, boolean light) {
+		Drawable fg = v.getForeground();
+		if (fg instanceof RippleDrawable) {
+			((RippleDrawable) fg).setColor(ColorStateList.valueOf(light ? LIGHT_PRESSED : PRESSED));
+		}
 	}
 
 	/** The mockup's night filter for bright surfaces (artwork, cards, app icons): brightness .58, saturation .75. */

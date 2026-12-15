@@ -116,6 +116,8 @@ public final class XfProjNotifBanner extends LinearLayout implements XfNotifStat
 		if ((rc != null) && rc.key.equals(m.key) && rc.to.equals(m.title) && (m.replyAction != null)) {
 			rc.setSender(text -> send(m, text));
 		}
+		// With the floating island the message shows in the island (XfProjMenu), not as a card at the top.
+		if (XfProjHost.menuIsland(host.prefs())) return;
 		onMessageRemoved(m.key);
 		// At most 3 cards take space: the oldest go at once (leaving ones included), the LayoutTransition closes the gap.
 		// The card being replied to stays (its "Sent" comes later): the oldest other one goes.

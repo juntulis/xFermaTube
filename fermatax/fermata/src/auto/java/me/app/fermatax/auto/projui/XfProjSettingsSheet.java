@@ -40,6 +40,7 @@ import java.util.function.Supplier;
 import me.aap.fermata.FermataApplication;
 import me.aap.fermata.addon.FermataAddon;
 import me.aap.fermata.ui.activity.MainActivityPrefs;
+import me.aap.fermata.projection.ProjectionPrefs;
 import me.aap.fermata.xf.XfConfig;
 import me.aap.utils.function.BooleanSupplier;
 import me.aap.utils.function.IntSupplier;
@@ -415,10 +416,13 @@ public final class XfProjSettingsSheet extends FrameLayout {
 			subtitleOf(value[0]).setText(delayLine());
 		});
 		if (yt == null) return;
-		choices(body, "⏱ badge on the video", "Sync keeps working when it is hidden", new String[]{"Off", "On"},
+		choices(body, "⏱ badge on the video", "The ⏱ button on the video: touch it to change the delay. Sync keeps working when it is hidden",
+				new String[]{"Off", "On"},
 				yt.getBooleanPref(YT_SYNC_BADGE) ? 1 : 0, i -> yt.applyBooleanPref(YT_SYNC_BADGE, i == 1));
 		int probe = yt.getIntPref(YT_LINK_PROBE);
-		choices(body, "Sync signal", "For automatic re-sync", new String[]{"Off", "Inaudible", "Audible"},
+		choices(body, "Sync signal", "During each 🎤 measurement the app plays a short signal and hears how late the car plays it, "
+				+ "so automatic sync works on every site. Inaudible: a tone too high to hear. Audible: chirps you can hear. "
+				+ "Off: where a site hides its sound, the delay is set by hand", new String[]{"Off", "Inaudible", "Audible"},
 				probe < 0 || probe > 2 ? 0 : probe, i -> yt.applyIntPref(YT_LINK_PROBE, i));
 	}
 
@@ -432,7 +436,8 @@ public final class XfProjSettingsSheet extends FrameLayout {
 	private void screenPage() {
 		Context c = getContext();
 		LinearLayout body = page("Car screen");
-		choices(body, "On start", null, new String[]{"Dashboard", "Dashboard + app"},
+		choices(body, "On start", "What the car screen shows when the phone connects: the dashboard alone, or with the default side app beside it",
+				new String[]{"Dashboard", "Dashboard + app"},
 				"split".equals(prefs.getString(PREF_START_MODE, "dashboard")) ? 1 : 0,
 				i -> save(prefs.edit().putString(PREF_START_MODE, i == 0 ? "dashboard" : "split")));
 		App side = installed(c, prefs.getString(PREF_SIDE_APP, "com.waze"));
@@ -445,8 +450,10 @@ public final class XfProjSettingsSheet extends FrameLayout {
 			pick.setCompoundDrawablesRelative(icon, null, null, null);
 			pick.setCompoundDrawablePadding(dp(c, 10));
 		}
-		row(body, "Default side app", side == null ? "Not installed: choose another" : "Opens in the split", pick);
-		stepper(body, "Video side width", null, () -> Math.round(fraction() * 100) + " %", step -> {
+		row(body, "Default side app", side == null ? "Not installed: choose another" :
+				"Opens beside the dashboard when On start is Dashboard + app", pick);
+		stepper(body, "Video side width", "How much of the screen YouTube, Web and the dashboard keep when an app opens beside them. "
+				+ "An app whose width you set yourself keeps its own", () -> Math.round(fraction() * 100) + " %", step -> {
 			float next = Math.max(.3f, Math.min(.8f, Math.round(fraction() * 20 + step) / 20f));
 			save(prefs.edit().putFloat(PREF_SPLIT_FRACTION, next));
 		}, dir -> dir < 0 ? fraction() > .3f + 1e-3f : fraction() < .8f - 1e-3f);
@@ -457,6 +464,11 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		}
 		row(body, "Dashboard apps", names.isEmpty() ? "None" : String.join(", ", names),
 				big("Edit ›", () -> open(this::dashboardAppsPage)));
+		// The projection reads it when a car connects (ProjectionPrefs); a synced video is still drawn at 30.
+		choices(body, "Frames per second", "60 is smoother and needs a car that supports it; 30 uses less battery. A synced video is drawn at 30 either way. "
+						+ "Applies from the next connection",
+				new String[]{"30", "60"}, ProjectionPrefs.fps(c) >= ProjectionPrefs.FPS_60 ? 1 : 0,
+				i -> ProjectionPrefs.setFps(c, i == 1 ? ProjectionPrefs.FPS_60 : ProjectionPrefs.FPS_30));
 	}
 
 	private float fraction() {
@@ -465,25 +477,46 @@ public final class XfProjSettingsSheet extends FrameLayout {
 
 	private void railPage() {
 		LinearLayout body = page("Menu & Back");
-		// Left / Right, not "driver side": that is wrong in right-hand-drive cars.
-		choices(body, "Edge", null, new String[]{"Left", "Right"},
-				"right".equals(prefs.getString(PREF_MENU_EDGE, "driver")) ? 1 : 0,
-				i -> save(prefs.edit().putString(PREF_MENU_EDGE, i == 0 ? "driver" : "right")));
-		// Where on the edge (hold-and-drag places them anywhere in between), how big, how see-through while untouched.
-		float y = prefs.getFloat(PREF_MENU_RAIL_Y, 0f);
-		float[] places = {-1f, 0f, 1f};
-		choices(body, "Place", "Or hold the buttons and drag them", new String[]{"Top", "Middle", "Bottom"},
-				y < -.33f ? 0 : y > .33f ? 2 : 1, i -> save(prefs.edit().putFloat(PREF_MENU_RAIL_Y, places[i])));
-		choices(body, "Size", null, new String[]{"S", "M", "L", "XL"}, nearest(MENU_RAIL_SIZES, railScale(prefs)),
+		// The island (docs/proto/nav-island2.html) next to the classic rail; the rail stays the default.
+		boolean isNew = XfProjRail.on(prefs);
+		choices(body, "Style", "New: a side menu with the apps you pinned; it folds into a small capsule. Edge: the earlier capsule on the "
+				+ "screen edge. Floating: the earlier bar with notifications, hold it to move it anywhere",
+				new String[]{"New", "Edge", "Floating"}, isNew ? 0 : menuIsland(prefs) ? 2 : 1, i -> {
+					save(prefs.edit().putBoolean(XfProjRail.PREF_ON, i == 0)
+							.putString(PREF_MENU_STYLE, i == 2 ? MENU_STYLE_ISLAND : MENU_STYLE_RAIL));
+					render(); // each style has rows of its own
+				});
+		if (isNew) {
+			choices(body, "Drag apps", "On: hold an app in the app list and drag it onto a side. Off: holding it asks for the side again",
+					new String[]{"On", "Off"}, prefs.getBoolean(XfProjDrawer.PREF_DRAG, true) ? 0 : 1,
+					i -> save(prefs.edit().putBoolean(XfProjDrawer.PREF_DRAG, i == 0)));
+			choices(body, "App search", "A search field with its own keyboard at the top of the app list",
+					new String[]{"On", "Off"}, prefs.getBoolean(XfProjDrawer.PREF_SEARCH, true) ? 0 : 1,
+					i -> save(prefs.edit().putBoolean(XfProjDrawer.PREF_SEARCH, i == 0)));
+		} else {
+			// Left / Right, not "driver side": that is wrong in right-hand-drive cars.
+			choices(body, "Screen edge", "Which side of the screen the menu is on", new String[]{"Left", "Right"},
+					"right".equals(prefs.getString(PREF_MENU_EDGE, "driver")) ? 1 : 0,
+					i -> save(prefs.edit().putString(PREF_MENU_EDGE, i == 0 ? "driver" : "right")));
+			// Where on the edge (hold-and-drag places them anywhere in between).
+			float y = prefs.getFloat(PREF_MENU_RAIL_Y, 0f);
+			float[] places = {-1f, 0f, 1f};
+			choices(body, "Place", "Edge capsule: how high it sits; or hold ☰ and drag it", new String[]{"Top", "Middle", "Bottom"},
+					y < -.33f ? 0 : y > .33f ? 2 : 1, i -> save(prefs.edit().putFloat(PREF_MENU_RAIL_Y, places[i])));
+		}
+		choices(body, "Size", "How big the menu and its buttons are", new String[]{"S", "M", "L", "XL"},
+				nearest(MENU_RAIL_SIZES, railScale(prefs)),
 				i -> save(prefs.edit().putInt(PREF_MENU_RAIL_SIZE, MENU_RAIL_SIZES[i])));
-		choices(body, "When idle", null, new String[]{"15 %", "25 %", "50 %", "Solid"},
+		choices(body, "When idle", isNew ? "How visible the folded menu is while nobody touches it; the new menu never goes below 35 %" :
+						"How visible the menu is while nobody touches it", new String[]{"15 %", "25 %", "50 %", "Solid"},
 				nearest(MENU_RAIL_ALPHAS, railAlpha(prefs)),
 				i -> save(prefs.edit().putInt(PREF_MENU_RAIL_ALPHA, MENU_RAIL_ALPHAS[i])));
 		int timeout = prefs.getInt(PREF_MENU_TIMEOUT_S, 6);
 		int[] seconds = {4, 6, 10};
-		choices(body, "Menu closes after", null, new String[]{"4 s", "6 s", "10 s"},
-				timeout == 4 ? 0 : timeout == 10 ? 2 : 1,
+		choices(body, "Menu closes after", "The open menu folds by itself this long after the last touch",
+				new String[]{"4 s", "6 s", "10 s"}, timeout == 4 ? 0 : timeout == 10 ? 2 : 1,
 				i -> save(prefs.edit().putInt(PREF_MENU_TIMEOUT_S, seconds[i])));
+		if (isNew) return; // its items are the pinned apps (the app list's Pin)
 		List<String> shown = new ArrayList<>();
 		for (String id : order) {
 			if (!id.equals("back") && enabled.contains(id)) shown.add(LABELS[Arrays.asList(MENU_ITEMS).indexOf(id)]);
@@ -498,15 +531,16 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		// assistant on the side, or Off (the key then asks "Where to?").
 		List<View> gemini = new ArrayList<>();
 		boolean isGemini = AssistantChoice.GEMINI.equals(AssistantChoice.of(prefs));
-		choices(body, "Wheel key and 🎙", null, new String[]{"Gemini", "Claude", "System", "Off"},
+		choices(body, "Wheel key and 🎙", "Which assistant the steering wheel's voice key and the 🎙 button start",
+				new String[]{"Gemini", "Claude", "System", "Off"},
 				AssistantChoice.indexOf(prefs.getString(AssistantChoice.PREF_ASSISTANT, null)), i -> {
 					save(prefs.edit().putString(AssistantChoice.PREF_ASSISTANT, AssistantChoice.VALUES[i]));
 					for (View v : gemini) v.setVisibility(i == 0 ? VISIBLE : GONE);
 				});
-		gemini.add(choices(body, "Navigation from Gemini", null, new String[]{"Waze", "Google Maps"},
+		gemini.add(choices(body, "Navigation from Gemini", "The app a route asked from Gemini opens in", new String[]{"Waze", "Google Maps"},
 				AssistantChoice.navToWaze(prefs) ? 0 : 1,
 				i -> save(prefs.edit().putBoolean(AssistantChoice.PREF_GEMINI_NAV_WAZE, i == 0))));
-		gemini.add(choices(body, "Apps Gemini opens", "A route, a call…: on the phone or beside the video",
+		gemini.add(choices(body, "Apps Gemini opens", "A route, a call… Car: they show beside our screen. Phone: they stay on the phone",
 				new String[]{"Phone", "Car"}, prefs.getBoolean(XfAssistant.PREF_APPS_TO_CAR, true) ? 1 : 0,
 				i -> save(prefs.edit().putBoolean(XfAssistant.PREF_APPS_TO_CAR, i == 1))));
 		for (View v : gemini) v.setVisibility(isGemini ? VISIBLE : GONE);
@@ -517,36 +551,27 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		if (s == null) return;
 		LinearLayout body = page("YouTube");
 		View[] upTo = new View[1];
-		choices(body, "Highest quality", null, new String[]{"Off", "On"}, s.getBooleanPref(YT_HIGHEST) ? 1 : 0, i -> {
+		choices(body, "Highest quality", "On: a video starts at the best quality, up to the limit below. Off: YouTube chooses",
+				new String[]{"Off", "On"}, s.getBooleanPref(YT_HIGHEST) ? 1 : 0, i -> {
 			s.applyBooleanPref(YT_HIGHEST, i == 1);
 			upTo[0].setVisibility(i == 1 ? VISIBLE : GONE);
 		});
 		int max = s.getIntPref(YT_MAX_QUALITY);
-		upTo[0] = choices(body, "Up to", "Less data and battery below the top", new String[]{"720p", "1080p", "No limit"},
+		upTo[0] = choices(body, "Up to", "The delayed picture is never drawn wider than 1280 px: more than 1080p only costs data and battery", new String[]{"720p", "1080p", "No limit"},
 				max < 0 || max > 2 ? 1 : max, i -> s.applyIntPref(YT_MAX_QUALITY, i));
 		upTo[0].setVisibility(s.getBooleanPref(YT_HIGHEST) ? VISIBLE : GONE);
-		choices(body, "Skip ads", null, new String[]{"Off", "On"}, s.getBooleanPref(YT_SKIP_ADS) ? 1 : 0,
+		choices(body, "Skip ads", "Skips YouTube's video ads by itself", new String[]{"Off", "On"}, s.getBooleanPref(YT_SKIP_ADS) ? 1 : 0,
 				i -> s.applyBooleanPref(YT_SKIP_ADS, i == 1));
-		choices(body, "SponsorBlock", "Skips sponsor segments", new String[]{"Off", "On"},
+		choices(body, "SponsorBlock", "Skips the sponsor segments inside a video that viewers have marked", new String[]{"Off", "On"},
 				s.getBooleanPref(YT_SPONSOR_BLOCK) ? 1 : 0, i -> s.applyBooleanPref(YT_SPONSOR_BLOCK, i == 1));
 	}
 
 	private void lookPage() {
 		LinearLayout body = page("Look");
-		// Auto: the car's day / night signal (else the app's own look); Day / Night: always, also in the app.
-		String colours = prefs.getString(PREF_COLOURS, COLOURS_AUTO);
-		choices(body, "Colours", null, new String[]{"Day", "Night", "Auto"},
-				COLOURS_DAY.equals(colours) ? 0 : COLOURS_NIGHT.equals(colours) ? 1 : 2, i -> {
-					PreferenceStore s = app;
-					if (s != null && i < 2) s.applyIntPref(MainActivityPrefs.GLASS_APPEARANCE,
-							i == 0 ? MainActivityPrefs.GLASS_APPEARANCE_DAY : MainActivityPrefs.GLASS_APPEARANCE_NIGHT);
-					XfProjDashboard.clearNightOverride();
-					save(prefs.edit().putString(PREF_COLOURS, i == 0 ? COLOURS_DAY : i == 1 ? COLOURS_NIGHT : COLOURS_AUTO));
-				});
 		PreferenceStore a = app;
 		Pref<IntSupplier> size = MainActivityPrefs.XF_CAR_CONTROLS_SIZE;
 		if (a != null && size != null) {
-			stepper(body, "Player controls", "Auto fits the car screen", () -> {
+			stepper(body, "Player controls", "The size of the player's bar and buttons. Auto fits the car screen", () -> {
 				int v = CONTROLS_SIZES[nearest(CONTROLS_SIZES, a.getIntPref(size))];
 				return v == 100 ? "Auto" : v + " %";
 			}, step -> {
@@ -557,7 +582,7 @@ public final class XfProjSettingsSheet extends FrameLayout {
 				return i >= 0 && i < CONTROLS_SIZES.length;
 			});
 		}
-		choices(body, "Motion", null, new String[]{"Full", "Reduced"},
+		choices(body, "Motion", "Reduced: plain fades, nothing slides or grows", new String[]{"Full", "Reduced"},
 				prefs.getBoolean(XfMotion.PREF_REDUCE_MOTION, false) ? 1 : 0,
 				i -> save(prefs.edit().putBoolean(XfMotion.PREF_REDUCE_MOTION, i == 1)));
 	}
@@ -748,7 +773,7 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		LinearLayout text = column(c);
 		text.addView(text(c, title, 16.5f, TEXT), FULL, WRAP);
 		TextView s = text(c, sub == null ? "" : sub, 13.5f, SUB);
-		s.setMaxLines(2);
+		s.setMaxLines(4);
 		s.setVisibility(sub == null || sub.isEmpty() ? GONE : VISIBLE);
 		text.addView(s, FULL, WRAP);
 		r.addView(text);

@@ -90,25 +90,43 @@ public final class XfWebSync {
 		b.append("<!doctype html><html><head><meta charset=\"utf-8\">")
 				.append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
 				.append("<title>Start</title><style>")
-				.append("html,body{margin:0;background:#18191c;color:#e8eaed;font:500 20px/1.3 sans-serif}")
-				.append("h2{margin:18px 22px 0;font-size:17px;font-weight:600;opacity:.65}")
-				.append("main{padding:12px 20px 20px;display:grid;gap:14px;")
-				.append("grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}")
-				.append(".t{position:relative;display:flex}")
-				.append(".t>a.o{flex:1;padding-right:64px}")
-				.append("a{display:flex;flex-direction:column;justify-content:center;min-height:96px;")
-				.append("padding:14px 18px;border-radius:16px;background:#2a2c31;color:inherit;")
-				.append("text-decoration:none;overflow:hidden;box-sizing:border-box}")
-				.append("a.o{background:#26324a}a.o.c{outline:2px solid #8ab4f8}")
-				.append("a.x{position:absolute;right:6px;top:50%;transform:translateY(-50%);min-height:0;")
-				.append("width:52px;height:52px;padding:0;align-items:center;border-radius:26px;")
-				.append("background:rgba(255,255,255,.12);font-size:26px}")
-				.append("a:active,a:focus{background:#3c4049;outline:2px solid #8ab4f8}")
-				.append(".n{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;")
+				// The car dashboard's look (XfProjDashboardViews): dark glass, 24 dp cards, dot + capital
+				// section titles; the left 80 dp stay clear of the menu rail's handle.
+				.append("html,body{margin:0;min-height:100%;color:#f1f5f9;font:500 20px/1.3 sans-serif;")
+				.append("background:radial-gradient(900px 500px at 10% -10%,rgba(234,88,12,.14),transparent 60%),")
+				.append("radial-gradient(900px 500px at 100% 0,rgba(59,130,246,.16),transparent 60%),#0b0d12}")
+				.append("h2{display:flex;align-items:center;gap:10px;margin:22px 32px 12px 80px;font-size:15px;")
+				.append("font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#91baff}")
+				.append("h2:before{content:'';width:9px;height:9px;border-radius:5px;background:#4f8dff}")
+				.append("h2.k{color:#ffb36b}h2.k:before{background:#ff9f43}")
+				.append("main{padding:0 32px 8px 80px;display:grid;gap:16px;")
+				.append("grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}")
+				.append(".t{position:relative;display:flex;min-width:0}")
+				.append(".t>a.o{flex:1;padding-right:88px}")
+				.append("a{display:flex;align-items:center;gap:16px;min-height:104px;min-width:0;")
+				.append("padding:0 18px;border-radius:24px;background:#12161d;border:1px solid rgba(255,255,255,.09);")
+				.append("color:inherit;text-decoration:none;overflow:hidden;box-sizing:border-box}")
+				.append("a.o.c{background:linear-gradient(135deg,#15538a,#3b82f6 60%,#4c1d95);border-color:transparent}")
+				.append("a.o.c .h{color:#dbe7ff}")
+				.append("a.x{position:absolute;right:12px;top:50%;transform:translateY(-50%);min-height:0;")
+				.append("width:64px;height:64px;padding:0;justify-content:center;border-radius:32px;border:0;")
+				.append("background:rgba(255,255,255,.08);font-size:30px}")
+				.append("a:active,a:focus{background:#1a1f28;outline:2px solid #91baff}")
+				.append(".i{flex:none;width:60px;height:60px;border-radius:18px;display:flex;align-items:center;")
+				.append("justify-content:center;font-size:28px;font-weight:800;color:#fff}")
+				.append(".i0{background:linear-gradient(135deg,#7c3aed,#4338ca)}")
+				.append(".i1{background:linear-gradient(135deg,#16a34a,#0f766e)}")
+				.append(".i2{background:linear-gradient(135deg,#06b6d4,#0e7490)}")
+				.append(".i3{background:linear-gradient(135deg,#ef4444,#9f1239)}")
+				.append(".i4{background:linear-gradient(135deg,#f97316,#c2410c)}")
+				.append(".i5{background:linear-gradient(135deg,#0ea5e9,#1d4ed8)}")
+				.append(".w{display:flex;flex-direction:column;min-width:0}")
+				.append(".n{font-weight:600;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;")
 				.append("-webkit-line-clamp:2;-webkit-box-orient:vertical}")
-				.append(".h{margin-top:6px;font-size:15px;opacity:.6;white-space:nowrap;overflow:hidden;")
+				.append(".h{margin-top:4px;font-size:15px;color:#94a3b8;white-space:nowrap;overflow:hidden;")
 				.append("text-overflow:ellipsis}")
-				.append(".e{padding:12px 24px 24px;font-size:19px;opacity:.75;max-width:720px}")
+				.append(".e{margin:0 32px 24px 80px;padding:22px 24px;font-size:19px;color:#94a3b8;max-width:720px;")
+				.append("border:2px dashed rgba(255,255,255,.18);border-radius:24px}")
 				.append("</style></head><body>");
 		if (!tabs.isEmpty()) {
 			b.append("<h2>Open pages</h2><main>");
@@ -117,14 +135,14 @@ public final class XfWebSync {
 				String name = t.title.isEmpty() ? t.url : t.title;
 				b.append("<div class=\"t\"><a class=\"o").append((i == current) ? " c" : "")
 						.append("\" href=\"https://xf.invalid/tab?i=").append(i).append("\">")
-						.append("<span class=\"n\">").append(html(name)).append("</span><span class=\"h\">")
-						.append(html(host(t.url))).append("</span></a>")
+						.append(siteIcon(t.url)).append("<span class=\"w\"><span class=\"n\">").append(html(name))
+						.append("</span><span class=\"h\">").append(html(host(t.url))).append("</span></span></a>")
 						.append("<a class=\"x\" aria-label=\"Close\" href=\"https://xf.invalid/close?i=")
 						.append(i).append("\">×</a></div>");
 			}
 			b.append("</main>");
 		}
-		b.append("<h2>Bookmarks</h2>");
+		b.append("<h2 class=\"k\">Bookmarks</h2>");
 		int n = 0;
 		StringBuilder tiles = new StringBuilder();
 		for (java.util.Map.Entry<String, String> e : bookmarks.entrySet()) {
@@ -132,9 +150,9 @@ public final class XfWebSync {
 			if ((url == null) || !(url.startsWith("https://") || url.startsWith("http://"))) continue;
 			String name = e.getValue();
 			if ((name == null) || name.trim().isEmpty()) name = url;
-			tiles.append("<a href=\"").append(html(url)).append("\"><span class=\"n\">")
-					.append(html(name.trim())).append("</span><span class=\"h\">").append(html(host(url)))
-					.append("</span></a>");
+			tiles.append("<a href=\"").append(html(url)).append("\">").append(siteIcon(url))
+					.append("<span class=\"w\"><span class=\"n\">").append(html(name.trim()))
+					.append("</span><span class=\"h\">").append(html(host(url))).append("</span></span></a>");
 			n++;
 		}
 		if (n == 0) {
@@ -144,6 +162,17 @@ public final class XfWebSync {
 			b.append("<main>").append(tiles).append("</main>");
 		}
 		return b.append("</body></html>").toString();
+	}
+
+	/** A site's letter on a coloured square (the colour follows the site, so it stays the same). */
+	private static String siteIcon(String url) {
+		// The site's name, not its sub-domain: web.stremio.com -> stremio
+		String[] p = host(url).split("\\.");
+		String h = (p.length >= 2) ? p[p.length - 2] : p[0];
+		if ((p.length >= 3) && (h.length() <= 3)) h = p[p.length - 3];   // bbc.co.uk -> bbc
+		int cp = h.isEmpty() ? '?' : h.codePointAt(0);
+		String letter = html(new String(Character.toChars(cp)).toUpperCase(java.util.Locale.ROOT));
+		return "<span class=\"i i" + Math.floorMod(h.hashCode(), 6) + "\">" + letter + "</span>";
 	}
 
 	private static String host(String url) {
@@ -266,8 +295,8 @@ public final class XfWebSync {
 		String conn = connection(v.getContext());
 		if (!"usb".equals(conn) && !"wifi".equals(conn) && !PROJ.equals(conn)) return -1;
 		SharedPreferences p = prefs();
-		if (!p.contains("d_" + conn)) return -1;
-		return Math.max(0, Math.min(3000, p.getInt("d_" + conn, 0)));
+		if (!p.contains(name("d_", conn))) return -1;
+		return Math.max(0, Math.min(3000, p.getInt(name("d_", conn), 0)));
 	}
 
 	private static String script(Context ctx) {
@@ -321,6 +350,11 @@ public final class XfWebSync {
 		}
 	}
 
+	/** The prefs name of a connection's value: the projection's is kept per car (XfSyncPrefs). */
+	private static String name(String prefix, String conn) {
+		return me.aap.fermata.xf.XfSyncPrefs.prefName(FermataApplication.get(), prefix, conn);
+	}
+
 	private static SharedPreferences prefs() {
 		return FermataApplication.get().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
 	}
@@ -337,13 +371,13 @@ public final class XfWebSync {
 
 	private static String seed(String conn) {
 		SharedPreferences p = prefs();
-		Integer k = p.contains("k_" + conn) ? Integer.valueOf(p.getInt("k_" + conn, 0)) : null;
+		Integer k = p.contains(name("k_", conn)) ? Integer.valueOf(p.getInt(name("k_", conn), 0)) : null;
 		for (String c : new String[]{"usb", "wifi", "phone"}) {
 			if ((k == null) && p.contains("k_" + c)) k = p.getInt("k_" + c, 0);
 		}
 		String ks = (k != null) ? "k:" + k : "";
-		if (!p.contains("d_" + conn)) return ks.isEmpty() ? "null" : "{" + ks + "}";
-		return "{d:" + p.getInt("d_" + conn, 0) + ",o:" + p.getInt("o_" + conn, 0) +
+		if (!p.contains(name("d_", conn))) return ks.isEmpty() ? "null" : "{" + ks + "}";
+		return "{d:" + p.getInt(name("d_", conn), 0) + ",o:" + p.getInt(name("o_", conn), 0) +
 				(ks.isEmpty() ? "" : "," + ks) + "}";
 	}
 
@@ -382,12 +416,12 @@ public final class XfWebSync {
 			Integer c = (s.length == 4) ? Integer.valueOf(Integer.parseInt(s[3])) : null;
 			if ((c != null) && ((c < -500) || (c > 500))) return;
 			SharedPreferences p = prefs();
-			if (p.contains("d_" + conn) && (p.getInt("d_" + conn, 0) == d) && (p.getInt("o_" + conn, 0) == o) &&
-					((c == null) || (p.contains("k_" + conn) && (p.getInt("k_" + conn, 0) == c))))
+			if (p.contains(name("d_", conn)) && (p.getInt(name("d_", conn), 0) == d) && (p.getInt(name("o_", conn), 0) == o) &&
+					((c == null) || (p.contains(name("k_", conn)) && (p.getInt(name("k_", conn), 0) == c))))
 				return;
 			if (!proj) stateAt = now;
-			SharedPreferences.Editor e = p.edit().putInt("d_" + conn, d).putInt("o_" + conn, o);
-			if (c != null) e.putInt("k_" + conn, c);
+			SharedPreferences.Editor e = p.edit().putInt(name("d_", conn), d).putInt(name("o_", conn), o);
+			if (c != null) e.putInt(name("k_", conn), c);
 			e.apply();
 		} catch (NumberFormatException ignore) {
 		}

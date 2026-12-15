@@ -147,4 +147,30 @@ public class NavRedirectTest {
 		assertTrue(CarDisplayServerImpl.assistantRanRecently(1_000_000, 1_000_000 + 179_999));
 		assertFalse(CarDisplayServerImpl.assistantRanRecently(1_000_000, 1_000_000 + 180_000));
 	}
+
+	/** The car's Gemini is the overlay (2026-12-10): its unmarked navigation links count as the assistant's too. */
+	@Test
+	public void theOverlayCountsWhileItRunsAndAMinuteAfter() {
+		long t = 1_000_000;
+		assertFalse("never started", CarDisplayServerImpl.overlayRecent(false, -1, t));
+		assertFalse("never started", CarDisplayServerImpl.overlayRecent(true, -1, t));
+		assertTrue("just started", CarDisplayServerImpl.overlayRecent(true, t, t));
+		assertTrue("still running", CarDisplayServerImpl.overlayRecent(true, t, t + 179_999));
+		assertFalse("an end that never came does not keep it open", CarDisplayServerImpl.overlayRecent(true, t, t + 180_000));
+		assertTrue("just ended", CarDisplayServerImpl.overlayRecent(false, t, t + 59_999));
+		assertFalse("the user's own Maps a minute later", CarDisplayServerImpl.overlayRecent(false, t, t + 60_000));
+		assertFalse("a clock that went back", CarDisplayServerImpl.overlayRecent(true, t, t - 1));
+	}
+
+	/** Maps open in the background takes the assistant's navigation in its old task: seen again by its new link. */
+	@Test
+	public void aMapsTaskIsLookedAtAgainOnlyWithAnotherLink() {
+		String nav = "google.navigation:q=54.6,25.2";
+		assertTrue("a new task", NavRedirectPoller.isNewLink(null, nav));
+		assertTrue("a new task without a link", NavRedirectPoller.isNewLink(null, null));
+		assertFalse("the same link", NavRedirectPoller.isNewLink(NavRedirectPoller.linkHash(nav), nav));
+		assertFalse("still no link", NavRedirectPoller.isNewLink(NavRedirectPoller.linkHash(null), null));
+		assertTrue("opened from the launcher, then a route", NavRedirectPoller.isNewLink(NavRedirectPoller.linkHash(null), nav));
+		assertTrue("another route", NavRedirectPoller.isNewLink(NavRedirectPoller.linkHash(nav), "geo:0,0?q=Lidl"));
+	}
 }

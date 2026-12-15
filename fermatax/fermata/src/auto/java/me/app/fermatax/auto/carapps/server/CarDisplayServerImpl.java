@@ -54,9 +54,13 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	private volatile int displayId = -1;
 	/** Put to sleep by setDisplayAwake(false): the side pane is hidden. */
 	private volatile boolean displayAsleep;
+	/** Two apps side by side: a second display of the same virtual device (attachSecond), -1 without one. */
+	private volatile VirtualDisplay secondDisplay;
+	private volatile int secondId = -1;
 	private IBinder clientBinder;
 	private final Runnable idleExit = this::onIdleTimer;
 	private final ShellAudioCapture audio = new ShellAudioCapture();
+	private final ShellMicCapture mic = new ShellMicCapture();
 	private final HiddenAssistantDisplay assistant = new HiddenAssistantDisplay();
 	/** One startGeminiLive at a time: one hidden display and one UiAutomation. */
 	private final Object liveLock = new Object();
@@ -92,7 +96,8 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	@Override
 	public int capabilities() {
 		boolean own = (carDevice != null) || (displayWakeLock != null);
-		return Hidden.getCapabilities() | (own ? ICarDisplayServer.CAP_OWN_POWER_GROUP : 0);
+		return Hidden.getCapabilities() | (own ? ICarDisplayServer.CAP_OWN_POWER_GROUP : 0)
+				| ((carDevice != null) ? ICarDisplayServer.CAP_SECOND_DISPLAY : 0);
 	}
 
 	@Override
@@ -190,6 +195,7 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	}
 
 	private void releaseDisplay() {
+		releaseSecondInternal(); // before its device goes
 		displayAsleep = false; // a new display starts awake
 		if (displayWakeLock != null) {
 			displayWakeLock.release();
@@ -286,6 +292,10 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 			return;
 		}
 
+		injectTo(displayId, e);
+	}
+
+	private static void injectTo(int displayId, MotionEvent e) {
 		if (displayId >= 0 && e != null) {
 			Hidden.setDisplayId(e, displayId);
 			boolean ok = Hidden.injectInputEvent(e, 0);
@@ -300,12 +310,153 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		}
 	}
 
+	// ------------------------------------------------------------------ the second display (two apps side by side)
+
+	@Override
+	public synchronized int attachSecond(Surface s, int w, int h, int dpi) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return -1;
+		CarVirtualDevice device = carDevice;
+		// Only beside a car display, and only in its virtual device: one power group, asleep and awake together.
+		if ((device == null) || (displayId < 0) || !canResize(w, h, dpi)) return -1;
+		VirtualDisplay d = secondDisplay;
+		if ((d != null) && (d.getDisplay() != null) && d.getDisplay().isValid()) {
+			setSecondSurfaceInternal(s, w, h, dpi);
+			return secondId;
+		}
+		releaseSecondInternal();
+		long token = Binder.clearCallingIdentity();
+		try {
+			d = device.addDisplay(DISPLAY_NAME + "-2", w, h, dpi, s, VirtualDisplayFlags.forVirtualDevice(Build.VERSION.SDK_INT));
+			if ((d == null) || (d.getDisplay() == null)) {
+				if (d != null) {
+					try {
+						d.release();
+					} catch (Throwable ignored) {
+					}
+				}
+				return -1;
+			}
+			secondDisplay = d;
+			secondId = d.getDisplay().getDisplayId();
+			Hidden.setDisplayImePolicy(secondId, 0); // 0 = LOCAL, like the first
+			android.util.Log.i("CarDisplayServer", "Second display #" + secondId + " " + w + "x" + h);
+			return secondId;
+		} finally {
+			Binder.restoreCallingIdentity(token);
+		}
+	}
+
+	@Override
+	public void setSecondSurface(@Nullable Surface s, int w, int h, int dpi) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return;
+		setSecondSurfaceInternal(s, w, h, dpi);
+	}
+
+	private synchronized void setSecondSurfaceInternal(@Nullable Surface s, int w, int h, int dpi) {
+		VirtualDisplay d = secondDisplay;
+		if (d == null) return;
+		try {
+			d.setSurface(s);
+			if (canResize(w, h, dpi)) d.resize(w, h, dpi);
+		} catch (Throwable ignored) {
+		}
+	}
+
+	@Override
+	public void injectSecond(MotionEvent e) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return;
+		injectTo(secondId, e);
+	}
+
+	@Override
+	public void injectSecondKey(int keyCode) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return;
+		injectKeyTo(secondId, keyCode);
+	}
+
+	@Override
+	public int launchSecond(ComponentName c, int intentFlags) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return -1;
+		// Never our own app: its car screen is the one that shows this display.
+		if ((c != null) && (appPackage != null) && appPackage.equals(c.getPackageName())) return -1;
+		// Not while the display is being removed: an app started for a display that is gone could land on the phone's.
+		synchronized (secondLaunch) {
+			return launchOn(secondId, c, intentFlags);
+		}
+	}
+
+	/** Held while an app starts on the second display and while that display is removed. */
+	private final Object secondLaunch = new Object();
+
+	@Override
+	public int secondTasksShown() {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return 0;
+		int id = secondId;
+		if (id < 0) return 0;
+		long token = Binder.clearCallingIdentity();
+		try {
+			return countShown(Hidden.getTasksOnDisplay(id));
+		} finally {
+			Binder.restoreCallingIdentity(token);
+		}
+	}
+
+	@Override
+	public void releaseSecond() {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return;
+		long token = Binder.clearCallingIdentity();
+		try {
+			releaseSecondInternal();
+		} finally {
+			Binder.restoreCallingIdentity(token);
+		}
+	}
+
+	/**
+	 * The second display goes. Its tasks are closed first: the tasks of a removed display move to the phone's own
+	 * screen, and nobody asked for the app there. Never our own app's task.
+	 */
+	@SuppressLint("NewApi") // the server only runs on Android 11+ (CarAppsFeature.visible)
+	private synchronized void releaseSecondInternal() {
+		if (secondDisplay == null) return;
+		synchronized (secondLaunch) { // a launch that runs now ends first, and its task is closed below
+			removeSecond();
+		}
+	}
+
+	@SuppressLint("NewApi")
+	private void removeSecond() {
+		VirtualDisplay d = secondDisplay;
+		int id = secondId;
+		secondDisplay = null;
+		secondId = -1;
+		if (d == null) return;
+		try {
+			for (int i = 0; (i < 8) && (id >= 0); i++) {
+				ActivityManager.RunningTaskInfo t = Hidden.getTopTask(id);
+				if ((t == null) || (t.topActivity == null)) break;
+				if ((appPackage != null) && appPackage.equals(t.topActivity.getPackageName())) break;
+				if (!Hidden.removeTask(t.taskId)) break;
+			}
+		} catch (Throwable ignored) {
+		}
+		try {
+			d.release();
+		} catch (Throwable ignored) {
+		}
+		android.util.Log.i("CarDisplayServer", "Second display removed");
+	}
+
 	@Override
 	public void injectKey(int keyCode) {
 		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) {
 			return;
 		}
 
+		injectKeyTo(displayId, keyCode);
+	}
+
+	private static void injectKeyTo(int displayId, int keyCode) {
 		if (displayId >= 0) {
 			boolean ok = false;
 			try {
@@ -336,6 +487,10 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 			return -1;
 		}
 
+		return launchOn(displayId, c, intentFlags);
+	}
+
+	private static int launchOn(int displayId, ComponentName c, int intentFlags) {
 		if (displayId < 0 || c == null) {
 			return -1;
 		}
@@ -492,7 +647,7 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	static final int START_REFUSED = -2;
 	static final int START_AM_FAILED = -3;
 	/** Polling for Gemini's Live button after starting it. */
-	static final long LIVE_SEARCH_MS = 8000;
+	static final long LIVE_SEARCH_MS = 12000;
 	static final long LIVE_POLL_MS = 400;
 	static final String GEMINI_ENTRY = "com.google.android.apps.bard/.shellapp.BardEntryPointActivity";
 
@@ -580,14 +735,29 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		uiThread.start();
 		try {
 			boolean connected = false;
+			int taps = 0;
 			long end = SystemClock.elapsedRealtime() + LIVE_SEARCH_MS;
 			while (SystemClock.elapsedRealtime() < end) {
 				SystemClock.sleep(LIVE_POLL_MS);
 				if (assistant.displayId() != id) break; // stopHiddenAssistant meanwhile
 				int r = LiveButtonClicker.tryOnce(id, displayId, uiThread.getLooper(), trace);
 				lastGeminiTrace = trace.toString();
+				if (r == LiveButtonClicker.CLICKED) {
+					int shown = awaitLive(id, uiThread.getLooper());
+					if (shown != LiveButtonClicker.LIVE_SHOWN && shown != LiveButtonClicker.UNAVAILABLE) {
+						taps++;
+						android.util.Log.i("CarDisplayServer", "Live did not open after tap " + taps
+								+ (shown == LiveButtonClicker.LIVE_NOT_SHOWN_KEYBOARD ? ", keyboard up" : ""));
+						lastGeminiTrace = trace + ", Live not open after tap " + taps;
+						if (shown == LiveButtonClicker.LIVE_NOT_SHOWN_KEYBOARD) LiveButtonClicker.key(id, KEYCODE_BACK);
+						if (taps < LIVE_TAPS) continue;
+						return LiveButtonClicker.NOT_FOUND;
+					}
+				}
 				if (r >= LiveButtonClicker.CLICKED) {
-					android.util.Log.i("CarDisplayServer", "Gemini Live started, code " + r + ", " + trace);
+					android.util.Log.i("CarDisplayServer", "Gemini Live started, code " + r + ", " + trace
+							+ (taps > 0 ? ", taps " + (taps + 1) : ""));
+					matchAssistantVolume();
 					return r;
 				}
 				if (r == LiveButtonClicker.NOT_FOUND) connected = true;
@@ -598,6 +768,136 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		} finally {
 			uiThread.quitSafely();
 		}
+	}
+
+	/** Taps on the Live button before giving up when Live does not open, and how long each gets to open it. */
+	private static final int LIVE_TAPS = 3;
+	private static final long LIVE_OPEN_WAIT_MS = 2400;
+	private static final long LIVE_OPEN_POLL_MS = 400;
+	private static final int KEYCODE_BACK = 4;
+
+	/** Waits for Live's own screen after a tap: LIVE_SHOWN, LIVE_NOT_SHOWN(_KEYBOARD) or UNAVAILABLE. */
+	private int awaitLive(int id, android.os.Looper looper) {
+		long until = SystemClock.elapsedRealtime() + LIVE_OPEN_WAIT_MS;
+		int shown = LiveButtonClicker.LIVE_NOT_SHOWN;
+		while (SystemClock.elapsedRealtime() < until && assistant.displayId() == id) {
+			SystemClock.sleep(LIVE_OPEN_POLL_MS);
+			shown = LiveButtonClicker.liveShown(id, looper);
+			if (shown == LiveButtonClicker.LIVE_SHOWN || shown == LiveButtonClicker.UNAVAILABLE) return shown;
+		}
+		return shown;
+	}
+
+	private static final int KEYCODE_ASSIST = 219, KEYCODE_SLEEP = 223, KEYCODE_WAKEUP = 224;
+	/** How long the lock screen overlay's microphone is looked for after ASSIST (it goes again untouched). */
+	private static final long LOCK_MIC_SEARCH_MS = 4000;
+	/** A lock screen Gemini runs (startGeminiOnLockScreen), and whether its start turned the screen on. */
+	private volatile boolean lockSession, lockWoke;
+	/** When that Gemini last started or ended (elapsedRealtime), -1 never: see overlayRecent. */
+	private volatile long lockSeenMs = -1;
+
+	/**
+	 * Gemini on a locked phone: Live and the hidden display need the phone unlocked (2026-12-10: on the hidden,
+	 * always-unlocked display Gemini ignored Live and its microphone), but ASSIST brings Gemini's own lock screen
+	 * overlay, which answers aloud once its microphone is tapped (the user's Gemini setting allows it). 1 tapped,
+	 * 0 no overlay or microphone, negative failed.
+	 */
+	@Override
+	public int startGeminiOnLockScreen() {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return START_REFUSED;
+		lastGeminiLiveMs = SystemClock.elapsedRealtime();
+		synchronized (liveLock) {
+			long token = Binder.clearCallingIdentity();
+			android.os.HandlerThread t = new android.os.HandlerThread("fermatax-lock-assist");
+			t.start();
+			try {
+				boolean awake = isAwake();
+				if (!awake) LiveButtonClicker.key(android.view.Display.DEFAULT_DISPLAY, KEYCODE_WAKEUP);
+				navRedirect.armApps();
+				if (!LiveButtonClicker.key(android.view.Display.DEFAULT_DISPLAY, KEYCODE_ASSIST)) {
+					lastGeminiTrace = "lock: assist key failed";
+					return START_AM_FAILED;
+				}
+				lockSession = true;
+				lockSeenMs = -1;
+				lockWoke |= !awake;
+				int r = LiveButtonClicker.tapLockMic(android.view.Display.DEFAULT_DISPLAY, t.getLooper(), LOCK_MIC_SEARCH_MS);
+				// No microphone button, but Gemini is up: it may listen by itself already (unlocked, or a press
+				// soon after the last one, 2026-12-10). 2: the app's watch tells whether it really listens.
+				boolean upAnyway = (r == 0)
+						&& LiveButtonClicker.geminiShown(android.view.Display.DEFAULT_DISPLAY, t.getLooper()) == 1;
+				lastGeminiTrace = "lock: " + (awake ? "" : "woke, ") + "mic " + r + (upAnyway ? ", gemini up" : "");
+				if (r == LiveButtonClicker.CLICKED || upAnyway) {
+					// Only a Gemini that really came up opens the navigation redirect's window (overlayRecent).
+					lockSeenMs = SystemClock.elapsedRealtime();
+					matchAssistantVolume();
+				}
+				return upAnyway ? 2 : r;
+			} catch (RuntimeException e) {
+				android.util.Log.w("CarDisplayServer", "startGeminiOnLockScreen failed: " + e.getClass().getSimpleName());
+				return START_NO_DISPLAY;
+			} finally {
+				Binder.restoreCallingIdentity(token);
+				t.quitSafely();
+			}
+		}
+	}
+
+	/** Whether Gemini's lock screen overlay (or Gemini itself) is on the phone's screen: 1, 0, -1 unknown. */
+	@Override
+	public int geminiOnLockScreen() {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return -1;
+		synchronized (liveLock) {
+			long token = Binder.clearCallingIdentity();
+			android.os.HandlerThread t = new android.os.HandlerThread("fermatax-lock-assist");
+			t.start();
+			try {
+				int r = LiveButtonClicker.geminiShown(android.view.Display.DEFAULT_DISPLAY, t.getLooper());
+				return (r == LiveButtonClicker.UNAVAILABLE) ? -1 : r;
+			} finally {
+				Binder.restoreCallingIdentity(token);
+				t.quitSafely();
+			}
+		}
+	}
+
+	/**
+	 * Ends a lock screen Gemini: Back closes its overlay if it is still up (only then: unlocked, Back would go to
+	 * the driver's app), and a screen this start turned on goes off again while the phone is still locked.
+	 */
+	private void endLockSession() {
+		if (!lockSession) return;
+		lockSession = false;
+		// The minute after the end counts only for a Gemini that came up and ended within its own window: an end
+		// that comes late does not open the window again.
+		long seen = lockSeenMs, now = SystemClock.elapsedRealtime();
+		lockSeenMs = (seen >= 0 && now - seen < NAV_ASSISTANT_WINDOW_MS) ? now : -1;
+		boolean woke = lockWoke;
+		lockWoke = false;
+		android.os.HandlerThread t = new android.os.HandlerThread("fermatax-lock-end");
+		t.start();
+		try {
+			int shown = LiveButtonClicker.geminiShown(android.view.Display.DEFAULT_DISPLAY, t.getLooper());
+			boolean locked = isDeviceLocked();
+			// Unlocked too (the car's Bluetooth hands-free uses the overlay): only while Gemini is on the screen.
+			if (shown == 1) LiveButtonClicker.key(android.view.Display.DEFAULT_DISPLAY, KEYCODE_BACK);
+			if (woke && locked) LiveButtonClicker.key(android.view.Display.DEFAULT_DISPLAY, KEYCODE_SLEEP);
+			android.util.Log.i("CarDisplayServer", "lock screen Gemini end: shown " + shown + ", locked " + locked
+					+ ", screen off " + (woke && locked));
+		} finally {
+			t.quitSafely();
+		}
+	}
+
+	private static boolean isAwake() {
+		String out = runShell("dumpsys", "power");
+		return out == null || out.contains("mWakefulness=Awake");
+	}
+
+	/** Unknown counts as unlocked: nothing is closed or turned off then. */
+	private static boolean isDeviceLocked() {
+		String out = runShell("dumpsys", "trust");
+		return out != null && out.contains("deviceLocked=1");
 	}
 
 	@Override
@@ -641,7 +941,89 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	@Override
 	public String lastGeminiTrace() {
 		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return "";
-		return lastGeminiTrace;
+		// With what the navigation redirect saw (counts only): the app's log then tells why a route did not reach Waze.
+		String nav = navRedirect.trace();
+		return nav.isEmpty() ? lastGeminiTrace : lastGeminiTrace + "; " + nav;
+	}
+
+	private static final int STREAM_MUSIC = 3, STREAM_ASSISTANT = 11;
+	private static final java.util.regex.Pattern VOLUME =
+			java.util.regex.Pattern.compile("volume is (\\d+) in range \\[(\\d+)\\.\\.(\\d+)\\]");
+
+	/**
+	 * Gemini speaks on the assistant stream, which had no volume of its own for the car's capture device and stayed at
+	 * Android's default 7 of 15 while media was at 15 (2026-12-10: Gemini ~17 dB quieter in the car). Raised to the
+	 * media volume's level while it is routed to the car (that device's volume only; the phone's own is not touched).
+	 */
+	private static void matchAssistantVolume() {
+		int[] music = streamVolume(STREAM_MUSIC), assistant = streamVolume(STREAM_ASSISTANT);
+		if (music == null || assistant == null || music[2] <= music[1]) return;
+		int want = assistant[1] + Math.round((assistant[2] - assistant[1]) * (music[0] - music[1]) / (float) (music[2] - music[1]));
+		if (want <= assistant[0]) return;
+		String out = runShell("cmd", "media_session", "volume", "--stream", String.valueOf(STREAM_ASSISTANT), "--set",
+				String.valueOf(want));
+		android.util.Log.i("CarDisplayServer", "assistant volume " + assistant[0] + " -> " + want + " of " + assistant[2]
+				+ " (media " + music[0] + " of " + music[2] + ")" + (out == null ? ", failed" : ""));
+	}
+
+	/** {volume, min, max} of an audio stream, null if unknown. */
+	@Nullable
+	private static int[] streamVolume(int stream) {
+		String out = runShell("cmd", "media_session", "volume", "--stream", String.valueOf(stream), "--get");
+		if (out == null) return null;
+		java.util.regex.Matcher m = VOLUME.matcher(out);
+		if (!m.find()) return null;
+		return new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))};
+	}
+
+	/** A fixed shell command's output (exit 0, within 5 s), null otherwise. */
+	@Nullable
+	private static String runShell(String... cmd) {
+		try {
+			Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+			byte[] out;
+			try (java.io.InputStream in = p.getInputStream()) {
+				out = readAll(in);
+			}
+			if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+				p.destroy();
+				return null;
+			}
+			return (p.exitValue() == 0) ? new String(out, java.nio.charset.StandardCharsets.UTF_8) : null;
+		} catch (Throwable t) {
+			return null;
+		}
+	}
+
+	private static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
+		java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+		byte[] buf = new byte[4096];
+		for (int n; (n = in.read(buf)) > 0; ) b.write(buf, 0, n);
+		return b.toByteArray();
+	}
+
+	/** How long Live gets to take its End tap before its task goes. */
+	private static final long LIVE_END_SETTLE_MS = 400;
+
+	/**
+	 * Taps Live's own End button on the hidden display: only removing Gemini's task left Live recording and holding
+	 * the car's audio focus for 33-66 s (2026-12-10), and Live posts no notification with an end action.
+	 */
+	private void endLive(int id) {
+		if (id < 0) return;
+		android.os.HandlerThread t = new android.os.HandlerThread("fermatax-live-end");
+		t.start();
+		// As the shell itself, also when a client's binder call releases (UiAutomationConnection checks the uid).
+		long token = Binder.clearCallingIdentity();
+		try {
+			long t0 = SystemClock.elapsedRealtime();
+			int r = LiveButtonClicker.tryEnd(id, t.getLooper());
+			android.util.Log.i("CarDisplayServer", "Live end: " + r + " in " + (SystemClock.elapsedRealtime() - t0) + " ms");
+			if (r == LiveButtonClicker.CLICKED) SystemClock.sleep(LIVE_END_SETTLE_MS);
+		} finally {
+			Binder.restoreCallingIdentity(token);
+			t.quitSafely();
+		}
 	}
 
 	@Override
@@ -649,6 +1031,8 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return;
 		long token = Binder.clearCallingIdentity();
 		try {
+			endLockSession();
+			endLive(assistant.displayId());
 			// An app Gemini opened on the hidden display goes to the car first, not away with the display.
 			navRedirect.beforeHiddenRelease(assistant.displayId());
 			assistant.release();
@@ -686,12 +1070,27 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	}
 
 	/**
-	 * Unmarked google.navigation:/geo: links count as the assistant's only while its session runs (the hidden
-	 * display exists): a minutes-long window would also take another app's links. Gemini's own Maps links are
-	 * marked (entry=gemini) and need no window.
+	 * Unmarked google.navigation:/geo: links count as the assistant's only while its session runs: the hidden
+	 * display exists, or Gemini's overlay runs (the only way the car starts Gemini since 2026-12-10; until
+	 * 2026-12-12 the overlay did not count, so its unmarked links stayed in Maps) and a short while after it.
+	 * A minutes-long window after it would also take another app's links. Gemini's own Maps links are marked
+	 * (entry=gemini) and need no window.
 	 */
 	boolean assistantRecent(long nowMs) {
-		return assistant.isActive();
+		return assistant.isActive() || overlayRecent(lockSession, lockSeenMs, nowMs);
+	}
+
+	/** After the overlay ended, its navigation may still come this long (it opens Maps a moment after its answer). */
+	static final long NAV_OVERLAY_TAIL_MS = 60_000L;
+
+	/**
+	 * Gemini's overlay counts as running from its start (seenMs) for NAV_ASSISTANT_WINDOW_MS at most (an app that
+	 * died never ends it), and for NAV_OVERLAY_TAIL_MS after its end (seenMs).
+	 */
+	static boolean overlayRecent(boolean running, long seenMs, long nowMs) {
+		if (seenMs < 0) return false;
+		long age = nowMs - seenMs;
+		return (age >= 0) && (age < (running ? NAV_ASSISTANT_WINDOW_MS : NAV_OVERLAY_TAIL_MS));
 	}
 
 	/** How long a hidden assistant keeps a server without a car client alive (the app may have died). */
@@ -752,6 +1151,7 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	}
 
 	public synchronized void releaseInternal() {
+		mic.stop(); // a measurement does not outlive the app
 		Hidden.restorePanelIfForcedOff();
 		if (clientBinder != null) {
 			try {
@@ -763,6 +1163,9 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		releaseDisplay();
 		displayId = -1;
 		navRedirect.stop();
+		// The car went (2026-12-10: the display went without End and Live kept the microphone for ~30 s more).
+		endLive(assistant.displayId());
+		endLockSession();
 		assistant.release();
 		lastDetachMs = SystemClock.elapsedRealtime();
 		scheduleIdleExit();
@@ -784,9 +1187,12 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		// only for a while after its start, then goes (an app that died can't stop it).
 		boolean assistantHeld = assistant.isActive()
 				&& ((virtualDisplay != null) || (lastGeminiLiveMs >= 0 && now - lastGeminiLiveMs < ASSISTANT_MAX_MS));
-		if (assistant.isActive() && !assistantHeld) assistant.release();
+		if (assistant.isActive() && !assistantHeld) {
+			endLive(assistant.displayId());
+			assistant.release();
+		}
 		if (IdleExitPolicy.shouldExit(now, lastDetachMs,
-				(virtualDisplay != null) || audio.isCapturing() || assistantHeld)) {
+				(virtualDisplay != null) || audio.isCapturing() || mic.isCapturing() || assistantHeld)) {
 			System.exit(0); // the shutdown hook restores the panel
 		} else if (assistantHeld && (virtualDisplay == null)) {
 			scheduleIdleExit(); // looks again later: the assistant's hold runs out
@@ -820,6 +1226,24 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 	public void stopAudioCapture() {
 		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return;
 		audio.stop();
+	}
+
+	@Override
+	@Nullable
+	public ParcelFileDescriptor startMicCapture(int sampleRate) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return null;
+		if (!ShellMicCapture.rateAllowed(sampleRate)) return null;
+		// Only for an app the user let use the microphone.
+		android.content.Context sys = Hidden.getSystemContext();
+		if ((sys == null) || (sys.checkPermission(android.Manifest.permission.RECORD_AUDIO, Binder.getCallingPid(),
+				Binder.getCallingUid()) != android.content.pm.PackageManager.PERMISSION_GRANTED)) return null;
+		// As the shell itself: the recording's permission check must not see the app's uid.
+		long id = Binder.clearCallingIdentity();
+		try {
+			return mic.start(sampleRate);
+		} finally {
+			Binder.restoreCallingIdentity(id);
+		}
 	}
 
 	public Display getDisplay() {

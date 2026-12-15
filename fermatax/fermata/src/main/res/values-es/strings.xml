@@ -307,8 +307,6 @@
     <string name="other">Otro</string>
     <string name="update">Actualizar</string>
     <string name="open_log">Abrir archivo de registro</string>
-    <string name="unlock_phone_and_grant">Desbloquee el teléfono y otorgue los permisos solicitados.</string>
-    <string name="screen_capture_rejected">Solicitud de captura de pantalla rechazada.</string>
     <string name="accessibility_dsc">El servicio de accesibilidad es utilizado por Fermata Mirror para simular eventos de pantalla táctil.</string>
 
     <string name="about">Acerca de</string>
@@ -443,56 +441,8 @@
     <string name="glass_quick_manage_title">Gestionar accesos directos</string>
     <string name="glass_quick_manage_sub">Configurar 6 accesos directos</string>
 
-    <!-- Car Finder Strings -->
-    <string name="car_finder_title">Buscar vehículo</string>
-    <string name="car_finder_my_car">Mi vehículo</string>
-    <string name="car_finder_you">Tú</string>
-    <string name="car_finder_no_location">Aún no hay ubicación de aparcamiento guardada.\nSe guardará automáticamente al desconectarse de Android Auto.</string>
-    <string name="car_finder_pin_here">Fijar ubicación actual aquí</string>
-    <string name="car_finder_pinned_success">Ubicación actual guardada</string>
-    <string name="car_finder_waiting_gps">Esperando señal GPS…</string>
-    <string name="car_finder_measuring_gps">Calculando ubicación…</string>
-    <string name="car_finder_precise_find">Radar preciso</string>
-    <string name="car_finder_found_car">Encontré mi vehículo</string>
-    <string name="car_finder_found_confirm_title">Confirmar hallazgo</string>
-    <string name="car_finder_found_confirm_msg">¿Has encontrado tu vehículo? Se borrará la ubicación de aparcamiento guardada.</string>
-    <string name="car_finder_cleared_toast">Ubicación de aparcamiento borrada.</string>
-    <string name="car_finder_settings_title">Ajustes de búsqueda de vehículo</string>
-    <string name="car_finder_pref_auto_save">Guardar ubicación automáticamente al salir del coche</string>
-    <string name="car_finder_pref_notif">Notificar al desconectar del coche</string>
-    <string name="car_finder_clear_location">Borrar ubicación de aparcamiento actual</string>
-    <string name="car_finder_clear_confirm_title">Borrar ubicación de aparcamiento</string>
-    <string name="car_finder_clear_confirm_msg">¿Deseas borrar la ubicación de aparcamiento guardada actual?</string>
-    <string name="car_finder_saved_title">Aparcamiento guardado</string>
-    <string name="car_finder_notif_desc">Notificaciones cuando se guarda la ubicación al salir del coche</string>
-    <string name="car_finder_parked_auto">Ubicación guardada al desconectar de Android Auto.</string>
-    <string name="car_finder_address_resolving">Obteniendo dirección…</string>
-    <string name="car_finder_parked_ago_minutes">Aparcado hace %1$d min</string>
-    <string name="car_finder_parked_ago_hours">Aparcado hace %1$d h</string>
-    <string name="car_finder_walk_minutes">· %1$d min a pie</string>
-    <string name="car_finder_straight_ahead">Recto hacia adelante</string>
-    <string name="car_finder_front_right">Delante, ligeramente a la derecha</string>
-    <string name="car_finder_front_left">Delante, ligeramente a la izquierda</string>
-    <string name="car_finder_right">A la derecha</string>
-    <string name="car_finder_left">A la izquierda</string>
-    <string name="car_finder_rear_right">Detrás, ligeramente a la derecha</string>
-    <string name="car_finder_rear_left">Detrás, ligeramente a la izquierda</string>
-    <string name="car_finder_behind">Detrás de ti</string>
-    <string name="car_finder_right_here">Tu vehículo está aquí mismo</string>
-    <string name="car_finder_follow_arrow">Sigue la flecha</string>
     <string name="car_finder_back">Volver</string>
     <string name="car_finder_close">Cerrar</string>
-    <string name="car_finder_take_photo">Tomar foto del lugar</string>
-    <string name="car_finder_retake_photo">Repetir foto</string>
-    <string name="car_finder_delete_photo">Eliminar</string>
-    <string name="car_finder_add_note">Añadir nota (ej. Columna B2 #15)</string>
-    <string name="car_finder_note_hint">Columna, planta, número de plaza…</string>
-    <string name="car_finder_near_car_hint">Estás cerca de tu vehículo (~%1$d m). Puedes usar el radar para mayor precisión.</string>
-    <string name="car_finder_conf_high">Preciso (±%1$d m)</string>
-    <string name="car_finder_conf_med">Aproximado (±%1$d m)</string>
-    <string name="car_finder_conf_basement">Entrada de garaje · Verificar</string>
-    <string name="car_finder_basement_hint">Aparcado en garaje. ¡Haz una foto o anota la columna para encontrarlo fácilmente!</string>
-    <string name="car_finder_view_on_map">Ver en el mapa</string>
     <string name="about_support">Acerca de y soporte</string>
     <string name="app_version">Versión</string>
     <string name="support_kofi_title">Invítame a un café ☕</string>
@@ -511,7 +461,7 @@
     <string name="initial_setup_perm_notifications">Notificaciones</string>
     <string name="initial_setup_perm_notifications_sub">Mostrar los controles de reproducción en las notificaciones y en la pantalla de bloqueo.</string>
     <string name="initial_setup_perm_location">Ubicación</string>
-    <string name="initial_setup_perm_location_sub">Tarjeta de velocidad, tiempo y guardar dónde aparcaste.</string>
+    <string name="initial_setup_perm_location_sub">Tarjeta de velocidad y tiempo.</string>
     <string name="initial_setup_perm_nav">Notificaciones de navegación</string>
     <string name="initial_setup_perm_nav_sub">Mostrar las indicaciones de Maps o Waze en la tarjeta del tiempo. Solo se usan las notificaciones de navegación.</string>
     <string name="initial_setup_advanced_note">Los permisos avanzados (mirroring, mostrar sobre otras apps, batería) están en Configuración → Comprobación de conexión y permisos.</string>
@@ -594,12 +544,6 @@
     <string name="unit_km">km</string>
     <string name="unit_ft">ft</string>
 
-    <!-- Car Finder Radar Telemetry -->
-    <string name="car_finder_radar_sub_here">EL VEHÍCULO ESTÁ AQUÍ</string>
-    <string name="car_finder_radar_sub_front">EL VEHÍCULO ESTÁ ADELANTE</string>
-    <string name="car_finder_radar_sub_arrow">SIGUE LA FLECHA</string>
-    <string name="car_finder_radar_accuracy_in_range">±%1$d %2$s  ·  Dentro del margen de error de GPS — mire alrededor</string>
-    <string name="car_finder_camera_error">Error de cámara: %1$s</string>
 
     <!-- Glass Addons & Headers -->
     <string name="glass_addon_module_desc">Módulo de extensión</string>

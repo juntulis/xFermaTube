@@ -749,7 +749,7 @@
         if (res.ok) {
           lastOkMeas = { ms: res.ms - measWait, at: Date.now() };
           // Rankinis 🎤 irgi tinka medianai (auto rezultatus prideda autoResult).
-          if (!quiet) { recent.push({ ms: res.ms, at: Date.now(), w: 1, n: tryN }); if (recent.length > POOL_N) recent.shift(); }
+          if (!quiet) { recent.push({ ms: res.ms, at: Date.now(), w: 1, n: tryN, sig: res.signal ? res.sig : null, wait: measWait }); if (recent.length > POOL_N) recent.shift(); }
         }
       }
       updateLabel();
@@ -777,10 +777,10 @@
         r = correlate(refE, epochOff + r0perf, micRes.env, micRes.t0, opts.parts, opts.hint);
         // Vidutinis garso lygis: video takelio ir mikrofono (žurnalui: ar mikrofonas išvis girdėjo garsą).
         if (!r.err) r.lv = level(refE) + '/' + level(micRes.env);
-        if (sig && sig.ok) {
+        if (sig && (sig.ok || sigBacked(sig))) {
           // Abu girdimi: išmokstam signalo konstantą K (🎤 − signalas), kurią naudoja negirdimos svetainės.
           var edgeR = !r.err && (r.ms <= 0 || r.ms >= MAX_LAG_MS);
-          if (!r.err) { r.sig = Math.round(sig.ms); if (r.ok && !r.kept && !fake && !edgeR && !PROJ && myVid === vidGen) learnK(r.ms - sig.ms); }
+          if (!r.err) { r.sig = Math.round(sig.ms); if (sig.ok && r.ok && !r.kept && !fake && !edgeR && !PROJ && myVid === vidGen) learnK(r.ms - sig.ms); }
           // 🎤 šįkart nepatikimas (tyla, ritmas, delsos šuolis, paieškos kraštas), o signalas aiškus: delsa iš signalo.
           // Projekcija: automobilio delsa (~1,0–1,4 s) už paieškos ribos (MAX_LAG_MS), tad „ok“ koreliacija ten –
           // klaidinga smailė (2026-12-09: 🎤 42 ms prieš aiškų signalą 1035 → kandidatas −439). Balsuoja signalas.
@@ -788,6 +788,10 @@
             var why = r.err || (r.ms + ' ms ' + r.conf + '/' + r.ratio);
             r = fromSignal(sig, micRes); r.instead = why;
           }
+        } else if (PROJ && sig && !r.err) {
+          // Projekcija: puslapio garso koreliacija čia nepatikima (žr. aukščiau), o signalas šįkart neaiškus:
+          // matavimas nieko nesako (2026-12-11: toks 🎤 110 tapo kandidatu −132 ir išstūmė teisingą 904).
+          r = { err: 'signal unclear (' + Math.round(sig.ms) + ' ms)' };
         }
       }
       if (r.err) { done('🎤 ' + r.err + ' · ' + dev, null, r.err); return; }
@@ -904,7 +908,8 @@
     return Math.min(AUTO_RETRY_MAX_MS, AUTO_RETRY_MS * Math.pow(2, Math.min(6, missN - CATCH_MISS - 1)));
   }
   var VOTE_CONF = 0.4;                         // stipri smailė tinka ir be „ratio“, jei įrašo pusės sutampa
-  var FRESH_N = 3;                             // pokyčio kandidatai – tik iš tiek paskutinių bandymų (+ dabartinis)
+  var FRESH_MS = 3 * 60000;                    // … ir ne senesni nei tiek
+  var FRESH_N = 3;                            // pokyčio kandidatai – tik iš tiek paskutinių bandymų (+ dabartinis)
   var CLEAR_CONF = 0.45, CLEAR_RATIO = 1.8;    // labai aiškus matavimas: dvigubas balsas
   var SPLIT_MS = 35;                           // tiek gali skirtis įrašo dalių ir viso įrašo smailės
   var AGREE_MS = 50, NEAR_MS = 80, FINE_MS = 12, LOCK_W = 3;
@@ -954,7 +959,9 @@
   // Žurnalas saugomas ir localStorage (paskutiniai 40 įrašų, su ryšiu), kad vėliau būtų galima perskaityti.
   // Video pavadinimų ir adresų į žurnalą nerašom: jį žmonės kopijuoja į viešus pranešimus.
   var LOG_KEY = 'xf_auto_log';
-  function logAuto(s) {
+  // quiet: eilutė, kuri kartojasi be naujienų (delsa nusistovėjusi): į programos žurnalą ne dažniau kaip kas 5 min.
+  var quietLogAt = 0;
+  function logAuto(s, quiet) {
     var line = new Date().toTimeString().slice(0, 8) + ' ' + s;
     autoLog.push(line);
     if (autoLog.length > 20) autoLog.shift();
@@ -964,6 +971,10 @@
       localStorage.setItem(LOG_KEY, JSON.stringify(all.slice(-40)));
     } catch (e) {}
     // Ir į programos žurnalą (failas): Settings → App log, išlieka uždarius programą.
+    if (quiet) {
+      if (Date.now() - quietLogAt < 300000) return;
+      quietLogAt = Date.now();
+    }
     try { if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_LOG, (CONN || '-') + ' ' + s); } catch (e) {}
   }
 
@@ -1004,10 +1015,21 @@
   // 🎤 rezultatas iš signalo (be puslapio garso). Balsuoja vienu balsu (autoResult): delsą keičia tik du
   // sutampantys matavimai, ne vienas signalas.
   function fromSignal(sig, m) {
-    if (!sig || !sig.ok) return null;
+    if (!sig || !(sig.ok || sigBacked(sig))) return null;
     var ms = Math.round(sig.ms + linkK());
     return { ms: ms, conf: 0.9, ratio: 9, ok: true, edge: ms <= 0, signal: true, sig: Math.round(sig.ms),
-      lv: '-/' + level(m.env) };
+      backed: !sig.ok, lv: '-/' + level(m.env) };
+  }
+  // „Neaiškus“ signalas (antra smailė per arti: patylintas garsas, triukšmas), bet rodo tą pačią vietą kaip
+  // neseniai aiškus signalas: atsitiktinė klaidinga smailė į ±15 ms iš 2,6 s paieškos nepataiko, tad jis tinka.
+  // Taycan 2026-12-11: po garso trūkio aiškus 1053, tada penki „neaiškūs“ 1054–1061 – delsa liko 360 vietoj 905.
+  var SIG_BACK_MS = 15, SIG_BACK_CONF = 4.5, SIG_BACK_DB = -95;
+  function sigBacked(sig) {
+    if (!sig || sig.ok || !(sig.conf >= SIG_BACK_CONF) || !(sig.db >= SIG_BACK_DB)) return false;
+    var now = Date.now(), wait = soundWait();
+    return recent.some(function (v) {
+      return v.sig != null && v.wait === wait && now - v.at <= POOL_TTL_MS && Math.abs(v.sig - sig.ms) <= SIG_BACK_MS;
+    });
   }
 
   function reportState() {
@@ -1122,7 +1144,6 @@
     recent = recent.filter(function (v) { return now - v.at <= POOL_TTL_MS; });
     // Ar dabartinę delsą jau patvirtino ankstesni matavimai?
     var locked = !loose && weight(near(cur, AGREE_MS)) >= LOCK_W;
-    tryN++;
     // Ar abi įrašo pusės rodo tą pačią vietą kaip visas įrašas?
     var split = !!res && !!res.parts && res.parts.length > 1 && res.parts.every(function (h) {
       return (h.ok || h.conf >= VOTE_CONF) && Math.abs(h.ms - res.ms) <= SPLIT_MS;
@@ -1140,6 +1161,9 @@
       return;
     }
     missN = 0;
+    // Bandymai skaičiuojami tik pavykę: nieko nepasakęs matavimas (tyla, neaiškus signalas) kandidato nesendina.
+    tryN++;
+    var sigRaw = res.signal ? res.sig : null;
     // Projekcija: mikrofonas girdėjo garsą su mūsų vėlinimu – be jo matavimas toks, koks būtų ⏱ 0.
     if (PROJ && measWait) res = Object.assign({}, res, { ms: res.ms - measWait });
     if (noHear) { noHear = false; updateLabel(); }
@@ -1148,10 +1172,10 @@
     // Signalo rezultatas – visada vienas balsas: jo „aiškumas“ (conf 0.9) sugalvotas, o automobilyje signalas
     // šokinėja (2026-12-09 Taycan: −90…2465 ms per minutę; vienas −90 pakeitė teisingą 212 į −239).
     var w = !res.signal && res.ok && ((split && res.conf >= VOTE_CONF) || (res.conf >= CLEAR_CONF && res.ratio >= CLEAR_RATIO)) ? 2 : 1;
-    recent.push({ ms: res.ms, at: now, w: w, n: tryN });
+    recent.push({ ms: res.ms, at: now, w: w, n: tryN, sig: sigRaw, wait: measWait });
     if (recent.length > POOL_N) recent.shift();
     var grp = near(res.ms, AGREE_MS), W = weight(grp), med = voteMedian(grp), target = clamp(med - micOffset);
-    var tag = '🎤 ' + res.ms + ' (' + res.conf + '/' + res.ratio + ', level ' + res.lv + (w > 1 ? ', x2' : '') + (res.kept ? ', kept' : '') + (res.ts === false ? ', no ts' : '') +
+    var tag = '🎤 ' + res.ms + ' (' + res.conf + '/' + res.ratio + ', level ' + res.lv + (w > 1 ? ', x2' : '') + (res.kept ? ', kept' : '') + (res.backed ? ', unsure but as before' : '') + (res.ts === false ? ', no ts' : '') +
       (res.signal ? ', signal ' + res.sig + ' + k ' + linkK() + (kKnown() ? '' : ' default') + (res.instead ? ' instead of ' + res.instead : '') :
         (res.sig != null ? ', signal ' + res.sig : '')) + ')';
 
@@ -1172,7 +1196,7 @@
         autoSchedule(AUTO_EVERY_MS);
       } else {
         stableN++;
-        logAuto(tag + ' → ok (' + delayMs + ', median ' + target + ')');
+        logAuto(tag + ' → ok (' + delayMs + ', median ' + target + ')', true);
         autoSchedule(stableInterval());
       }
       updateDiag();
@@ -1185,7 +1209,7 @@
     // Kandidatai – tik iš paskutinių bandymų: tyloje pavieniai atsitiktiniai rezultatai nesikaupia.
     // Grupė – didžiausia sutampančių balsų krūva, į kurią patenka naujausias matavimas.
     var fresh = recent.filter(function (v) {
-      return tryN - v.n <= FRESH_N && Math.abs(v.ms - cur) > AGREE_MS;
+      return tryN - v.n <= FRESH_N && now - v.at <= FRESH_MS && Math.abs(v.ms - cur) > AGREE_MS;
     });
     W = 0; grp = [];
     fresh.forEach(function (c) {
@@ -1523,8 +1547,9 @@
     // Naujesnio Android Auto lange laikas gali būti klaidingas: kadras „iš ateities“ užkimšdavo eilę
     // ir visi vėlesni būdavo atmetami (t <= lastT), vaizdas sustingdavo iki prasukimo.
     if (!(t > nowMs - 1000 && t < nowMs + 1000)) t = nowMs;
-    // 60 fps video (720p60): automobilio ekranas rodo ~30 fps, o kiekvieno kadro kopija ir piešimas dvigubina
-    // darbą ir kaitina telefoną. Imamas kadras ne dažniau kaip kas CAP_MIN_MS video laiko (30 fps video – visi
+    // 60 fps video (720p60): vėlinamas vaizdas rodomas ne daugiau kaip ~30 kadrų/s, nes kiekvieno kadro kopija ir
+    // piešimas dvigubina darbą ir kaitina telefoną. Riba galioja tik šiam grotuvui: likęs automobilio ekranas gali
+    // eiti 60 kadrų/s (nustatymas „Frames per second“). Imamas kadras ne dažniau kaip kas CAP_MIN_MS video laiko (30 fps video – visi
     // kadrai). Matuojama media laiku, ne ekrano laiku: expectedDisplayTime pririštas prie vsync, todėl 30 fps
     // kadras, pavėlavęs vienu vsync, duodavo 16 ms tarpą ir kitas būdavo atmetamas (~15 fps vietoj 30).
     var mt = meta ? meta.mediaTime : video.currentTime;
@@ -1584,6 +1609,7 @@
       return r;
     } catch (e) { return null; }
   }
+  var perfLogAt = -300000;
   function logPerf(now) {
     if (!perf.at) { perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }; droppedSince(); return; }
     if (now - perf.at < 60000) return;
@@ -1591,6 +1617,10 @@
     perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 };
     var dropped = droppedSince();
     if (!video || !(p.cap + p.drawn)) return;
+    // Kas minutę tik kai kadrai krenta; kai viskas gerai ar pauzė – kas 5 min.
+    var bad = !video.paused && (p.drawn / sec < 27 || p.skip > 0 || dropped > 5);
+    if (!bad && now - perfLogAt < 300000) return;
+    perfLogAt = now;
     try {
       if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_LOG, (CONN || '-') + ' perf: video ' +
         video.videoWidth + 'x' + video.videoHeight + (video.paused ? ' paused' : '') + ' ' + Math.round(p.src / sec) +

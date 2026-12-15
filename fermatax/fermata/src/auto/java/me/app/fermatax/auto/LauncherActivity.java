@@ -1,7 +1,6 @@
 package me.app.fermatax.auto;
 
 import static android.content.Intent.FLAG_ACTIVITY_NEW_TASK;
-import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
 import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
 import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -71,7 +70,6 @@ import me.aap.utils.pref.PreferenceStore.Pref;
 import me.aap.utils.ui.view.MovableRecyclerViewAdapter;
 
 public class LauncherActivity extends AppCompatActivity {
-	public static final String INTENT_EXTRA_MODE = "fermata.mirror.mode";
 	private static final Pref<Supplier<String[]>> AA_LAUNCHER_APPS = Pref.sa("AA_LAUNCHER_APPS",
 			() -> new String[]{FermataApplication.get().getPackageName(), "com.android.chrome",
 					"com.google.android.gm", "com.google.android.apps.maps", "com.google.android.youtube"});
@@ -179,11 +177,9 @@ public class LauncherActivity extends AppCompatActivity {
 	}
 
 	private void setRequestedOrientation() {
-		var land = FermataApplication.get().isMirroringLandscape();
 		// The car-apps virtual display is landscape; a forced portrait orientation letterboxes it.
 		setRequestedOrientation(
-				isVirtualDisplay() ? SCREEN_ORIENTATION_UNSPECIFIED :
-						land ? SCREEN_ORIENTATION_SENSOR_LANDSCAPE : SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+				isVirtualDisplay() ? SCREEN_ORIENTATION_UNSPECIFIED : SCREEN_ORIENTATION_SENSOR_PORTRAIT);
 	}
 
 	public boolean isVirtualDisplay() {
@@ -552,9 +548,6 @@ public class LauncherActivity extends AppCompatActivity {
 						intent.addCategory(Intent.CATEGORY_LAUNCHER);
 						intent.setClassName(appInfo.pkg, appInfo.name);
 						intent.setFlags(FLAG_ACTIVITY_NEW_TASK);
-						if (!isVirtual) {
-							intent.putExtra(INTENT_EXTRA_MODE, FermataApplication.get().getMirroringMode());
-						}
 						Display d = isVirtual ? getDisplay() : null;
 						if (d != null) {
 							// Without a launch display an app with a task on the phone is brought to front there
@@ -564,9 +557,6 @@ public class LauncherActivity extends AppCompatActivity {
 							getContext().startActivity(intent);
 						}
 						notifyVisibility(false);
-						if (!isVirtual) {
-							MirrorDisplay.disableAccelRotation();
-						}
 					} catch (Exception err) {
 						Toast.makeText(getContext(), err.getLocalizedMessage(), Toast.LENGTH_LONG).show();
 					}
