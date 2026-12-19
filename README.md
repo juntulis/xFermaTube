@@ -15,7 +15,7 @@
 > **1.3.0 is one app with two ways to reach the car screen.** **Android Auto** works as it did in 1.2.3 and now also plays your own video files. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. There is no separate alpha branch any more. [What each way has](#what-each-way-has) lists the differences.
 
 <p align="center">
-  <img src="screenshots/09-two-apps-mini-player.png" width="800" alt="Two phone apps side by side on the car screen with the mini player on top">
+  <img src="screenshots/01-home.png" width="800" alt="The dashboard on the car screen">
 </p>
 
 ## Screenshots
@@ -24,7 +24,7 @@ Taken on a PC head unit with a car-sized screen (Projection). The map shows a si
 
 | | |
 |:-:|:-:|
-| <img src="screenshots/01-home.png" alt="Dashboard"><br>Dashboard | <img src="screenshots/02-home-continue.png" alt="Continue watching"><br>Continue watching |
+| <img src="screenshots/09-two-apps-mini-player.png" alt="Two apps and the mini player"><br>Two apps and the mini player | <img src="screenshots/02-home-continue.png" alt="Continue watching"><br>Continue watching |
 | <img src="screenshots/03-side-menu.png" alt="Side menu"><br>Side menu | <img src="screenshots/04-app-list.png" alt="Phone apps"><br>Phone apps |
 | <img src="screenshots/05-where-to-open.png" alt="Where to open"><br>Open left, right or whole screen | <img src="screenshots/06-split-navigation.png" alt="Split screen"><br>Two apps side by side |
 | <img src="screenshots/07-split-controls.png" alt="Pane controls"><br>Pane controls | <img src="screenshots/08-mini-player.png" alt="Mini player"><br>Mini player over navigation |
