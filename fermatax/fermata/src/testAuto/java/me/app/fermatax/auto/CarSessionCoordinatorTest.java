@@ -1,7 +1,6 @@
 package me.app.fermatax.auto;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -64,36 +63,24 @@ public class CarSessionCoordinatorTest {
 	}
 
 	@Test
-	public void shutdownReleasesCarDisplayBeforeMirror() {
+	public void shutdownReleasesCarDisplay() {
 		Context context = RuntimeEnvironment.getApplication();
 		CarDisplayClient client = CarDisplayClient.get();
-
-		MirrorDisplay md = MirrorDisplay.get();
-		assertFalse(md.isClosed());
 
 		client.setCommandRunnerForTest(cmd -> {});
 		client.ensureRunning(context);
 		assertEquals(CarDisplayClient.State.STARTING, client.state());
 
 		AtomicBoolean carDisplayReleased = new AtomicBoolean(false);
-		AtomicBoolean mirrorClosedBeforeCarDisplay = new AtomicBoolean(false);
 
 		client.addStateListener(state -> {
-			if (state == CarDisplayClient.State.IDLE) {
-				carDisplayReleased.set(true);
-				if (md.isClosed()) {
-					mirrorClosedBeforeCarDisplay.set(true);
-				}
-			}
+			if (state == CarDisplayClient.State.IDLE) carDisplayReleased.set(true);
 		});
 
 		CarSessionCoordinator.sessionStarted();
 		CarSessionCoordinator.shutdown(context);
 
 		assertTrue("Car display should have been released during shutdown", carDisplayReleased.get());
-		assertFalse("MirrorDisplay must NOT be closed before car_display is released",
-				mirrorClosedBeforeCarDisplay.get());
-		assertTrue("MirrorDisplay should be closed after shutdown completes", md.isClosed());
 		assertEquals(CarDisplayClient.State.IDLE, client.state());
 	}
 

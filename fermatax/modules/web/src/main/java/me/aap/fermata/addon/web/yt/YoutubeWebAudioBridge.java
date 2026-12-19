@@ -1,9 +1,18 @@
 package me.aap.fermata.addon.web.yt;
 
+import android.net.Uri;
+import android.os.SystemClock;
+import android.webkit.WebView;
+
 import androidx.annotation.Nullable;
+import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.ScriptHandler;
+import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -18,10 +27,15 @@ import me.aap.fermata.addon.web.audio.WebAudioJsSource;
 import me.aap.fermata.addon.web.audio.WebAudioProfile;
 import me.aap.fermata.media.audio.AudioEffectsProfile;
 import me.aap.fermata.media.audio.AudioEffectsProfileRepository;
+import me.aap.fermata.xf.XfLog;
+import me.aap.fermata.xf.XfPlayerSound;
 import me.aap.utils.log.Log;
 import me.aap.utils.pref.PreferenceStore;
 
-/** YouTube-only WebAudio graph owner. It passes bounded profile data, never media data, to JS. */
+/**
+ * YouTube-only WebAudio graph owner. It passes bounded profile data, never media data, to JS.
+ * xFermaTube: the other way, the page hands its sound over for the car (YoutubeCarSound).
+ */
 final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoCloseable {
 	private static final String MOBILE_ORIGIN = "https://m.youtube.com";
 	private static final String DESKTOP_ORIGIN = "https://www.youtube.com";
@@ -36,6 +50,20 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 	private boolean installed;
 	private boolean acceptingDocument;
 	private long documentGeneration;
+	private static final int MAX_PCM = 64 * 1024;
+	private static final int MAX_NOTE = 256;
+	/** The page can hand its sound over (the WebView passes binary messages). */
+	private boolean tapSupported;
+	/** The rate of the sound the page said it hands over; 0: it does not. Main thread. */
+	private int tapRate;
+	/** The page object whose tap is on: only it may hand sound over. */
+	@Nullable
+	private JavaScriptReplyProxy tapPage;
+	/** Who writes to XfPlayerSound: not the bridge itself, which would keep its WebView alive there. */
+	private Object tapWriter = new Object();
+	private long tapLogWindow;
+	private int tapLogged;
+	private final Runnable tapListener = this::dispatchTap;
 
 	private YoutubeWebAudioBridge(YoutubeWebView web) {
 		this.web = web;
@@ -74,6 +102,15 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 		if (installed || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
 		installed = true;
 		store.addBroadcastListener(this);
+		if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+				!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) return;
+		try {
+			WebViewCompat.addWebMessageListener(web, YoutubeCarSound.PORT, ORIGINS, this::onMessage);
+			tapSupported = true;
+			XfPlayerSound.addListener(tapListener);
+		} catch (RuntimeException error) {
+			Log.w(error, "YouTube car sound port setup failed");
+		}
 	}
 
 	private void onNavigation(String url) {
@@ -81,7 +118,7 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 		if (!installed || !isHostedDocument(url) || !YoutubePlaybackHostPolicy.isPreferredHost(web)) return;
 		long generation = ++documentGeneration;
 		try {
-			script = WebViewCompat.addDocumentStartJavaScript(web, shimSource(generation, currentProfile()), ORIGINS);
+			script = WebViewCompat.addDocumentStartJavaScript(web, shimSource(generation, currentProfile(), wantedTapRate()), ORIGINS);
 			acceptingDocument = true;
 		} catch (RuntimeException error) {
 			Log.w(error, "YouTube WebAudio bridge document setup failed");
@@ -99,6 +136,74 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 		installed = false;
 		store.removeBroadcastListener(this);
 		invalidateDocument();
+		if (!tapSupported) return;
+		tapSupported = false;
+		XfPlayerSound.removeListener(tapListener);
+		tapWriter = new Object();
+		try {
+			WebViewCompat.removeWebMessageListener(web, YoutubeCarSound.PORT);
+		} catch (RuntimeException ignored) {
+		}
+	}
+
+	private int wantedTapRate() {
+		return tapSupported ? XfPlayerSound.wantedRate() : 0;
+	}
+
+	/** Any thread: the car started or stopped asking for the player's sound. */
+	private void dispatchTap() {
+		web.post(() -> {
+			if (!installed || !acceptingDocument || !isCurrentHostedDocument() ||
+					!YoutubePlaybackHostPolicy.isPreferredHost(web)) return;
+			try {
+				web.evaluateJavascript(YoutubeCarSound.setTapSource(documentGeneration, wantedTapRate()), null);
+			} catch (RuntimeException ignored) {
+				// A destroyed or replaced host must leave browser playback untouched.
+			}
+		});
+	}
+
+	/** Main thread: the page's sound (binary) or what its tap did (text). */
+	private void onMessage(WebView source, WebMessageCompat message, Uri origin, boolean isMainFrame,
+			JavaScriptReplyProxy reply) {
+		if (!installed || !acceptingDocument || (source != web) || !isMainFrame ||
+				!isAllowedOrigin(origin.toString())) return;
+		if (message.getType() == WebMessageCompat.TYPE_ARRAY_BUFFER) {
+			int rate = tapRate;
+			if ((rate == 0) || (reply != tapPage)) return;
+			byte[] pcm = message.getArrayBuffer();
+			if ((pcm.length == 0) || (pcm.length > MAX_PCM) || ((pcm.length & 3) != 0)) return;
+			XfPlayerSound.write(tapWriter, pcm, pcm.length, rate);
+			return;
+		}
+		String data = message.getData();
+		if ((data == null) || (data.length() > MAX_NOTE)) return;
+		try {
+			JSONObject json = new JSONObject(data);
+			if ((json.optInt("v", -1) != 1) || (json.optLong("g", -1L) != documentGeneration) ||
+					!"tap".equals(json.optString("t", ""))) return;
+			String state = YoutubeCarSound.known(json.optString("s", ""), "on", "off", "failed", "rate");
+			if ("?".equals(state)) return;
+			int rate = json.optInt("r", 0);
+			if ((rate < 8_000) || (rate > 192_000)) rate = 0;
+			if ("on".equals(state)) {
+				tapRate = rate;
+				tapPage = (rate == 0) ? null : reply;
+			} else if ("off".equals(state) && (reply == tapPage)) {
+				tapRate = 0;
+				tapPage = null;
+			}
+			// The page decides how often it says this: the log takes a few lines a minute.
+			long now = SystemClock.elapsedRealtime();
+			if (now - tapLogWindow > 60_000) {
+				tapLogWindow = now;
+				tapLogged = 0;
+			}
+			if (++tapLogged > 12) return;
+			XfLog.i("xfSound", "YouTube sound for the car: " + state + " (" +
+					YoutubeCarSound.known(json.optString("k", ""), "worklet", "script") + ", " + rate + " Hz)");
+		} catch (JSONException ignored) {
+		}
 	}
 
 	private void dispatchProfile() {
@@ -119,6 +224,8 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 	private void invalidateDocument() {
 		long previousGeneration = documentGeneration;
 		acceptingDocument = false;
+		tapRate = 0;
+		tapPage = null;
 		documentGeneration++;
 		if ((previousGeneration != 0L) && isCurrentHostedDocument()) {
 			try {
@@ -172,14 +279,21 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 	}
 
 	static String shimSource(long generation, WebAudioProfile initialProfile) {
+		return shimSource(generation, initialProfile, 0);
+	}
+
+	/** [tapRate]: the rate the car wants the page's sound at right now, 0 when it does not. */
+	static String shimSource(long generation, WebAudioProfile initialProfile, int tapRate) {
 		return String.format(Locale.ROOT, """
 			(function(){
 			  'use strict';
 			  if (window.top !== window || window.__fermataYoutubeWebAudioV1) return;
 			  var generation = %d;
 			  var profile = %s;
+			  var tapRate = %d;
 			%s
 			  var ownership = new WeakMap(), encrypted = new WeakSet(), active = null, disposed = false;
+			%s
 			  profile = normalize(profile) || unity();
 			  var resume = function(owner){
 			    if (!owner || owner.resuming || owner.context.state !== 'suspended') return;
@@ -198,11 +312,13 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			  };
 			  var attach = function(media){
 			    var prior = ownership.get(media);
-			    if (prior) { active = prior; apply(prior); resume(prior); return; }
+			    if (prior) { active = prior; apply(prior); resume(prior); tapRoute(prior); return; }
 			    try {
 			      var Context = window.AudioContext || window.webkitAudioContext;
 			      if (!Context) return;
-			      var context = new Context();
+			      // The car's rate (48 kHz as a rule): the tap hands the samples over as they are.
+			      var context;
+			      try { context = new Context({sampleRate: tapRate > 0 ? tapRate : 48000}); } catch(_) { context = new Context(); }
 			      var nodes = buildAudioNodes(context);
 			      var source = context.createMediaElementSource(media);
 			      source.connect(nodes.preamp);
@@ -214,14 +330,16 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			      };
 			      ownership.set(media, owner);
 			      active = owner;
+			      owners.push(owner);
 			      apply(owner);
 			      resume(owner);
+			      tapRoute(owner);
 			    } catch(_) { if (active) neutral(active); }
 			  };
 			  var evaluate = function(){
 			    if (disposed) return;
 			    var media = candidate();
-			    if (media && (ownership.get(media) || (profile.m && profile.e))) { attach(media); return; }
+			    if (media && (ownership.get(media) || (profile.m && profile.e) || tapRate > 0)) { attach(media); return; }
 			    if (active && active.media && active.media.mediaKeys != null) neutral(active);
 			  };
 			  var schedule = function(){ if (!disposed) Promise.resolve().then(evaluate); };
@@ -247,6 +365,7 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			    }
 			    observer.disconnect();
 			    neutral(active);
+			    tapAll();
 			    return true;
 			  };
 			  addEventListener('pagehide', function(){ teardown(generation); }, {once:true});
@@ -262,9 +381,17 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			      schedule();
 			      return true;
 			    },
+			    setCarTap: function(messageGeneration, value){
+			      if (messageGeneration !== generation || disposed) return false;
+			      tapRate = (typeof value === 'number' && value > 0) ? value : 0;
+			      tapAll();
+			      schedule();
+			      return true;
+			    },
 			    teardown: teardown
 			  });
 			})();
-			""", generation, initialProfile.toJavascriptObject(), WebAudioJsSource.CORE_DSP_LOGIC);
+			""", generation, initialProfile.toJavascriptObject(), Math.max(0, tapRate),
+				WebAudioJsSource.CORE_DSP_LOGIC, YoutubeCarSound.JS);
 	}
 }

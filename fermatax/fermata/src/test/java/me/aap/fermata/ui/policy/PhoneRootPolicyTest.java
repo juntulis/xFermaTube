@@ -50,7 +50,6 @@ public class PhoneRootPolicyTest {
 	public void validatesAndNormalizesPhoneRoots() {
 		assertFalse(PhoneRootPolicy.isPhoneRoot(R.id.folders_fragment));
 		assertTrue(PhoneRootPolicy.isPhoneRoot(R.id.glass_addons_catalog_fragment));
-		assertTrue(PhoneRootPolicy.isPhoneRoot(R.id.car_finder_fragment));
 		assertTrue(PhoneRootPolicy.isPhoneRoot(R.id.settings_fragment));
 		assertFalse(PhoneRootPolicy.isPhoneRoot(R.id.youtube_fragment));
 		assertEquals(R.id.glass_addons_catalog_fragment,

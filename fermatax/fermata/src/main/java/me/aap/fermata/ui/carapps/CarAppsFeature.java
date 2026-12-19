@@ -50,6 +50,50 @@ public final class CarAppsFeature {
 		/** Opens a Phone Apps guide on the phone. */
 		default void openGuide(android.content.Context ctx, PhoneAppsGuide.Page page) {
 		}
+
+		/** xFermaTube: true while a server is connected (the car sound and the split screen can use it). */
+		default boolean serverRunning() {
+			return false;
+		}
+
+		/** xFermaTube: starts the server now (Settings), as a car session would. */
+		default void start(android.content.Context ctx) {
+		}
+
+		/** xFermaTube: a start is in flight (starting, or between two retries). */
+		default boolean serverStarting() {
+			return false;
+		}
+
+		/** xFermaTube: the reason code of the last failed start while the server is failed, else null. Log only. */
+		@Nullable
+		default String failureReason() {
+			return null;
+		}
+
+		/** xFermaTube: a recovery start is queued and runs by itself on the next Wi-Fi. */
+		default boolean recoveryPending(android.content.Context ctx) {
+			return false;
+		}
+
+		/**
+		 * xFermaTube: how the last pairing in this run ended when it did not end well (the grant failed, or the server
+		 * did not start): a string resource for the Start now row, 0 when there is nothing to tell.
+		 */
+		default int pairingOutcomeText() {
+			return 0;
+		}
+
+		/** xFermaTube: told on every change of the server's state (any thread). */
+		default void addServerListener(Runnable listener) {
+		}
+
+		default void removeServerListener(Runnable listener) {
+		}
+
+		/** xFermaTube: the app process started (after the backend was installed). */
+		default void onAppStart(android.content.Context ctx) {
+		}
 	}
 
 	/** Phone Apps is an addon the user can turn off; on by default, so existing users are unchanged. */
@@ -191,9 +235,16 @@ public final class CarAppsFeature {
 		return backend;
 	}
 
+	/** True only when a new pairing would cure the last failed start (PhoneAppsReasonText.needsPairing). */
 	public static boolean serverFailed() {
 		Backend b = backend;
 		return (b != null) && b.serverFailed();
+	}
+
+	/** Called once from the Application's onCreate, after the backend is installed; nothing without one. */
+	public static void onAppStart(android.content.Context ctx) {
+		Backend b = backend;
+		if (b != null) b.onAppStart(ctx);
 	}
 
 	/** Null without Phone Apps (the Mobile flavor installs no backend). */

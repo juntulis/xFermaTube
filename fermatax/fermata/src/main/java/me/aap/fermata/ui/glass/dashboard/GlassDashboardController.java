@@ -223,9 +223,6 @@ public class GlassDashboardController implements AutomotiveNavNotificationServic
             } else if (id.equals("lib:recent")) {
                 activity.showFragment(R.id.recent_fragment);
                 launched = true;
-            } else if (id.equals("car_finder")) {
-                activity.showFragment(R.id.car_finder_fragment);
-                launched = true;
             } else if (id.equals("settings")) {
                 activity.showFragment(R.id.settings_fragment);
                 launched = true;

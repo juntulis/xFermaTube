@@ -258,7 +258,9 @@ final class XfLinkProbe {
 		/** Trustworthy: a clear single peak well above the rest of the search span. */
 		boolean ok() {
 			// (synthetic tests: every wrong peak had peak/2nd ≤ 1.08 and peak/median ≤ 3.7)
-			return (conf >= 4.5) && (ratio >= 1.25);
+			// Car 2026-12-10: wrong ones passed with peak/2nd 1.58 at −107 dB (nothing heard) and 1.28 at
+			// −88 dB, and moved the delay 641 → −100; every right one that drive had peak/2nd ≥ 2.15 at −56…−69 dB.
+			return (conf >= 4.5) && (ratio >= 1.8) && (levelDb >= -95);
 		}
 
 		@Override

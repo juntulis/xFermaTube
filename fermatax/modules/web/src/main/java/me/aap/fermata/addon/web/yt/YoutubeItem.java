@@ -10,12 +10,18 @@ import java.util.Locale;
 
 /** Immutable, persistable identity and display data for one YouTube video. */
 record YoutubeItem(String videoId, String pageUrl, String title, String thumbnailUrl,
-		long durationMillis, long lastPlayedAtMillis) {
+		long durationMillis, long lastPlayedAtMillis, long positionMillis) {
 	private static final String MOBILE_ORIGIN = "https://m.youtube.com";
 	private static final String THUMBNAIL_ORIGIN = "https://i.ytimg.com/vi/";
 
 	YoutubeItem(String videoId, String pageUrl, String title, long lastPlayedAtMillis) {
-		this(videoId, pageUrl, title, "", 0L, lastPlayedAtMillis);
+		this(videoId, pageUrl, title, "", 0L, lastPlayedAtMillis, 0L);
+	}
+
+	/** Without a saved playback position (0 = from the start). */
+	YoutubeItem(String videoId, String pageUrl, String title, String thumbnailUrl,
+			long durationMillis, long lastPlayedAtMillis) {
+		this(videoId, pageUrl, title, thumbnailUrl, durationMillis, lastPlayedAtMillis, 0L);
 	}
 
 	YoutubeItem {
@@ -35,6 +41,7 @@ record YoutubeItem(String videoId, String pageUrl, String title, String thumbnai
 		if (lastPlayedAtMillis < 0L) {
 			throw new IllegalArgumentException("Last-played time cannot be negative");
 		}
+		if (positionMillis < 0L) throw new IllegalArgumentException("Position cannot be negative");
 	}
 
 	static YoutubeItem fromPageUrl(String pageUrl, String title, long lastPlayedAtMillis) {
@@ -50,17 +57,30 @@ record YoutubeItem(String videoId, String pageUrl, String title, String thumbnai
 
 	YoutubeItem withTitle(String title) {
 		return new YoutubeItem(videoId, pageUrl, title, thumbnailUrl, durationMillis,
-				lastPlayedAtMillis);
+				lastPlayedAtMillis, positionMillis);
 	}
 
 	YoutubeItem withPlaybackMetadata(String title, String thumbnailUrl, long durationMillis) {
 		return new YoutubeItem(videoId, pageUrl, title, thumbnailUrl, durationMillis,
-				lastPlayedAtMillis);
+				lastPlayedAtMillis, positionMillis);
 	}
 
 	YoutubeItem playedAt(long lastPlayedAtMillis) {
 		return new YoutubeItem(videoId, pageUrl, title, thumbnailUrl, durationMillis,
-				lastPlayedAtMillis);
+				lastPlayedAtMillis, positionMillis);
+	}
+
+	/** The saved playback position; a known duration (> 0) replaces the stored one. */
+	YoutubeItem withPosition(long positionMillis, long durationMillis) {
+		long duration = (durationMillis > 0L) ? durationMillis : this.durationMillis;
+		return new YoutubeItem(videoId, pageUrl, title, thumbnailUrl, duration,
+				lastPlayedAtMillis, Math.max(0L, positionMillis));
+	}
+
+	/** Watched share 0..1, or 0 when the position or the duration is unknown. */
+	float watchedFraction() {
+		if ((durationMillis <= 0L) || (positionMillis <= 0L)) return 0f;
+		return Math.min(1f, (float) ((double) positionMillis / durationMillis));
 	}
 
 	private static PageIdentity parsePageUrl(String value) {

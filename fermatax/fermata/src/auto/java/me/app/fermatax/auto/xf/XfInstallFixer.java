@@ -23,19 +23,20 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.app.RemoteInput;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
-import io.github.muntashirakon.adb.AdbPairingRequiredException;
-import io.github.muntashirakon.adb.android.AdbMdns;
 import me.aap.fermata.R;
 import me.aap.fermata.xf.XfInstallFix;
 import me.aap.utils.app.App;
 import me.aap.utils.async.FutureSupplier;
 import me.aap.utils.async.Promise;
 import me.aap.utils.log.Log;
-import me.app.fermatax.auto.carapps.adb.AdbConnectPort;
+import me.app.fermatax.auto.carapps.PhoneAppsJournal;
+import me.app.fermatax.auto.carapps.adb.AdbPairing;
 import me.app.fermatax.auto.carapps.adb.LocalAdb;
 
 /**
@@ -49,6 +50,9 @@ import me.app.fermatax.auto.carapps.adb.LocalAdb;
  * The shell is reached through the phone's own Wireless debugging over loopback: the user pairs once
  * with the 6-digit code typed into a notification. The user then confirms the installer's Update
  * window. Settings and data are kept. The pairing code is never logged or stored.
+ * <p>
+ * The pairing itself is AdbPairing's (one key store, one pairing step, one watch for the system
+ * pairing window): a phone paired for car sound and Waze needs no code here, and the other way round.
  * <p>
  * Works on Android 15+ (older versions refuse an installer window opened by the shell), and not on
  * Samsung, whose installer ignores the mark when the shell asks.
@@ -65,8 +69,6 @@ public final class XfInstallFixer {
 	private static final String CHANNEL = "xf_install_fix";
 	private static final int NOTIFICATION_ID = 0x5f1c;
 	private static final String KEY_CODE = "code";
-	private static final long PAIRING_PORT_TIMEOUT_MS = 8000;
-	private static final long CONNECT_PORT_TIMEOUT_MS = 5000;
 	/** A receiver may hold the broadcast for about 10 s; the work continues after it is released. */
 	private static final long RECEIVER_HOLD_MS = 9000;
 	private static final long REPLY_TIMEOUT_MS = 10 * 60 * 1000L;
@@ -74,8 +76,16 @@ public final class XfInstallFixer {
 	private static final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 	private static volatile State state = State.IDLE;
 	private static volatile String detail = "";
-	/** A lookup for the system pairing window is running. */
-	private static boolean pairingWatch;
+	/** Re-posts the code notification as a pop-up when the system pairing window appears (AdbPairing watches it). */
+	private static final Consumer<Context> POP_UP_ON_WINDOW = ctx -> {
+		// Under the lock submit() takes to start pairing: a late window never posts the code field over the work
+		synchronized (XfInstallFixer.class) {
+			State s = state;
+			if ((s == State.WAITING_CODE) || (s == State.WRONG_CODE) || (s == State.PAIR_FAILED)) {
+				post(ctx, codeText(s, true), true, true);
+			}
+		}
+	};
 
 	private XfInstallFixer() {
 	}
@@ -190,13 +200,13 @@ public final class XfInstallFixer {
 		notifyListeners();
 		LocalAdb adb;
 		try {
-			adb = new LocalAdb(ctx);
+			adb = AdbPairing.newAdb(ctx); // the key store Phone Apps pairs too: paired there, no code here
 		} catch (Throwable t) {
 			Log.e(t, "Cannot prepare ADB");
 			fail(ctx, "ADB: " + t.getClass().getSimpleName());
 			return;
 		}
-		port(ctx, null, CONNECT_PORT_TIMEOUT_MS).onCompletion((port, err) -> {
+		AdbPairing.connectPort(ctx).onCompletion((port, err) -> {
 			if ((err != null) || (port == null)) {
 				adb.close();
 				setState(State.NO_WIRELESS);
@@ -224,7 +234,7 @@ public final class XfInstallFixer {
 		}
 		setState(s);
 		post(ctx, codeText(s, false), true, false);
-		watchPairingWindow(ctx);
+		AdbPairing.watchPairingWindow(ctx, POP_UP_ON_WINDOW);
 	}
 
 	private static int codeText(State s, boolean windowFound) {
@@ -233,29 +243,7 @@ public final class XfInstallFixer {
 						windowFound ? R.string.xf_fix_notif_found : R.string.xf_fix_notif_prompt;
 	}
 
-	/**
-	 * The system pairing window closes as soon as the user leaves it, so the code has to be typed
-	 * without coming back to the app. The window announces a pairing service: when it shows up, the
-	 * notification is posted again so that it pops up over the window, with the reply field.
-	 */
-	private static void watchPairingWindow(Context ctx) {
-		synchronized (XfInstallFixer.class) {
-			if (pairingWatch) return;
-			pairingWatch = true;
-		}
-		port(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING, REPLY_TIMEOUT_MS).onCompletion((port, err) -> {
-			synchronized (XfInstallFixer.class) {
-				pairingWatch = false;
-			}
-			if ((err != null) || (port == null)) return;
-			State s = state;
-			if ((s == State.WAITING_CODE) || (s == State.WRONG_CODE) || (s == State.PAIR_FAILED)) {
-				post(ctx, codeText(s, true), true, true);
-			}
-		});
-	}
-
-	/** Pairs with the code the user typed, then starts the reinstall. */
+	/** Pairs with the code the user typed (the shared AdbPairing step and key store), then starts the reinstall. */
 	static FutureSupplier<Void> submit(Context c, @Nullable String input) {
 		Context ctx = c.getApplicationContext();
 		boolean valid = (input != null) && input.matches("[0-9]{6}");
@@ -272,23 +260,24 @@ public final class XfInstallFixer {
 		post(ctx, R.string.xf_fix_working, false, false);
 		LocalAdb adb;
 		try {
-			adb = new LocalAdb(ctx);
+			adb = AdbPairing.newAdb(ctx);
 		} catch (Throwable t) {
 			Log.e(t, "Cannot prepare the ADB pairing");
 			askCode(ctx, State.PAIR_FAILED);
 			return completedVoid();
 		}
 		Promise<Void> done = new Promise<>();
-		port(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING, PAIRING_PORT_TIMEOUT_MS)
-				.then(port -> adb.pair(port, input)).onCompletion((r, err) -> {
+		AdbPairing.pair(ctx, adb, input).onCompletion((r, err) -> {
 					if (err != null) {
 						adb.close();
 						Log.w("ADB pairing failed: ", err.getClass().getSimpleName());
-						askCode(ctx, isPairingRequired(err) ? State.WRONG_CODE : State.PAIR_FAILED);
+						askCode(ctx, AdbPairing.isPairingRequired(err) ? State.WRONG_CODE : State.PAIR_FAILED);
 						done.complete(null);
 						return;
 					}
-					port(ctx, null, CONNECT_PORT_TIMEOUT_MS).onCompletion((port, e) -> {
+					// The same key serves car sound and Waze: their setup uses it without a new code
+					PhoneAppsJournal.record("pairing", Map.of("result", "ok", "for", "install_fix"));
+					AdbPairing.connectPort(ctx).onCompletion((port, e) -> {
 						if ((e != null) || (port == null)) {
 							adb.close();
 							fail(ctx, "Wireless debugging was not found after pairing");
@@ -375,22 +364,6 @@ public final class XfInstallFixer {
 		detail = (why.length() > 600) ? why.substring(0, 600) : why;
 		setState(State.FAILED);
 		post(ctx, R.string.xf_fix_failed, false, false);
-	}
-
-	private static FutureSupplier<Integer> port(Context ctx, @Nullable String pairingType, long timeout) {
-		try {
-			return (pairingType == null) ? AdbConnectPort.find(ctx, timeout) :
-					AdbConnectPort.find(ctx, pairingType, timeout);
-		} catch (Throwable t) {
-			return me.aap.utils.async.Completed.failed(t);
-		}
-	}
-
-	private static boolean isPairingRequired(Throwable err) {
-		for (int depth = 0; (err != null) && (depth < 8); depth++, err = err.getCause()) {
-			if (err instanceof AdbPairingRequiredException) return true;
-		}
-		return false;
 	}
 
 	private static void setState(State s) {

@@ -183,7 +183,9 @@ public class YoutubeWebView extends FermataWebView {
 
 	@Override
 	public void loadUrl(@NonNull String url) {
-		Log.d("Loading URL: " + url);
+		// xFermaTube: no query in the log (video ids, positions, search terms).
+		int query = url.indexOf('?');
+		Log.d("Loading URL: " + ((query < 0) ? url : url.substring(0, query)));
 		YoutubeWebAudioBridge.onDocumentNavigation(this, url);
 		super.loadUrl(url);
 	}
@@ -780,6 +782,114 @@ public class YoutubeWebView extends FermataWebView {
 			restoreReloadAudio(0, reloadAudioGeneration);
 		if (autoNextAudioRestorePending)
 			restoreAutoNextAudio(0, autoNextAudioGeneration);
+		if (xfResumeVideoId != null) xfApplyResumeSeek();
+	}
+
+	// ---- xFermaTube Continue watching: the saved position, read and restored ----
+
+	private static final long XF_RESUME_WINDOW_MS = 90_000L;
+	private static final long XF_RESUME_RETRY_MS = 1_500L;
+	private String xfResumeVideoId;
+	private long xfResumeMillis;
+	private long xfResumeUntil;
+	private boolean xfResumePending;
+
+	/**
+	 * The page opened for a resume (watch URL with t=) should start at millis; if YouTube ignores t=,
+	 * the first content playback of that video (after any ad) is moved there.
+	 */
+	void xfArmResumeSeek(String videoId, long millis) {
+		removeCallbacks(xfResumeRetry);
+		xfResumePending = false;
+		if ((videoId == null) || (millis <= 0L)) {
+			xfResumeVideoId = null;
+			return;
+		}
+		xfResumeVideoId = videoId;
+		xfResumeMillis = millis;
+		xfResumeUntil = android.os.SystemClock.uptimeMillis() + XF_RESUME_WINDOW_MS;
+	}
+
+	private final Runnable xfResumeRetry = () -> {
+		xfResumePending = false;
+		xfApplyResumeSeek();
+	};
+
+	private void xfApplyResumeSeek() {
+		String id = xfResumeVideoId;
+		if ((id == null) || xfResumePending) return;
+		if (android.os.SystemClock.uptimeMillis() > xfResumeUntil) {
+			xfResumeVideoId = null;
+			return;
+		}
+		xfResumePending = true;
+		evaluateJavascript(xfResumeSeekScript(id, xfResumeMillis), value -> {
+			if (!id.equals(xfResumeVideoId)) return;
+			if ((value != null) && value.contains("done")) {
+				xfResumeVideoId = null;
+				xfResumePending = false;
+			} else {
+				// An ad, another video still on the page, or no media yet: try again shortly.
+				postDelayed(xfResumeRetry, XF_RESUME_RETRY_MS);
+			}
+		});
+	}
+
+	/** "done" once the content video of id plays at (or after) millis − 5 s; else "ad", "other" or "wait". */
+	static String xfResumeSeekScript(String videoId, long millis) {
+		return "(function(id,t){" +
+				"var pageId=(window.__fermataPageVideoId&&window.__fermataPageVideoId())||" +
+				"new URL(location.href).searchParams.get('v')||'';" +
+				// The player can still hold the previous video right after the URL changed.
+				"var p=document.querySelector('#movie_player,.html5-video-player'),pid='';" +
+				"try{if(p&&typeof p.getVideoData==='function'){var d=p.getVideoData();pid=(d&&d.video_id)||'';}}catch(e){}" +
+				"if(pageId!==id||(pid&&pid!==id))return 'other';" +
+				"var s=window.__fermataAdState;" +
+				"if((s&&s.lastShowing)||(p&&p.classList.contains('ad-showing')))return 'ad';" +
+				"var v=(window.__fermataActiveVideo&&window.__fermataActiveVideo())||document.querySelector('video');" +
+				"if(!v||!(v.duration>0)||!isFinite(v.duration))return 'wait';" +
+				"if(v.currentTime<t-5&&t<v.duration-1)v.currentTime=t;" +
+				"return 'done';})(" + JSONObject.quote(videoId) + "," + (Math.max(0L, millis) / 1000d) + ")";
+	}
+
+	/**
+	 * The content position and duration of videoId ({positionMs, durationMs}), or null during an ad,
+	 * for live streams or when another video is on the page.
+	 */
+	void xfContentPosition(String videoId, java.util.function.Consumer<long[]> result) {
+		evaluateJavascript(xfContentPositionScript(videoId), value -> result.accept(xfParsePosition(value)));
+	}
+
+	static String xfContentPositionScript(String videoId) {
+		return "(function(id){" +
+				"var pageId=(window.__fermataPageVideoId&&window.__fermataPageVideoId())||" +
+				"new URL(location.href).searchParams.get('v')||'';" +
+				// The player can still hold the previous video right after the URL changed.
+				"var p=document.querySelector('#movie_player,.html5-video-player'),pid='';" +
+				"try{if(p&&typeof p.getVideoData==='function'){var d=p.getVideoData();pid=(d&&d.video_id)||'';}}catch(e){}" +
+				"if(pageId!==id||(pid&&pid!==id))return '';" +
+				"var s=window.__fermataAdState;" +
+				"if((s&&s.lastShowing)||(p&&p.classList.contains('ad-showing')))return '';" +
+				"var v=(window.__fermataActiveVideo&&window.__fermataActiveVideo())||document.querySelector('video');" +
+				"if(!v||!(v.duration>0)||!isFinite(v.duration))return '';" +
+				"return Math.round(v.currentTime*1000)+','+Math.round(v.duration*1000);})(" +
+				JSONObject.quote(videoId) + ")";
+	}
+
+	@androidx.annotation.Nullable
+	static long[] xfParsePosition(@androidx.annotation.Nullable String value) {
+		if (value == null) return null;
+		String v = value.trim();
+		if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) v = v.substring(1, v.length() - 1);
+		int comma = v.indexOf(',');
+		if (comma <= 0) return null;
+		try {
+			long pos = Long.parseLong(v.substring(0, comma));
+			long dur = Long.parseLong(v.substring(comma + 1));
+			return ((pos < 0L) || (dur <= 0L)) ? null : new long[]{Math.min(pos, dur), dur};
+		} catch (NumberFormatException ex) {
+			return null;
+		}
 	}
 
 	static String sponsorSeekScript(long generation, String videoId, long targetMillis) {
@@ -1088,7 +1198,7 @@ public class YoutubeWebView extends FermataWebView {
 		String conn = xfConnection();
 		evaluateJavascript("window.__xfConn='" + conn + "';window.__xfBadge=" +
 				getAddon().xfSyncBadge() + ";window.__xfBadgePos='" + getAddon().xfBadgePos(false) + "';" +
-				videoDelayJs, null);
+				me.aap.fermata.addon.web.XfWebSync.projectionSeedJs(conn) + videoDelayJs, null);
 		if (!"phone".equals(conn)) {
 			xfCarRef = new java.lang.ref.WeakReference<>(this);
 			getAddon().xfCarWebReady();

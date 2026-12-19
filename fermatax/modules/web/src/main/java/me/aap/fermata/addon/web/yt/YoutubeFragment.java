@@ -116,6 +116,8 @@ public class YoutubeFragment extends WebBrowserFragment
 		if ((url == null) || url.isBlank()) url = DEFAULT_URL;
 		String startUrl = url;
 
+		xfStarted = false;
+		xfPendingResumeId = null;
 		MainActivityDelegate.getActivityDelegate(view.getContext()).onSuccess(a -> {
 			YoutubeWebView webView = a.findViewById(R.id.ytWebView);
 			VideoView videoView = a.findViewById(R.id.ytVideoView);
@@ -130,6 +132,7 @@ public class YoutubeFragment extends WebBrowserFragment
 				});
 				return;
 			}
+			xfCar = new java.lang.ref.WeakReference<>(this);
 			boolean directPlayback = webView.consumeInitialPlaybackNavigationClaim();
 			YoutubeAddon.SessionReturnAction returnAction =
 					addon.consumeEntry(a, System.currentTimeMillis(), directPlayback,
@@ -144,6 +147,10 @@ public class YoutubeFragment extends WebBrowserFragment
 					});
 				}
 			}
+			// After the start page's load (same trigger, registered later): a resume asked for
+			// meanwhile isn't overridden by it.
+			if (directPlayback) xfStarted();
+			else runWhenMeasured(webView, this::xfStarted);
 		});
 	}
 
@@ -156,6 +163,9 @@ public class YoutubeFragment extends WebBrowserFragment
 
 	@Override
 	public void onDestroyView() {
+		if ((xfCar != null) && (xfCar.get() == this)) xfCar = null;
+		xfStarted = false;
+		xfPendingResumeId = null;
 		YoutubeWebView view = getWebView();
 		if (view != null) {
 			discardHostFullscreenSuspension(view);
@@ -417,6 +427,55 @@ public class YoutubeFragment extends WebBrowserFragment
 	public void xfRefresh() {
 		YoutubeWebView v = getWebView();
 		if (v != null) v.reload();
+	}
+
+	// ---- xFermaTube Continue watching (car dashboard) ----
+
+	private static java.lang.ref.WeakReference<YoutubeFragment> xfCar;
+	private boolean xfStarted;
+	private String xfPendingResumeId;
+	private long xfPendingResumeMs;
+
+	/** The car screen's YouTube page, while its view exists. */
+	@Nullable
+	static YoutubeFragment xfCarFragment() {
+		java.lang.ref.WeakReference<YoutubeFragment> ref = xfCar;
+		YoutubeFragment f = (ref == null) ? null : ref.get();
+		return ((f != null) && f.isAdded() && (f.getView() != null)) ? f : null;
+	}
+
+	/**
+	 * Opens videoId at positionMs when this is the car's active page; false if it isn't (yet).
+	 * Asked before the start page loaded, it runs right after that load.
+	 */
+	boolean xfResume(String videoId, long positionMs) {
+		if (!isAdded() || (getView() == null) || isHidden()) return false;
+		MainActivityDelegate a = MainActivityDelegate.get(requireContext());
+		if (!a.isCarActivity() || (a.getActiveFragment() != this)) return false;
+		if (!xfStarted) {
+			xfPendingResumeId = videoId;
+			xfPendingResumeMs = positionMs;
+			return true;
+		}
+		return xfLoadResume(videoId, positionMs);
+	}
+
+	private void xfStarted() {
+		xfStarted = true;
+		String id = xfPendingResumeId;
+		xfPendingResumeId = null;
+		// Still the car's visible page (the driver may have gone elsewhere meanwhile).
+		if ((id == null) || !isAdded() || isHidden() || (getView() == null)) return;
+		MainActivityDelegate a = MainActivityDelegate.get(requireContext());
+		if (a.isCarActivity() && (a.getActiveFragment() == this)) xfLoadResume(id, xfPendingResumeMs);
+	}
+
+	private boolean xfLoadResume(String videoId, long positionMs) {
+		YoutubeWebView v = getWebView();
+		if (v == null) return false;
+		long startMs = YoutubeContinueSource.startMillis(positionMs);
+		v.xfArmResumeSeek(videoId, startMs);
+		return v.loadExplicitUrl(YoutubeContinueSource.watchUrl(videoId, startMs));
 	}
 
 	/** Istorija: YouTube žiūrėjimo istorija (reikia būti prisijungus). */

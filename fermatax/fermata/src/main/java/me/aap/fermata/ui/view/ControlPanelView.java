@@ -477,16 +477,262 @@ public class ControlPanelView extends ConstraintLayout
 	}
 
 	@Override
+	protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+		if (isAutoUi(getActivity())) xfLayoutRows(widthMeasureSpec);
+		super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+	}
+
+	@Override
 	protected void onLayout(boolean changed, int l, int t, int r, int b) {
 		super.onLayout(changed, l, t, r, b);
 		if (isAutoUi(getActivity())) xfFitTransport();
 	}
 
+	// ---- xFermaTube: siaura juosta – ⏮⏪⏯⏩⏭ savo eilėje (žr. XfControlRows) ----
+	private static final int[] XF_TILE_ROW = {R.id.show_hide_bars, R.id.xf_tools_left,
+			R.id.xf_tools_right, R.id.control_menu_button};
+	private static final int[] XF_TILES = {R.id.show_hide_bars, R.id.xf_tool_chapters,
+			R.id.xf_tool_cc, R.id.xf_tool_quality, R.id.xf_more_tile};
+	private static final int[] XF_TRANSPORT = {R.id.control_prev, R.id.control_rw,
+			R.id.control_play_pause, R.id.control_ff, R.id.control_next};
+	private static final int[] XF_TOGGLED = {R.id.xf_tool_chapters, R.id.xf_tool_cc,
+			R.id.xf_tool_quality, R.id.control_favorite};
+	private int xfRows = me.aap.fermata.xf.XfControlRows.ONE_ROW;
+	private int xfRowsWidth = -1;
+	private int xfRowsMask = -1;
+	private boolean xfCompactApplied;
+	private boolean xfHeightPosted;
+
+	/** Kiek ⏮⏪⏯⏩⏭ eilė paaukština juostą (0 – viena eilė). */
+	private int xfRowShift() {
+		return (xfRows == me.aap.fermata.xf.XfControlRows.ONE_ROW) ? 0 : xfTransportRowHeight();
+	}
+
+	/** ⏮⏪⏯⏩⏭ eilės aukštis: įprastas, bet ne mažiau nei 48 tikrų dp (automobilio reikalavimas). */
+	private int xfTransportRowHeight() {
+		return Math.max(getResources().getDimensionPixelSize(R.dimen.control_panel_transport_height),
+				xfMinTouchPx());
+	}
+
+	/** 48 tikrų dp juostos pikseliais (juostos kontekstas XfCarScale gali turėti kitą tankį). */
+	private int xfMinTouchPx() {
+		return Math.round(48 * xfHostContext.getResources().getDisplayMetrics().density);
+	}
+
+	/** Režimas tik dvejoms eilėms: ⏮⏪⏯⏩⏭ pilno dydžio, nepriklausomai nuo pločio dalies. */
+	boolean xfTransportOwnRow() {
+		return xfRows != me.aap.fermata.xf.XfControlRows.ONE_ROW;
+	}
+
+	int xfTransportOwnRowHeight() {
+		return xfTransportRowHeight();
+	}
+
+	/** Tik testams (XfTestHook): 0 – viena eilė, 1 – dvi, 2 – dvi su sutrauktomis plytelėmis. */
+	public int xfControlRows() {
+		return xfRows;
+	}
+
+	private int xfPanelHeight() {
+		int h = getResources().getDimensionPixelSize(R.dimen.control_panel_height);
+		if (xfChRow) h += getResources().getDimensionPixelSize(R.dimen.xf_chapter_row_height);
+		return h + xfRowShift();
+	}
+
+	/**
+	 * Matuojant (prieš ConstraintLayout): ar ⏮⏪⏯⏩⏭ telpa tarp plytelių natūralaus dydžio. Netelpa –
+	 * jie keliami į savo eilę po laiko juosta, plytelės nusileidžia žemiau. Vaikų parametrai keičiami
+	 * prieš super.onMeasure (ConstraintLayout tada perskaito hierarchiją tame pačiame matavime), o
+	 * pačios juostos aukštis – per post (matuojant tėvo nebeperskaičiuotų).
+	 */
+	private void xfLayoutRows(int widthMeasureSpec) {
+		int w = MeasureSpec.getSize(widthMeasureSpec);
+		if ((MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) && (w > 0)) {
+			int mask = 0;
+			for (int i = 0; i < XF_TOGGLED.length; i++) {
+				View v = findViewById(XF_TOGGLED[i]);
+				if ((v != null) && (v.getVisibility() != GONE)) mask |= 1 << i;
+			}
+			if ((w != xfRowsWidth) || (mask != xfRowsMask)) {
+				xfRowsWidth = w;
+				xfRowsMask = mask;
+				int def = getResources().getDimensionPixelSize(R.dimen.control_panel_transport_height);
+				// Vienoje eilėje mygtukas gali būti kiek siauresnis (kaip iki šiol), bet ne < 48 dp
+				int minSlot = Math.max(Math.round(def * 7F / 8F), xfMinTouchPx());
+				int rows = me.aap.fermata.xf.XfControlRows.decide(w, xfTilesWidth(false), xfTilesWidth(true),
+						toIntPx(getContext(), 8), minSlot, XF_TRANSPORT.length, xfRows,
+						toIntPx(getContext(), 24));
+				if (rows != xfRows) {
+					me.aap.fermata.xf.XfLog.i("xfCar", "player bar rows " + xfRows + " -> " + rows + ", width " + w);
+					boolean wasOne = !xfTransportOwnRow();
+					xfRows = rows;
+					if (!xfTransportOwnRow()) {
+						// Atgal į vieną eilę: gairės ir mygtukų dydis – kaip anksčiau (xfFitTransport, reflow)
+						xfSetGuide(R.id.control_panel_transport_start, 0.25F);
+						xfSetGuide(R.id.control_panel_transport_end, 0.75F);
+						xfRestoreFocusOrder();
+						ControlPanelSeekView seek = findViewById(R.id.seek_bar);
+						if (seek != null) post(seek::reflowTransportGeometry);
+					} else if (wasOne) {
+						ControlPanelSeekView seek = findViewById(R.id.seek_bar);
+						if (seek != null) post(seek::reflowTransportGeometry);
+					}
+				}
+			}
+		}
+		xfApplyRows(xfRowsWidth);
+	}
+
+	/** Pritaiko režimą (kartojama kiekvieną matavimą: ConstraintSet.applyTo grąžina XML paraštes). */
+	private void xfApplyRows(int w) {
+		boolean own = xfTransportOwnRow();
+		int shift = xfRowShift();
+		int tileTop = getResources().getDimensionPixelSize(R.dimen.xf_tile_top) + shift;
+		for (int id : XF_TILE_ROW) {
+			View v = findViewById(id);
+			if ((v != null) && (v.getLayoutParams() instanceof MarginLayoutParams lp) && (lp.topMargin != tileTop)) {
+				lp.topMargin = tileTop;
+				v.setLayoutParams(lp);
+			}
+		}
+		boolean compact = (xfRows == me.aap.fermata.xf.XfControlRows.TWO_ROWS_COMPACT);
+		if (compact != xfCompactApplied) {
+			xfCompactApplied = compact;
+			int pad = toIntPx(getContext(), compact ? 4 : 8);
+			int min = compact ? xfMinTouchPx() : getResources().getDimensionPixelSize(R.dimen.xf_tile_min_width);
+			for (int id : XF_TILES) {
+				View v = findViewById(id);
+				if (v == null) continue;
+				v.setMinimumWidth(min);
+				v.setPadding(pad, v.getPaddingTop(), pad, v.getPaddingBottom());
+			}
+		}
+		if (own) {
+			int h = xfTransportRowHeight();
+			int top = getResources().getDimensionPixelSize(R.dimen.control_panel_seek_touch_height);
+			for (int id : XF_TRANSPORT) {
+				View v = findViewById(id);
+				if ((v != null) && (v.getLayoutParams() instanceof MarginLayoutParams lp) &&
+						((lp.height != h) || (lp.topMargin != top))) {
+					lp.height = h;
+					lp.topMargin = top;
+					v.setLayoutParams(lp);
+				}
+			}
+			if (w > 0) {
+				// Visas plotis, kraštuose – tiek pat kaip plytelių (12 dp)
+				float m = Math.min(0.2F, toIntPx(getContext(), 12) / (float) w);
+				xfSetGuide(R.id.control_panel_transport_start, m);
+				xfSetGuide(R.id.control_panel_transport_end, 1F - m);
+			}
+			xfTwoRowFocusOrder();
+		}
+		ViewGroup.LayoutParams lp = getLayoutParams();
+		if ((lp != null) && (lp.height != xfPanelHeight()) && !xfHeightPosted) {
+			xfHeightPosted = true;
+			post(() -> {
+				xfHeightPosted = false;
+				ViewGroup.LayoutParams p = getLayoutParams();
+				int want = xfPanelHeight();
+				if ((p != null) && (p.height != want)) {
+					p.height = want;
+					setLayoutParams(p);
+				}
+			});
+		}
+	}
+
+	/** Visų plytelių (Atgal, Skyriai | CC, Kokybė, ★, Daugiau) plotis su paraštėmis. */
+	private int xfTilesWidth(boolean compact) {
+		int sum = 0;
+		for (int id : XF_TILE_ROW) sum += xfRowWidth(findViewById(id), compact);
+		return sum;
+	}
+
+	private int xfRowWidth(@Nullable View v, boolean compact) {
+		if ((v == null) || (v.getVisibility() == GONE)) return 0;
+		int m = 0;
+		if (v.getLayoutParams() instanceof MarginLayoutParams lp)
+			m = lp.getMarginStart() + lp.getMarginEnd();
+		int id = v.getId();
+		for (int t : XF_TILES) {
+			if ((t == id) && (v instanceof ViewGroup g)) return m + xfTileWidth(g, compact);
+		}
+		if ((v instanceof android.widget.LinearLayout l) &&
+				(l.getOrientation() == android.widget.LinearLayout.HORIZONTAL)) {
+			int s = 0;
+			for (int i = 0, n = l.getChildCount(); i < n; i++) s += xfRowWidth(l.getChildAt(i), compact);
+			return m + s;
+		}
+		return m + xfNaturalWidth(v);
+	}
+
+	/** Plytelė: plačiausias vaikas (ikona ar užrašas) + paraštės, ne mažiau nei minimalus plotis. */
+	private int xfTileWidth(ViewGroup t, boolean compact) {
+		int content = 0;
+		for (int i = 0, n = t.getChildCount(); i < n; i++) {
+			View c = t.getChildAt(i);
+			if (c.getVisibility() == GONE) continue;
+			int m = 0;
+			if (c.getLayoutParams() instanceof MarginLayoutParams lp)
+				m = lp.getMarginStart() + lp.getMarginEnd();
+			content = Math.max(content, m + xfNaturalWidth(c));
+		}
+		int pad = toIntPx(getContext(), compact ? 4 : 8);
+		int min = compact ? xfMinTouchPx() : getResources().getDimensionPixelSize(R.dimen.xf_tile_min_width);
+		return Math.max(min, content + 2 * pad);
+	}
+
+	private static int xfNaturalWidth(View v) {
+		ViewGroup.LayoutParams lp = v.getLayoutParams();
+		if ((lp != null) && (lp.width > 0)) return lp.width;
+		int spec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+		v.measure(spec, spec);
+		return v.getMeasuredWidth();
+	}
+
+	/**
+	 * Dvi eilės – rotary eina ratu: ⏮ ⏪ ⏯ ⏩ ⏭ → Atgal [Skyriai CC Kokybė ★] Daugiau → ⏮.
+	 * Aukštyn / žemyn – tarp eilių (pagal vietą).
+	 */
+	private void xfTwoRowFocusOrder() {
+		xfFocus(R.id.control_next, R.id.show_hide_bars);
+		xfFocus(R.id.control_menu_button, R.id.control_prev);
+	}
+
+	/** Viena eilė – kaip ControlPanelSeekView.applyConstraints. */
+	private void xfRestoreFocusOrder() {
+		View seek = findViewById(R.id.seek_bar);
+		boolean seekOn = (seek == null) || seek.isEnabled();
+		View prev = findViewById(R.id.control_prev);
+		View next = findViewById(R.id.control_next);
+		View back = findViewById(R.id.show_hide_bars);
+		View menu = findViewById(R.id.control_menu_button);
+		prev.setNextFocusLeftId(seekOn ? R.id.control_next : R.id.show_hide_bars);
+		next.setNextFocusRightId(R.id.control_prev);
+		next.setNextFocusForwardId(NO_ID);
+		back.setNextFocusLeftId(R.id.control_menu_button);
+		menu.setNextFocusRightId(R.id.show_hide_bars);
+		menu.setNextFocusForwardId(NO_ID);
+	}
+
+	/** a → b (dešinėn / pirmyn), b → a (kairėn). */
+	private void xfFocus(@IdRes int a, @IdRes int b) {
+		View va = findViewById(a);
+		View vb = findViewById(b);
+		if ((va == null) || (vb == null)) return;
+		va.setNextFocusRightId(b);
+		va.setNextFocusForwardId(b);
+		vb.setNextFocusLeftId(a);
+	}
+
 	/**
 	 * xFermaTube: ⏮ ⏪ ⏯ ⏩ ⏭ stovi tarp 25 % ir 75 % pločio. Padidinus juostą (XfCarScale) ar siaurame
 	 * ekrane šoninės plytelės į tą tarpą įlįsdavo (CC ant ⏭) – tada grupė siaurinama, centre.
+	 * Kai ir taip netelpa – ⏮⏪⏯⏩⏭ savo eilėje (xfLayoutRows), gairės jau nustatytos.
 	 */
 	private void xfFitTransport() {
+		if (xfTransportOwnRow()) return;
 		int w = getWidth();
 		if (w <= 0) return;
 		int gap = toIntPx(getContext(), 8);
@@ -540,7 +786,6 @@ public class ControlPanelView extends ConstraintLayout
 				R.dimen.control_panel_edge_action_size);
 		int edgeActionPadding = getResources().getDimensionPixelSize(
 				R.dimen.control_panel_edge_action_padding);
-		int panelSize = getResources().getDimensionPixelSize(R.dimen.control_panel_height);
 		int buttonSize = getResources().getDimensionPixelSize(R.dimen.control_panel_transport_height);
 		ControlPanelSeekView seek = findViewById(R.id.seek_bar);
 		MainActivityDelegate activity = getActivity();
@@ -560,8 +805,8 @@ public class ControlPanelView extends ConstraintLayout
 		setHeight(R.id.control_play_pause, buttonSize);
 		setHeight(R.id.control_ff, buttonSize);
 		setHeight(R.id.control_next, buttonSize);
-		if (xfChRow) panelSize += getResources().getDimensionPixelSize(R.dimen.xf_chapter_row_height);
-		getLayoutParams().height = panelSize;
+		// + skyriaus eilutė ir ⏮⏪⏯⏩⏭ eilė siauroje juostoje (xfLayoutRows)
+		getLayoutParams().height = xfPanelHeight();
 	}
 
 	private void seTextAppearance(TextView t, float size) {
@@ -995,7 +1240,10 @@ public class ControlPanelView extends ConstraintLayout
 
 	private boolean isLine1(View v) {
 		int id = v.getId();
-		return id == R.id.seek_bar || id == R.id.show_hide_bars || id == R.id.control_menu_button;
+		if (id == R.id.seek_bar) return true;
+		// xFermaTube: dviejose eilėse Atgal ir Daugiau – apatinėje eilėje, aukštyn – į ⏮⏪⏯⏩⏭
+		if (xfTransportOwnRow()) return false;
+		return id == R.id.show_hide_bars || id == R.id.control_menu_button;
 	}
 
 	private void backOrShowHideBars(View v) {

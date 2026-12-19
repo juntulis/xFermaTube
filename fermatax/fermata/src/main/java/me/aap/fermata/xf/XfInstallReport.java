@@ -169,6 +169,16 @@ public final class XfInstallReport {
 		}
 		b.append("\nNot readable by the app, check by hand: Android Auto settings > Developer " +
 				"settings > Unknown sources must be ticked.\n");
+		// The same rows as Settings > Check car setup (keys and states only, nothing personal)
+		try {
+			if (XfSetupProbe.offered(false)) {
+				java.util.List<XfSetupWizard.Row> rows = XfSetupProbe.rows(ctx);
+				b.append("\nCar setup check (Settings > Check car setup)\n")
+						.append(XfSetupWizard.report(rows, XfSetupProbe.skips(ctx, rows)));
+			}
+		} catch (RuntimeException ex) {
+			b.append("\nCar setup check: ? (").append(ex.getClass().getSimpleName()).append(")\n");
+		}
 		lastCrash(ctx, b);
 		String appLog = XfLog.read(ctx, 80);
 		b.append("\nApp log (last lines; all of it: Settings > App log)\n")

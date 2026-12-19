@@ -6,6 +6,7 @@ import android.app.TaskInfo;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Looper;
@@ -20,6 +21,7 @@ import androidx.annotation.Nullable;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 
 import me.app.fermatax.auto.carapps.ICarDisplayServer;
@@ -236,6 +238,11 @@ public final class Hidden {
 		capabilities &= ~cap;
 	}
 
+	/** The process's system context, speaking for the shell (or root); null when it could not be made. */
+	public static Context getSystemContext() {
+		return systemContext;
+	}
+
 	public static DisplayManager getDisplayManager() {
 		init();
 		return displayManager;
@@ -279,6 +286,22 @@ public final class Hidden {
 			return lock;
 		} catch (Throwable t) {
 			return null;
+		}
+	}
+
+	/**
+	 * VirtualDisplay.setDisplayState (hidden, android11..15-release): reports the display OFF or ON without touching its
+	 * power group or wake lock; an OFF non-default display gets the "Display-off" sleep token (DisplayContent
+	 * .onDisplayChanged), so its activities sleep as on a phone with its screen off. Android 16 has no such method (a
+	 * display without a surface reports OFF there): false, as on any failure.
+	 */
+	public static boolean setVirtualDisplayState(@Nullable VirtualDisplay display, boolean on) {
+		if (display == null) return false;
+		try {
+			VirtualDisplay.class.getMethod("setDisplayState", boolean.class).invoke(display, on);
+			return true;
+		} catch (Throwable t) {
+			return false;
 		}
 	}
 
@@ -365,6 +388,74 @@ public final class Hidden {
 		init();
 		if (activityTaskManagerInstance == null || getTasksMethod == null) return null;
 		return topTask(activityTaskManagerInstance, getTasksMethod, displayId);
+	}
+
+	/** The running tasks of every display (base intents with their data, no extras); empty if unknown. */
+	public static List<ActivityManager.RunningTaskInfo> getAllTasks() {
+		init();
+		List<ActivityManager.RunningTaskInfo> out = new ArrayList<>();
+		if (activityTaskManagerInstance == null || getTasksMethod == null) return out;
+		try {
+			List<?> list;
+			switch (getTasksMethod.getParameterCount()) {
+				case 1:
+					list = (List<?>) getTasksMethod.invoke(activityTaskManagerInstance, MAX_TASKS);
+					break;
+				case 3:
+					list = (List<?>) getTasksMethod.invoke(activityTaskManagerInstance, MAX_TASKS, false, false);
+					break;
+				default: // INVALID_DISPLAY (-1): every display
+					list = (List<?>) getTasksMethod.invoke(activityTaskManagerInstance, MAX_TASKS, false, false, -1);
+			}
+			if (list != null) {
+				for (Object t : list) {
+					if (t instanceof ActivityManager.RunningTaskInfo) out.add((ActivityManager.RunningTaskInfo) t);
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		return out;
+	}
+
+	/** The running tasks on displayId (most recent first), or null if the task list can't be read. */
+	@Nullable
+	public static List<ActivityManager.RunningTaskInfo> getTasksOnDisplay(int displayId) {
+		init();
+		if (activityTaskManagerInstance == null || getTasksMethod == null) return null;
+		try {
+			List<?> list;
+			if (getTasksMethod.getParameterCount() == 4) {
+				list = (List<?>) getTasksMethod.invoke(activityTaskManagerInstance, MAX_TASKS, false, false, displayId);
+			} else {
+				list = (List<?>) ((getTasksMethod.getParameterCount() == 1)
+						? getTasksMethod.invoke(activityTaskManagerInstance, MAX_TASKS)
+						: getTasksMethod.invoke(activityTaskManagerInstance, MAX_TASKS, false, false));
+			}
+			if (list == null) return null;
+			List<ActivityManager.RunningTaskInfo> out = new ArrayList<>();
+			Field display = TaskInfo.class.getField("displayId");
+			for (Object t : list) {
+				if ((t instanceof ActivityManager.RunningTaskInfo) && (display.getInt(t) == displayId)) {
+					out.add((ActivityManager.RunningTaskInfo) t);
+				}
+			}
+			return out;
+		} catch (Throwable ignored) {
+			return null;
+		}
+	}
+
+	/**
+	 * Whether a task shows something: it has an activity and, where Android says (12+, the hidden TaskInfo.isVisible),
+	 * it is visible. A task its app finished or sent to the back doesn't.
+	 */
+	static boolean taskShown(ActivityManager.RunningTaskInfo t) {
+		if ((t == null) || (t.numActivities <= 0)) return false;
+		try {
+			return TaskInfo.class.getField("isVisible").getBoolean(t);
+		} catch (Throwable noField) {
+			return true;
+		}
 	}
 
 	/** getTasks(maxNum) on Android 10-11, a 3 argument form on early Android 13, the 4 argument form with a display after. */

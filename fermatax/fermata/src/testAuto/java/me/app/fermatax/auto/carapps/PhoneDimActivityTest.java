@@ -125,6 +125,34 @@ public class PhoneDimActivityTest {
 		@Override public String closeTopApp(boolean force) { return ""; }
 		@Override public void setPanelPower(boolean on) { lastPower = on; }
 		@Override public void sleepPhone() {}
+		@Override public android.os.ParcelFileDescriptor startAudioCapture(int r, int c) { return null; }
+		@Override public void stopAudioCapture() {}
+		@Override public int moveTaskHere(String pkg) { return -1; }
+		@Override public int openHere(android.app.PendingIntent content, String pkg) { return -1; }
+		@Override public int startIntentHere(String action, String data, String pkg) { return -1; }
+		@Override public int startGeminiLive() { return -1; }
+		@Override public String lastGeminiTrace() { return ""; }
+		@Override
+		public boolean setMockLocation(boolean allow, android.os.IBinder client) {
+			return false;
+		}
+
+		@Override public boolean stopWaze() { return false; }
+		@Override public void setAssistantApps(boolean enabled, IAssistantAppListener listener) {}
+		@Override public int sideTasksShown() { return 0; }
+		@Override public int startGeminiOnLockScreen() { return 0; }
+		@Override public int geminiOnLockScreen() { return 0; }
+		@Override public android.os.ParcelFileDescriptor startMicCapture(int sampleRate) { return null; }
+		@Override public int attachSecond(android.view.Surface s, int w, int h, int dpi) { return -1; }
+		@Override public void setSecondSurface(android.view.Surface s, int w, int h, int dpi) {}
+		@Override public void injectSecond(android.view.MotionEvent e) {}
+		@Override public void injectSecondKey(int keyCode) {}
+		@Override public int launchSecond(android.content.ComponentName c, int intentFlags) { return -1; }
+		@Override public int secondTasksShown() { return 0; }
+		@Override public void releaseSecond() {}
+		@Override public void stopHiddenAssistant() {}
+		@Override public void setNavRedirect(boolean enabled, INavRedirectListener listener) {}
+		@Override public void setDisplayAwake(boolean awake) {}
 		@Override public void release() {}
 		@Override public int serverVersion() { return me.aap.fermata.BuildConfig.VERSION_CODE; }
 		@Override public android.os.IBinder asBinder() { return this; }

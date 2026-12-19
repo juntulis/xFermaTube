@@ -133,7 +133,16 @@ public final class PhoneReadiness {
 				.contains(ctx.getPackageName());
 	}
 
+	/** The list of all listener apps; prefer {@link me.aap.fermata.xf.XfSettingsLinks#openNotificationAccess}. */
 	public static android.content.Intent createNotificationListenerSettingsIntent() {
 		return new android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+	}
+
+	/**
+	 * Opens notification access on this app's own switch where Android has that page (11+), else the list, and
+	 * explains the path when neither opens. Returns false only in that last case.
+	 */
+	public static boolean openNotificationListenerSettings(android.content.Context ctx) {
+		return me.aap.fermata.xf.XfSettingsLinks.openNotificationAccess(ctx);
 	}
 }

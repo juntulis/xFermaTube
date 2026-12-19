@@ -50,8 +50,8 @@ public final class PhoneAppsGuide {
 	}
 
 	/**
-	 * Stores the pick. Without root on Android 11-12 there is no way to run, so the addon is turned off: it stays in
-	 * Settings > Addons to be turned on again once the phone is rooted. Any other pick turns it on.
+	 * Stores the pick. Without root on Android 11-12 there is no way to run, so the feature is turned off: its switch
+	 * stays in Settings > Car sound and Waze, to be turned on again once the phone is rooted. Any other pick turns it on.
 	 */
 	public static void choose(PreferenceStore store, Mode mode, int sdk) {
 		store.applyIntPref(PREF_MODE, mode.ordinal());

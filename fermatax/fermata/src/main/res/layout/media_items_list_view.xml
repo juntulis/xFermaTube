@@ -21,6 +21,17 @@
 		android:padding="24dp"
 		android:visibility="gone">
 
+		<!-- xFermaTube: the empty page's symbol, shown on the car screen only (XfCarFiles). -->
+		<ImageView
+			android:id="@+id/media_items_state_icon"
+			android:layout_width="72dp"
+			android:layout_height="72dp"
+			android:layout_marginBottom="6dp"
+			android:importantForAccessibility="no"
+			android:padding="18dp"
+			android:src="@drawable/add_folder"
+			android:visibility="gone" />
+
 		<ProgressBar
 			android:id="@+id/media_items_state_progress"
 			android:layout_width="48dp"

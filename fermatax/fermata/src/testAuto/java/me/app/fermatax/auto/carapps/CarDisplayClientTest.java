@@ -114,6 +114,31 @@ public class CarDisplayClientTest {
 		assertEquals(2, server.sleepCount.get());
 	}
 
+	@Test public void setDisplayAwakeReachesTheServerInOrder() {
+		client.ensureRunning(context);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		client.onServerBinderReceived(server);
+
+		client.setDisplayAwake(false);
+		client.setDisplayAwake(true);
+		assertEquals(java.util.Arrays.asList(false, true), server.awakeCalls);
+	}
+
+	@Test public void setDisplayAwakeOnAServerWithoutItDoesNotThrow() {
+		client.ensureRunning(context);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		server.failAwake = true;
+		client.onServerBinderReceived(server);
+
+		client.setDisplayAwake(false); // must not throw: the display just stays awake
+		assertEquals(CarDisplayClient.State.READY, client.state());
+	}
+
+	@Test public void setDisplayAwakeWithoutAServerDoesNothing() {
+		client.setDisplayAwake(false);
+		assertEquals(CarDisplayClient.State.IDLE, client.state());
+	}
+
 	@Test public void sleepPhoneWithoutAServerDoesNothing() {
 		client.sleepPhone();
 		assertEquals(CarDisplayClient.State.IDLE, client.state());
@@ -686,23 +711,37 @@ public class CarDisplayClientTest {
 		assertTrue("the server watches its time", f.lastModified() > 1000L);
 	}
 
-	/** Readiness offers "Set up again" (a new pairing) only for a failure Wi-Fi does not explain, and not in the car. */
+	/**
+	 * Readiness offers Fix (a new pairing) only where pairing again cures the failure (I7, F4): not for a missing
+	 * Wi-Fi, not for retries that ran out (a stale announcement, a port timeout), and not in the car.
+	 */
 	@Test
-	public void readinessOffersSettingUpAgainOnlyForAFailureWifiDoesNotExplain() throws Exception {
+	public void readinessOffersSettingUpAgainOnlyWhenPairingAgainHelps() throws Exception {
 		AutoCarAppsBackend.install(context);
+		CarAppsFeature.Backend backend = CarAppsFeature.backend();
 		useChannels(() -> Completed.failed(new java.io.IOException("Connection failed")));
 		CarAppsFeature.setAdbPaired(true);
 		AdbRecoveryJob.wifiCheck = c -> false;
 		client.ensureRunning(context);
 		assertEquals(CarDisplayClient.State.FAILED, client.state());
 		assertFalse("no Wi-Fi says nothing about the pairing", CarAppsFeature.serverFailed());
+		assertEquals("the phone row gets the code, never the driver", "no_wifi", backend.failureReason());
 
 		AdbRecoveryJob.wifiCheck = c -> true;
 		client.ensureRunning(context);
 		ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.MINUTES);
 		assertEquals(CarDisplayClient.State.FAILED, client.state());
 		assertFalse(client.failedForWifi());
-		assertTrue(CarAppsFeature.serverFailed());
+		assertFalse("retries that ran out: a retry helps, a new pairing does not", CarAppsFeature.serverFailed());
+
+		client.release();
+		useChannels(() -> Completed.failed(new AdbPairingRequiredException("revoked")));
+		CarAppsFeature.setAdbPaired(true);
+		client.ensureRunning(context);
+		ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.MINUTES);
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertEquals("adb_pairing_required", backend.failureReason());
+		assertTrue("a revoked pairing: only pairing again helps", CarAppsFeature.serverFailed());
 
 		java.lang.reflect.Field active = me.app.fermatax.auto.CarService.class.getDeclaredField("active");
 		active.setAccessible(true);
@@ -1498,13 +1537,15 @@ public class CarDisplayClientTest {
 	}
 
 	@Test
-	public void openingOnALockedPhoneStillNeedsTheUnlock() {
+	public void openingOnALockedPhoneShowsTheCarWithoutTheUnlock() {
+		// The car screen replaces the phone's own (owner 2026-12-09): no unlock with its own power group.
 		setDeviceLocked(true);
+		Surface surface = newSurface();
 
-		FakeServerBinder server = attachWithOwnPowerGroup(newSurface());
+		FakeServerBinder server = attachWithOwnPowerGroup(surface);
 
-		assertTrue(client.isPhoneLocked());
-		assertEquals(null, server.surfaces.get(0));
+		assertFalse(client.isPhoneLocked());
+		assertSame(surface, lastOf(server));
 	}
 
 	@Test
@@ -1536,19 +1577,20 @@ public class CarDisplayClientTest {
 	}
 
 	@Test
-	public void leavingTheCarSessionEndsTheUnlock() {
+	public void aNewCarSessionOnALockedPhoneShowsTheCar() {
 		attachWithOwnPowerGroup(newSurface());
 		client.release();
 		setDeviceLocked(true);
+		Surface surface = newSurface();
 
-		FakeServerBinder server = attachWithOwnPowerGroup(newSurface());
+		FakeServerBinder server = attachWithOwnPowerGroup(surface);
 
-		assertTrue(client.isPhoneLocked());
-		assertEquals(null, server.surfaces.get(0));
+		assertFalse(client.isPhoneLocked());
+		assertSame(surface, lastOf(server));
 	}
 
 	@Test
-	public void losingTheCarSurfaceWhileLockedDoesNotUnlockTheSession() {
+	public void losingTheCarSurfaceWhileLockedShowsItAgain() {
 		setDeviceLocked(true);
 		Surface surface = newSurface();
 		FakeServerBinder server = attachWithOwnPowerGroup(surface);
@@ -1556,8 +1598,8 @@ public class CarDisplayClientTest {
 		client.setSurface(null, 0, 0, 0);
 		client.attach(surface, 100, 100, 160);
 
-		assertTrue(client.isPhoneLocked());
-		assertEquals(null, lastOf(server));
+		assertFalse(client.isPhoneLocked());
+		assertSame(surface, lastOf(server));
 	}
 
 	@Test
@@ -2413,7 +2455,10 @@ public class CarDisplayClientTest {
 		useChannels(() -> Completed.failed(new java.io.IOException("no port")));
 		recoveryEnv(true, 0);
 
+		AutoCarAppsBackend.install(context);
+		android.app.NotificationManager nm = context.getSystemService(android.app.NotificationManager.class);
 		for (int i = 0; i < 3; i++) {
+			assertEquals("no notice while the job still retries", 0, Shadows.shadowOf(nm).size());
 			AdbRecoveryJob.start(context, finished::add);
 			ShadowLooper.idleMainLooper(30, java.util.concurrent.TimeUnit.SECONDS); // the client's own bounded retries end in FAILED
 			assertEquals(CarDisplayClient.State.FAILED, client.state());
@@ -2423,6 +2468,22 @@ public class CarDisplayClientTest {
 		assertEquals("a later boot starts counting again", 0, tries());
 		assertEquals(0, adbWifi());
 		assertFalse(markerPresent());
+
+		// I3 (d): the job gave up, so the phone says so, once, and the tap opens the app's Settings
+		assertEquals(1, Shadows.shadowOf(nm).size());
+		android.app.Notification n = Shadows.shadowOf(nm).getAllNotifications().get(0);
+		assertEquals("Car sound and Waze could not start", Shadows.shadowOf(n).getContentTitle().toString());
+		assertEquals("Tap to fix.", Shadows.shadowOf(n).getContentText().toString());
+		Intent tap = Shadows.shadowOf(n.contentIntent).getSavedIntent();
+		assertEquals(me.aap.fermata.ui.activity.MainActivity.class.getName(), tap.getComponent().getClassName());
+		assertEquals(me.aap.fermata.xf.XfSetupPage.OPEN_CAR_SOUND,
+				tap.getStringExtra(me.aap.fermata.xf.XfSetupPage.EXTRA_OPEN));
+
+		useChannels(() -> new Promise<>());
+		client.ensureRunning(context);
+		serverUp();
+		assertEquals(CarDisplayClient.State.READY, client.state());
+		assertEquals("running again: the notice is gone", 0, Shadows.shadowOf(nm).size());
 	}
 
 	@Test
@@ -2502,6 +2563,172 @@ public class CarDisplayClientTest {
 		assertFalse(markerPresent());
 	}
 
+	/** The car's Wi-Fi as a cable session offers it: remembers who waits for the answer. */
+	private static final class FakeCarWifi implements CarDisplayClient.CarWifi {
+		final List<java.util.function.Consumer<Boolean>> asks = new ArrayList<>();
+		final boolean onCable;
+		int left;
+
+		FakeCarWifi(boolean onCable) {
+			this.onCable = onCable;
+		}
+
+		@Override
+		public boolean join(java.util.function.Consumer<Boolean> onResult) {
+			if (!onCable) return false;
+			asks.add(onResult);
+			return true;
+		}
+
+		@Override
+		public void leave() {
+			left++;
+		}
+	}
+
+	/** Taycan 2026-12-10, on the cable with no Wi-Fi around: the car is asked for its own, and the start runs on it. */
+	@Test
+	public void withoutWifiOnACableTheCarsNetworkStartsTheHelper() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setAdbPaired(true);
+		AdbRecoveryJob.wifiCheck = c -> false;
+		FakeCarWifi car = new FakeCarWifi(true);
+		client.setCarWifiForTest(car);
+		List<String> events = new ArrayList<>();
+		client.setDiagnosticsConsumerForTest((e, a) -> {
+			if ("car_wifi".equals(e)) events.add(String.valueOf(a.get("state")));
+		});
+
+		client.ensureRunning(context, "car_session");
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertTrue(client.failedForWifi());
+		assertEquals("the car is asked", 1, car.asks.size());
+		assertEquals(0, adbCommands.size());
+
+		client.ensureRunning(context, "open");
+		assertEquals("one question at a time", 1, car.asks.size());
+
+		AdbRecoveryJob.wifiCheck = c -> true; // the phone is on the car's network now
+		car.asks.get(0).accept(true);
+		ShadowLooper.idleMainLooper();
+		assertEquals(CarDisplayClient.State.STARTING, client.state());
+		assertEquals("the start runs over wireless debugging", 1, adbCommands.size());
+		assertEquals("the network stays while the start runs", 0, car.left);
+
+		client.onServerBinderReceived(new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false)), 2000);
+		assertEquals(CarDisplayClient.State.READY, client.state());
+		assertEquals(0, car.left);
+		ShadowLooper.idleMainLooper(CarDisplayClient.CAR_WIFI_LEAVE_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+		assertEquals("the helper runs without Wi-Fi from here on", 1, car.left);
+		assertEquals(List.of("asked", "joined", "left"), events);
+
+		ShadowLooper.idleMainLooper(CarDisplayClient.CAR_WIFI_HOLD_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+		assertEquals("left once", 1, car.left);
+	}
+
+	/** The car's Wi-Fi channel opens a moment after the session starts: a join that fails is asked again, a few times. */
+	@Test
+	public void aFailedJoinOfTheCarsNetworkIsAskedAgainAFewTimes() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setAdbPaired(true);
+		AdbRecoveryJob.wifiCheck = c -> false;
+		FakeCarWifi car = new FakeCarWifi(true);
+		client.setCarWifiForTest(car);
+
+		client.ensureRunning(context, "car_session");
+		for (int i = 1; i <= CarDisplayClient.CAR_WIFI_TRIES + 2; i++) {
+			int asked = Math.min(i, CarDisplayClient.CAR_WIFI_TRIES);
+			assertEquals(asked, car.asks.size());
+			if (i <= CarDisplayClient.CAR_WIFI_TRIES) car.asks.get(asked - 1).accept(false);
+			ShadowLooper.idleMainLooper(CarDisplayClient.CAR_WIFI_RETRY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+		}
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertEquals(0, adbCommands.size());
+		assertEquals("nothing was joined, nothing to leave", 0, car.left);
+
+		client.onCarSessionStarted(context); // the next drive
+		client.ensureRunning(context, "car_session");
+		assertEquals("a new session asks anew", CarDisplayClient.CAR_WIFI_TRIES + 1, car.asks.size());
+	}
+
+	/** The start gave up (or the session ended) with the phone on the car's network: it is not kept. */
+	@Test
+	public void theCarsNetworkIsLeftWhenTheStartDoesNotEndInTime() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setAdbPaired(true);
+		AdbRecoveryJob.wifiCheck = c -> false;
+		FakeCarWifi car = new FakeCarWifi(true);
+		client.setCarWifiForTest(car);
+
+		client.ensureRunning(context, "car_session");
+		AdbRecoveryJob.wifiCheck = c -> true;
+		car.asks.get(0).accept(true);
+		ShadowLooper.idleMainLooper();
+		assertEquals(CarDisplayClient.State.STARTING, client.state());
+
+		client.release(); // the cable was pulled
+		ShadowLooper.idleMainLooper();
+		assertEquals(1, car.left);
+	}
+
+	/** On a Wi-Fi where the user refused wireless debugging the refusal stands: the car's network is no way around it. */
+	@Test
+	public void onAWifiThatRefusedWirelessDebuggingTheCarIsNotAsked() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setAdbPaired(true);
+		Object net = new Object();
+		AdbRecoveryJob.wifiCheck = c -> true;
+		AdbRecoveryJob.wifiNetwork = c -> net;
+		AdbRecoveryJob.refusedWifi = net;
+		FakeCarWifi car = new FakeCarWifi(true);
+		client.setCarWifiForTest(car);
+
+		client.ensureRunning(context, "car_session");
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertTrue(client.failedForWifi());
+		assertEquals(0, car.asks.size());
+	}
+
+	/** Three failed joins are not the end for the whole process: after a while the car is asked again. */
+	@Test
+	public void theTriesForTheCarsNetworkStartAnewAfterAWhile() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setAdbPaired(true);
+		AdbRecoveryJob.wifiCheck = c -> false;
+		FakeCarWifi car = new FakeCarWifi(true);
+		client.setCarWifiForTest(car);
+
+		client.ensureRunning(context, "car_session");
+		for (int i = 0; i < CarDisplayClient.CAR_WIFI_TRIES; i++) {
+			car.asks.get(i).accept(false);
+			ShadowLooper.idleMainLooper(CarDisplayClient.CAR_WIFI_RETRY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+		}
+		assertEquals(CarDisplayClient.CAR_WIFI_TRIES, car.asks.size());
+		client.ensureRunning(context, "open");
+		assertEquals("out of tries for now", CarDisplayClient.CAR_WIFI_TRIES, car.asks.size());
+
+		ShadowLooper.idleMainLooper(CarDisplayClient.CAR_WIFI_FORGET_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+		client.ensureRunning(context, "open");
+		assertEquals(CarDisplayClient.CAR_WIFI_TRIES + 1, car.asks.size());
+	}
+
+	/** No car on a cable (a wireless session, a head unit without Wi-Fi): nothing is asked again and again. */
+	@Test
+	public void withoutACarOnACableNoWifiStaysAPlainFailure() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setAdbPaired(true);
+		AdbRecoveryJob.wifiCheck = c -> false;
+		FakeCarWifi car = new FakeCarWifi(false);
+		client.setCarWifiForTest(car);
+
+		client.ensureRunning(context, "car_session");
+		ShadowLooper.idleMainLooper(CarDisplayClient.CAR_WIFI_HOLD_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertTrue(client.failedForWifi());
+		assertEquals(0, car.asks.size());
+		assertEquals(0, car.left);
+	}
+
 	private static class FakeServerBinder extends Binder implements ICarDisplayServer {
 		final List<Surface> surfaces = new ArrayList<>();
 		final List<MotionEvent> injected = new ArrayList<>();
@@ -2515,6 +2742,8 @@ public class CarDisplayClientTest {
 		Boolean lastPanelPower;
 		boolean panelFails;
 		final AtomicInteger sleepCount = new AtomicInteger();
+		final List<Boolean> awakeCalls = new ArrayList<>();
+		boolean failAwake;
 
 		FakeServerBinder(int version, AtomicBoolean released) {
 			this.version = version;
@@ -2594,6 +2823,57 @@ public class CarDisplayClientTest {
 		@Override
 		public void sleepPhone() {
 			sleepCount.incrementAndGet();
+		}
+
+		@Override
+		public android.os.ParcelFileDescriptor startAudioCapture(int sampleRate, int channels) {
+			return null;
+		}
+
+		@Override
+		public void stopAudioCapture() {}
+
+		@Override
+		public int moveTaskHere(String pkg) { return -1; }
+
+		@Override
+		public int openHere(android.app.PendingIntent content, String pkg) { return -1; }
+
+		@Override
+		public int startIntentHere(String action, String data, String pkg) { return -1; }
+
+		@Override
+		public int startGeminiLive() { return -1; }
+		@Override public String lastGeminiTrace() { return ""; }
+		@Override
+		public boolean setMockLocation(boolean allow, android.os.IBinder client) {
+			return false;
+		}
+
+		@Override public boolean stopWaze() { return false; }
+		@Override public void setAssistantApps(boolean enabled, IAssistantAppListener listener) {}
+		@Override public int sideTasksShown() { return 0; }
+		@Override public int startGeminiOnLockScreen() { return 0; }
+		@Override public int geminiOnLockScreen() { return 0; }
+		@Override public android.os.ParcelFileDescriptor startMicCapture(int sampleRate) { return null; }
+		@Override public int attachSecond(android.view.Surface s, int w, int h, int dpi) { return -1; }
+		@Override public void setSecondSurface(android.view.Surface s, int w, int h, int dpi) {}
+		@Override public void injectSecond(android.view.MotionEvent e) {}
+		@Override public void injectSecondKey(int keyCode) {}
+		@Override public int launchSecond(android.content.ComponentName c, int intentFlags) { return -1; }
+		@Override public int secondTasksShown() { return 0; }
+		@Override public void releaseSecond() {}
+
+		@Override
+		public void stopHiddenAssistant() {}
+
+		@Override
+		public void setNavRedirect(boolean enabled, INavRedirectListener listener) {}
+
+		@Override
+		public void setDisplayAwake(boolean awake) {
+			if (failAwake) throw new UnsupportedOperationException("old server");
+			awakeCalls.add(awake);
 		}
 
 		@Override

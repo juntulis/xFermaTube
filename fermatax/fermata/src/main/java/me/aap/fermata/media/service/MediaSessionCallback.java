@@ -1853,6 +1853,9 @@ public class MediaSessionCallback extends MediaSessionCompat.Callback
 	@Override
 	public void onAudioFocusChange(int focusChange) {
 		Log.i("Audio focus event received: ", focusChange);
+		// xFermaTube: to the app's log too (2026-12-18: after a Gemini conversation the video stayed silent).
+		me.aap.fermata.xf.XfLog.i("xfFocus", "phone audio focus " + focusChange + ": playing " + isPlaying()
+				+ ", play on gain " + playOnAudioFocus + ", muted " + isMuted);
 
 		switch (focusChange) {
 			case AUDIOFOCUS_GAIN:

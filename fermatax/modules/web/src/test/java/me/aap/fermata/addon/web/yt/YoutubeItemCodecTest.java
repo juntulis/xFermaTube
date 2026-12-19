@@ -51,6 +51,48 @@ public class YoutubeItemCodecTest {
 				.isUnsupported());
 	}
 
+	@Test
+	public void v3RoundTripsThePlaybackPosition() {
+		YoutubeItem item = new YoutubeItem("pos", "https://m.youtube.com/watch?v=pos", "Pos",
+				"https://img.example/pos.jpg", 600_000L, 77L, 123_000L);
+
+		String data = YoutubeItemCodec.encode(List.of(item));
+		List<YoutubeItem> restored = YoutubeItemCodec.decode(data);
+
+		assertTrue(data.startsWith("yt-items-v3\n"));
+		assertEquals(List.of(item), restored);
+		assertEquals(123_000L, restored.get(0).positionMillis());
+	}
+
+	@Test
+	public void olderFormatsStillReadWithoutPosition() {
+		List<YoutubeItem> v2 = YoutubeItemCodec.decode(
+				"yt-items-v2\nold|https%3A%2F%2Fm.youtube.com%2Fwatch%3Fv%3Dold|Old|" +
+						"https%3A%2F%2Fimg.example%2Fold.jpg|90000|55");
+		List<YoutubeItem> v1 = YoutubeItemCodec.decode(
+				"yt-items-v1\nfirst|https%3A%2F%2Fm.youtube.com%2Fwatch%3Fv%3Dfirst|First|12");
+
+		assertEquals(1, v2.size());
+		assertEquals(90_000L, v2.get(0).durationMillis());
+		assertEquals(55L, v2.get(0).lastPlayedAtMillis());
+		assertEquals(0L, v2.get(0).positionMillis());
+		assertEquals(1, v1.size());
+		assertEquals(0L, v1.get(0).positionMillis());
+		// Re-saved, the old entries move to v3 unchanged.
+		assertEquals(v2, YoutubeItemCodec.decode(YoutubeItemCodec.encode(v2)));
+	}
+
+	@Test
+	public void damagedV3PositionDropsOnlyThatEntry() {
+		YoutubeItem valid = new YoutubeItem("ok", "https://m.youtube.com/watch?v=ok", "Ok", "",
+				1_000L, 1L, 500L);
+		String data = YoutubeItemCodec.encode(List.of(valid)) +
+				"\nbad|https%3A%2F%2Fm.youtube.com%2Fwatch%3Fv%3Dbad|Bad||1000|1|-5" +
+				"\nworse|https%3A%2F%2Fm.youtube.com%2Fwatch%3Fv%3Dworse|Worse||1000|1";
+
+		assertEquals(List.of(valid), YoutubeItemCodec.decode(data));
+	}
+
 	@Test(expected = UnsupportedOperationException.class)
 	public void decodedHistoryIsImmutable() {
 		YoutubeItemCodec.decode(YoutubeItemCodec.encode(List.of(

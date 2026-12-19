@@ -128,7 +128,10 @@ public abstract class MediaLibFragment extends MainActivityFragment implements M
 			a.getToolBar().addBroadcastListener(this);
 			b.getLib().getPrefs().addBroadcastListener(this);
 			b.addBroadcastListener(this);
-			if (a.getPrefs().isGlassTheme(a.isCarActivity())) {
+			if (me.aap.fermata.xf.XfCarFiles.on(a)) {
+				// xFermaTube: the car screen has the projection UI's look, not the phone's glass one.
+				me.aap.fermata.xf.XfCarFiles.page(view, v);
+			} else if (a.getPrefs().isGlassTheme(a.isCarActivity())) {
 				boolean isNight = a.getPrefs().isGlassNightMode();
 				me.aap.fermata.ui.glass.medialib.GlassMediaLibDecorator.apply(view, v, isNight);
 			}
@@ -148,6 +151,10 @@ public abstract class MediaLibFragment extends MainActivityFragment implements M
 		View view = getView();
 		if (view == null) return;
 		MainActivityDelegate a = getActivityDelegate();
+		if (me.aap.fermata.xf.XfCarFiles.on(a)) {
+			me.aap.fermata.xf.XfCarFiles.page(view, getListView());
+			return;
+		}
 		if (a == null || !a.isGlassTheme()) return;
 		boolean isNight = a.getPrefs().isGlassNightMode();
 		MediaItemListView v = getListView();
@@ -435,7 +442,10 @@ public abstract class MediaLibFragment extends MainActivityFragment implements M
 		panel.setVisibility(content ? View.GONE : View.VISIBLE);
 		progress.setVisibility(state == LoadState.LOADING ? View.VISIBLE : View.GONE);
 		MainActivityDelegate a = getMainActivity();
-		if (a != null && a.getPrefs().isGlassTheme(a.isCarActivity())) {
+		if (me.aap.fermata.xf.XfCarFiles.on(a)) {
+			me.aap.fermata.xf.XfCarFiles.statePanel(root, state == LoadState.EMPTY,
+					(state == LoadState.EMPTY) && (this instanceof FoldersFragment) && isRootPage());
+		} else if (a != null && a.getPrefs().isGlassTheme(a.isCarActivity())) {
 			if (panel != null) {
 				panel.setBackground(a.getGlassCardDrawable(requireContext(), 16f));
 			}

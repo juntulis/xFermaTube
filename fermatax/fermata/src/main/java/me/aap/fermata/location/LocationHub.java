@@ -64,12 +64,19 @@ public final class LocationHub {
 
     private volatile Location latestLocation;
     private boolean registered;
+    /** Set by the watchdog after a stall: register every source, not only the preferred one. */
+    private boolean allSources;
     private volatile long lastDeliveryAt;
     private long watchdogMs = WATCHDOG_FIRST_MS;
     private int reRegistrations;
     private boolean inGap;
     private long gapStartedAt;
     private final Runnable watchdog = () -> checkWatchdog(SystemClock.elapsedRealtime());
+    /** Registration found nothing to register while consumers wait: try again, 5 s doubling up to WATCHDOG_MAX_MS. */
+    private static final long RETRY_FIRST_MS = 5_000;
+    private long retryMs = RETRY_FIRST_MS;
+    private int retries;
+    private final Runnable retry = this::retryRegistration;
 
     public static LocationHub get(@NonNull Context context) {
         if (INSTANCE == null) {
@@ -122,8 +129,11 @@ public final class LocationHub {
 
     public synchronized void release(@NonNull String tag) {
         consumers.remove(tag);
-        if (consumers.isEmpty() && registered) {
-            unregister();
+        if (consumers.isEmpty()) {
+            allSources = false;
+            handler.removeCallbacks(retry);
+            retryMs = RETRY_FIRST_MS;
+            if (registered) unregister();
         }
     }
 
@@ -219,6 +229,7 @@ public final class LocationHub {
             Log.w(TAG, "No location for " + (now - lastDeliveryAt) + " ms, registering again");
             record("location_watchdog", "stalled_for_ms", now - lastDeliveryAt, "attempt", reRegistrations + 1);
             unregister();
+            allSources = true;
             register();
             reRegistrations++;
             watchdogMs = Math.min(watchdogMs * 2, WATCHDOG_MAX_MS);
@@ -233,6 +244,7 @@ public final class LocationHub {
         if (INSTANCE != null) {
             synchronized (INSTANCE) {
                 INSTANCE.consumers.clear();
+                INSTANCE.handler.removeCallbacks(INSTANCE.retry);
                 INSTANCE.unregister();
                 INSTANCE.latestLocation = null;
                 INSTANCE.thread.quitSafely();
@@ -241,8 +253,38 @@ public final class LocationHub {
         }
     }
 
-    @SuppressLint("MissingPermission")
+    /**
+     * One source at 1 Hz: Google fused when Play services has it, else raw GPS (needs the fine permission), else the
+     * platform fused provider. Every extra source cost a binder delivery and a wakeup per second for fixes the
+     * selector then dropped. Only after the watchdog found the stream stalled are all of them registered together,
+     * so that one live source is enough; that lasts until the last consumer leaves.
+     */
     private void register() {
+        handler.removeCallbacks(retry);
+        // Leftovers of a failed attempt (a Google source whose start threw) are stopped first
+        if (googleSource != null || !sourceListeners.isEmpty()) unregister();
+        registerSources();
+        if (registered) {
+            retryMs = RETRY_FIRST_MS;
+            lastDeliveryAt = SystemClock.elapsedRealtime();
+            handler.removeCallbacks(watchdog);
+            handler.postDelayed(watchdog, WATCHDOG_CHECK_MS);
+        } else if (!consumers.isEmpty()) {
+            // Nothing could be registered (no permission, location off, every provider failed): consumers are still
+            // waiting, so try again later, backing off up to the watchdog's maximum.
+            handler.postDelayed(retry, retryMs);
+            retryMs = Math.min(retryMs * 2, WATCHDOG_MAX_MS);
+        }
+    }
+
+    private synchronized void retryRegistration() {
+        if (registered || consumers.isEmpty()) return;
+        record("location_retry", "attempt", ++retries);
+        register();
+    }
+
+    @SuppressLint("MissingPermission")
+    private void registerSources() {
         if (!hasPermission()) {
             record("location_registered", "reason", "no_permission");
             return;
@@ -251,7 +293,8 @@ public final class LocationHub {
             record("location_registered", "reason", "location_off");
             return;
         }
-        registerPlatform(LocationSource.GPS, LocationManager.GPS_PROVIDER);
+        boolean all = allSources;
+        if (all) registerPlatform(LocationSource.GPS, LocationManager.GPS_PROVIDER);
         try {
             googleSource = googleFactory.create(context, thread.getLooper(), l -> accept(l, LocationSource.GOOGLE_FUSED));
             if (googleSource == null) record("location_registered", "provider", "google_fused", "reason", "no_google_services");
@@ -260,13 +303,14 @@ public final class LocationHub {
                 registered = true;
                 record("location_registered", "provider", "google_fused", "reason", "ok");
             }
-        } catch (Throwable t) { googleRegistrationFailed(t); }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) registerPlatform(LocationSource.PLATFORM_FUSED, LocationManager.FUSED_PROVIDER);
-        else record("location_registered", "provider", "platform_fused", "reason", "unavailable");
-        if (registered) {
-            lastDeliveryAt = SystemClock.elapsedRealtime();
-            handler.removeCallbacks(watchdog);
-            handler.postDelayed(watchdog, WATCHDOG_CHECK_MS);
+        } catch (Throwable t) { recordGoogleFailure(t); } // the others below are tried at once
+        if (!all && !registered) {
+            if (hasFinePermission()) registerPlatform(LocationSource.GPS, LocationManager.GPS_PROVIDER);
+            else record("location_registered", "provider", "gps", "reason", "no_fine_permission");
+        }
+        if (all || !registered) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) registerPlatform(LocationSource.PLATFORM_FUSED, LocationManager.FUSED_PROVIDER);
+            else record("location_registered", "provider", "platform_fused", "reason", "unavailable");
         }
     }
 
@@ -289,8 +333,28 @@ public final class LocationHub {
         }
     }
 
-    static void googleRegistrationFailed(Throwable t) {
+    private static void recordGoogleFailure(Throwable t) {
         record("location_registered", "provider", "google_fused", "reason", "failed", "error_class", t.getClass().getSimpleName());
+    }
+
+    /** Play services refused the request of this source, after it was made (GoogleFusedSource.start is asynchronous). */
+    static void googleRegistrationFailed(@NonNull GoogleFusedSource source, Throwable t) {
+        recordGoogleFailure(t);
+        LocationHub hub = INSTANCE;
+        if (hub != null) hub.handler.post(() -> hub.fallBackFromGoogle(source));
+    }
+
+    /** Google fused was the only source and its request failed: add the others. */
+    private synchronized void fallBackFromGoogle(GoogleFusedSource source) {
+        // A late answer for a request that was already replaced must not touch the current one
+        if (source != googleSource) {
+            record("location_stale_failure_ignored", "provider", "google_fused");
+            return;
+        }
+        if (!registered || allSources || consumers.isEmpty() || !sourceListeners.isEmpty()) return;
+        unregister();
+        allSources = true;
+        register();
     }
 
     private void unregister() {
@@ -318,6 +382,10 @@ public final class LocationHub {
         } catch (Throwable ignored) {
             // Diagnostics must never break location delivery.
         }
+    }
+
+    private boolean hasFinePermission() {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     private boolean hasPermission() {

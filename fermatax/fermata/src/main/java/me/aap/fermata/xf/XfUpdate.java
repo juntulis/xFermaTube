@@ -140,7 +140,7 @@ public final class XfUpdate {
 					.setTitle(ctx.getString(R.string.xf_update_title, version(rel.tag())))
 					.setMessage(ctx.getString(R.string.xf_update_message, XfConfig.RELEASE))
 					.setPositiveButton(R.string.xf_update_now, (d, w) -> download(a, rel))
-					.setNegativeButton(R.string.xf_mic_later, null)
+					.setNegativeButton(R.string.xf_not_now, null)
 					.setNeutralButton(R.string.xf_update_skip, (d, w) ->
 							prefs(ctx).edit().putString(SKIP_TAG, rel.tag()).apply())
 					.show();

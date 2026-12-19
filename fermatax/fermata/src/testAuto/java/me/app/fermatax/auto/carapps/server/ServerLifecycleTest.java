@@ -1,6 +1,7 @@
 package me.app.fermatax.auto.carapps.server;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 import java.util.HashMap;
 import java.util.List;
@@ -41,6 +42,63 @@ public class ServerLifecycleTest {
 		List<Integer> res = ServerLifecycle.stalePids(cmdlines, parents, 970);
 
 		assertEquals(List.of(500, 510), res.stream().sorted().collect(java.util.stream.Collectors.toList()));
+	}
+
+	private static final String PKG = "me.app.fermataX.auto";
+
+	/** The respawned server's sh has ended, so it is a child of init: the old server is no ancestor and is killed. */
+	@Test
+	public void aRespawnedServerEndsTheOneThatStartedIt() {
+		String respawned = SERVER + " persist respawn";
+		assertEquals(List.of(500), ServerLifecycle.stalePids(Map.of(1, "init", 500, SERVER + " persist", 600, respawned),
+				Map.of(500, 1, 600, 1), 600));
+	}
+
+	@Test
+	public void readsTheNewApkVersionAndUidAfterAnUpdate() {
+		ServerLifecycle.Installed i = ServerLifecycle.parseInstalled(
+				"package:/data/app/~~Zx1==/" + PKG + "-Ab2==/split_config.arm64_v8a.apk\n"
+						+ "package:/data/app/~~Zx1==/" + PKG + "-Ab2==/base.apk\r\n",
+				"package:" + PKG + ".debug versionCode:7 uid:10600\n"
+						+ "package:" + PKG + " versionCode:332 uid:10512\n", PKG, 10512);
+		assertEquals("/data/app/~~Zx1==/" + PKG + "-Ab2==/base.apk", i.apkPath);
+		assertEquals(332, i.versionCode);
+		assertEquals(10512, i.uid);
+	}
+
+	@Test
+	public void aReinstallGivesTheSuccessorTheNewUid() {
+		ServerLifecycle.Installed i = ServerLifecycle.parseInstalled("package:/data/app/a/base.apk\n",
+				"package:" + PKG + " versionCode:332 uid:10777,1010777\n", PKG, 10512);
+		assertEquals(10777, i.uid);
+	}
+
+	@Test
+	public void aPmThatTellsNoUidKeepsTheKnownOne() {
+		ServerLifecycle.Installed i = ServerLifecycle.parseInstalled("package:/data/app/a/base.apk\n",
+				"package:" + PKG + " versionCode:332\n", PKG, 10512);
+		assertEquals(10512, i.uid);
+		assertEquals(332, i.versionCode);
+	}
+
+	@Test
+	public void anUninstalledOrHalfReportedPackageIsNotInstalled() {
+		String list = "package:" + PKG + " versionCode:332 uid:10512\n";
+		assertNull(ServerLifecycle.parseInstalled("", list, PKG, 10512));
+		assertNull(ServerLifecycle.parseInstalled(null, null, PKG, 10512));
+		assertNull(ServerLifecycle.parseInstalled("Error: package not found\n", list, PKG, 10512));
+		assertNull(ServerLifecycle.parseInstalled("package:/data/app/a/base.apk\n", "", PKG, 10512));
+		assertNull("only another package matched the filter", ServerLifecycle.parseInstalled(
+				"package:/data/app/a/base.apk\n", "package:" + PKG + ".debug versionCode:7 uid:10600\n", PKG, 10512));
+		assertNull("no version", ServerLifecycle.parseInstalled("package:/data/app/a/base.apk\n",
+				"package:" + PKG + "\n", PKG, 10512));
+		assertNull(ServerLifecycle.parseInstalled("package:/data/app/a/base.apk\n",
+				"package:" + PKG + " versionCode:x\n", PKG, 10512));
+	}
+
+	@Test
+	public void withoutABaseApkTheFirstPathIsTaken() {
+		assertEquals("/data/app/a/app.apk", ServerLifecycle.parseApkPath("package:/data/app/a/app.apk\npackage:/x/s.apk\n"));
 	}
 
 	@Test

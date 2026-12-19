@@ -5,9 +5,6 @@
     <external-cache-path
         name="ext_updates"
         path="updates/" />
-    <files-path
-        name="parking_photos"
-        path="parking_photos/" />
     <external-path
         name="ext_files"
         path="." />

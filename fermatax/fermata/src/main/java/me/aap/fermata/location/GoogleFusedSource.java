@@ -28,7 +28,7 @@ abstract class GoogleFusedSource {
    @Override public void start() {
     client.requestLocationUpdates(new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000)
       .setMinUpdateIntervalMillis(1000).setMinUpdateDistanceMeters(0).build(), callback, looper)
-      .addOnFailureListener(error -> LocationHub.googleRegistrationFailed(error));
+      .addOnFailureListener(error -> LocationHub.googleRegistrationFailed(this, error)); // this source, not a newer one
    }
    @Override public void stop() { client.removeLocationUpdates(callback); }
   };

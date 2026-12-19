@@ -9,6 +9,9 @@ public final class AutomotiveConnectionState {
 	private final Set<Listener> listeners = new LinkedHashSet<>();
 	private final Set<RawConnectionListener> rawConnectionListeners = new LinkedHashSet<>();
 	private boolean connectionObserved;
+	private boolean observedConnected;
+	private boolean ownProjection;
+	private int ownHolders;
 	private boolean connected;
 	private Object visibleOwner;
 	private long connectionEpoch;
@@ -30,7 +33,12 @@ public final class AutomotiveConnectionState {
 	}
 
 	public synchronized boolean isProjectionConnected() {
-		return connectionObserved && connected;
+		return ownProjection || (connectionObserved && connected);
+	}
+
+	/** xFermaTube Projection is what shows the car screen (not Android Auto). */
+	public synchronized boolean isOwnProjection() {
+		return ownProjection;
 	}
 
 	public synchronized long connectionEpoch() {
@@ -49,16 +57,42 @@ public final class AutomotiveConnectionState {
 		rawConnectionListeners.add(listener);
 	}
 
+	/** Android Auto's own connection signal (the official projected connection). */
 	public void connectionChanged(boolean connected) {
+		update(connected, null);
+	}
+
+	/**
+	 * xFermaTube Projection: the app itself is the projection, Android Auto reports nothing. The car
+	 * is connected all the same, for everything that asks (a playback host on the car screen).
+	 */
+	// Counted: a new car UI can start before the old one's stop arrives (another video configuration)
+	public void ownProjectionChanged(boolean projecting) {
+		update(null, projecting);
+	}
+
+	private void update(Boolean observed, Boolean own) {
 		Listener[] notify = null;
 		RawConnectionListener[] rawNotify;
 		State next;
 		long epoch;
+		boolean now;
 		synchronized (this) {
-			if (!connectionObserved || (this.connected != connected)) connectionEpoch++;
-			else return;
-			connectionObserved = true;
-			this.connected = connected;
+			// The first observation starts a new epoch, as before; not under a running own projection,
+			// whose playback holds a lease on the current one.
+			boolean first = (observed != null) && !connectionObserved && !ownProjection && (own == null);
+			if (observed != null) {
+				connectionObserved = true;
+				observedConnected = observed;
+			}
+			if (own != null) {
+				ownHolders = own ? ownHolders + 1 : Math.max(0, ownHolders - 1);
+				ownProjection = ownHolders > 0;
+			}
+			now = observedConnected || ownProjection;
+			if (!first && (now == connected)) return;
+			connectionEpoch++;
+			connected = now;
 			epoch = connectionEpoch;
 			rawNotify = rawConnectionListeners.toArray(new RawConnectionListener[0]);
 			next = resolveState();
@@ -68,7 +102,7 @@ public final class AutomotiveConnectionState {
 			}
 		}
 		if (notify != null) notifyListeners(notify, next);
-		notifyRawConnectionListeners(rawNotify, connected, epoch);
+		notifyRawConnectionListeners(rawNotify, now, epoch);
 	}
 
 	public void appVisibilityChanged(Object owner, boolean visible) {

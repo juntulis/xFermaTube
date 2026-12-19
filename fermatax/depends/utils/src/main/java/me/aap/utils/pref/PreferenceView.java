@@ -101,6 +101,10 @@ public class PreferenceView extends ConstraintLayout {
 	private Supplier<? extends PreferenceView.Opts> supplier;
 	private PreferenceStore.Listener prefListener;
 	private ChangeableCondition.Listener condListener;
+	/** xFermaTube: the buttons of a list row that is chosen in the row itself (ListChoice); null for any other row. */
+	private ListChoiceUi.Group listGroup;
+	/** That row's subtitle only repeats the chosen value: hidden while the buttons show it. */
+	private boolean listValueSubtitle;
 
 	public PreferenceView(Context ctx) {
 		this(ctx, null);
@@ -151,6 +155,7 @@ public class PreferenceView extends ConstraintLayout {
 
 		this.prefListener = null;
 		this.condListener = null;
+		this.listGroup = null;
 		setOnClickListener(null);
 	}
 
@@ -724,8 +729,18 @@ public class PreferenceView extends ConstraintLayout {
 			formatSubtitle = null;
 		}
 
+		// xFermaTube: only a list whose adapter asks for it (the phone's Settings) gets the new controls
+		ListChoice.Style style = (adapter instanceof ListChoice.Host h) ? h.listChoiceStyle() : null;
+		Runnable changed = () -> {
+			if (formatTitle != null) formatTitle.run();
+			if (formatSubtitle != null) formatSubtitle.run();
+		};
+		if (style != null) addListGroup(o, style, changed);
+
 		setOnClickListener(v -> {
 			if (o.initList != null) o.initList.accept(o);
+			// The phone's Settings: a bottom sheet. Anywhere else, or if the sheet cannot be shown, the menu as before.
+			if ((style != null) && showListSheet(o, style, changed)) return;
 			ActivityDelegate a = ActivityDelegate.get(getContext());
 			OverlayMenu menu = a.createMenu(this);
 
@@ -766,6 +781,78 @@ public class PreferenceView extends ConstraintLayout {
 				});
 			});
 		});
+	}
+
+	/**
+	 * xFermaTube: the row's options as connected buttons under its texts, when they are few and short
+	 * ({@link ListChoice#isInline}). Whether they fit is decided as the row is measured ({@link #onMeasure}).
+	 */
+	private void addListGroup(ListOpts o, ListChoice.Style style, Runnable changed) {
+		List<ListChoice.Entry> entries = ListChoice.entries(o, getResources()::getString);
+		if (!ListChoice.isInline(entries)) return;
+		Context ctx = getContext();
+		ListChoiceUi.Group g = new ListChoiceUi.Group(ctx, style, getTitleView().getText(), entries, id -> {
+			if (ListChoice.select(o, id)) changed.run();
+		});
+		g.setValue(o.store.getIntPref(o.pref));
+		ListChoiceUi.attach(this, g);
+		listGroup = g;
+		// A subtitle that is the value and nothing else ("%s") would say what the chosen button already shows
+		listValueSubtitle = o.formatSubtitle && (opts.csubtitle == null) && (o.subtitle != ID_NULL) &&
+				"\u0001".equals(getResources().getString(o.subtitle, "\u0001"));
+		setPrefListener((s, p) -> {
+			if (p.contains(o.pref)) g.setValue(o.store.getIntPref(o.pref));
+		});
+		showListGroup(true);
+	}
+
+	/** Switches a list row between its buttons and the plain row that opens the sheet. */
+	private void showListGroup(boolean shown) {
+		ListChoiceUi.Group g = listGroup;
+		if (g == null) return;
+		ListChoiceUi.arrange(this, g, shown, listValueSubtitle);
+		// The buttons are what is tapped and focused; without them the row itself opens the sheet
+		super.setClickable(!shown);
+		super.setFocusable(!shown);
+	}
+
+	private boolean listGroupShown() {
+		ListChoiceUi.Group g = listGroup;
+		return (g != null) && (g.getVisibility() == VISIBLE);
+	}
+
+	private boolean showListSheet(ListOpts o, ListChoice.Style style, Runnable changed) {
+		List<ListChoice.Entry> entries = ListChoice.entries(o, getResources()::getString);
+		if (entries.isEmpty()) return false;
+		return ListChoiceUi.showSheet(getContext(), style, getTitleView().getText(), entries,
+				o.store.getIntPref(o.pref), id -> {
+					if (ListChoice.select(o, id)) changed.run();
+				});
+	}
+
+	@Override
+	protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+		ListChoiceUi.Group g = listGroup;
+		if ((g != null) && (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED)) {
+			// The buttons stay only while every label fits: on a narrow screen (a folded phone, a split window) or
+			// with a large font the row becomes a plain one that opens the sheet, and it comes back when there is room
+			int room = MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight();
+			boolean fits = ListChoice.fits(g.neededWidth(), room);
+			if (fits != (g.getVisibility() == VISIBLE)) showListGroup(fits);
+		}
+		super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+	}
+
+	// A row showing its buttons is not a button itself, whoever styles the row afterwards (the settings decorator
+	// makes every row clickable and focusable)
+	@Override
+	public void setClickable(boolean clickable) {
+		super.setClickable(clickable && !listGroupShown());
+	}
+
+	@Override
+	public void setFocusable(boolean focusable) {
+		super.setFocusable(focusable && !listGroupShown());
 	}
 
 	private void setButtonPreference(ButtonOpts o) {
@@ -872,8 +959,10 @@ public class PreferenceView extends ConstraintLayout {
 		ImageView iconView = getIconView();
 		TextView titleView = getTitleView();
 		TextView subtitleView = getSubtitleView();
+		// A row of text only (a note): no title, no resource 0 to look up.
+		titleView.setVisibility(((opts.ctitle == null) && (opts.title == ID_NULL)) ? GONE : VISIBLE);
 		if (opts.ctitle != null) titleView.setText(opts.ctitle);
-		else titleView.setText(opts.title);
+		else if (opts.title != ID_NULL) titleView.setText(opts.title);
 
 		if (opts.icon == ID_NULL) {
 			iconView.setVisibility(GONE);

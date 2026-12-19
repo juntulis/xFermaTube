@@ -1,7 +1,13 @@
+<!-- xFermaTube: the service only reads the Wireless debugging pairing code while Phone Apps is being paired
+     (AccessibilityEventDispatcherService). It gets window state changes only; typeWindowContentChanged (the system
+     window fills the code in after it opens) is added at run time (setServiceInfo) while a pairing waits for its code
+     and removed after, so it is not listed here. canRetrieveWindowContent, flagReportViewIds and
+     flagRetrieveInteractiveWindows let it read the dialog's texts and view ids, also beside another app on a split
+     screen; it reads only windows of the system Settings package.
+     No canPerformGestures since 2026-12-12: FermataX's mirror mode, the only user of gestures, is gone. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagRequestTouchExplorationMode|flagRequestMultiFingerGestures|flagIncludeNotImportantViews|flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
-    android:canPerformGestures="true"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_dsc" />

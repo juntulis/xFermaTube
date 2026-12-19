@@ -121,6 +121,11 @@ public class YoutubeWebClient extends FermataWebClient {
 				return null;
 			}
 		}
+		// xFermaTube: the car sound tap's worklet, served on the page's own origin (YoutubeCarSound).
+		if ("GET".equalsIgnoreCase(request.getMethod()) && !request.isForMainFrame() &&
+				YoutubeCarSound.isModuleUrl(request.getUrl().toString())) {
+			return YoutubeCarSound.moduleResponse();
+		}
 		return super.shouldInterceptRequest(view, request);
 	}
 

@@ -3,13 +3,13 @@
     <string name="car_apps_title">Phone Apps</string>
     <string name="car_apps_dashboard_sub">Independent virtual display launcher</string>
     <string name="car_apps_addon_desc">Phone apps on the car screen. Turned off, they stop; USB debugging stays on.</string>
-    <string name="car_apps_turned_off">Phone Apps is turned off. Turn it on in Addons.</string>
+    <string name="car_apps_turned_off">Phone Apps is turned off. Turn it on in Settings &gt; Car sound and Waze.</string>
     <string name="car_apps_share_report">Share Phone Apps report</string>
     <string name="car_apps_share_report_sub">Plain text for the developers, without personal data. You choose where to send it.</string>
     <string name="car_apps_loading">Starting car display…</string>
     <string name="car_apps_needs_root">Root access is required to run phone apps on the car screen</string>
     <string name="car_apps_grant_root">Grant root</string>
-    <string name="car_apps_grant_root_blocked">Root was not granted. Allow FermataX in your root manager. If you hide root, take FermataX off the hide list. Then try again.</string>
+    <string name="car_apps_grant_root_blocked">Root was not granted. Allow xFermaTube in your root manager. If you hide root, take xFermaTube off the hide list. Then try again.</string>
     <string name="car_apps_server_error">Failed to start car display server</string>
     <string name="car_apps_nav_back">Back</string>
     <string name="car_apps_nav_drawer">App drawer</string>
@@ -57,7 +57,7 @@
     <string name="car_apps_setup_dev_off">Developer options are off. Open About phone, tap Build number 7 times, then come back here.</string>
     <string name="car_apps_setup_open_about">Open About phone</string>
     <string name="car_apps_setup_open_dev">Open developer options</string>
-    <string name="car_apps_setup_notif_off">Notifications are off for this app. The pairing code is typed into a notification, so turn notifications on, then come back here.</string>
+    <string name="car_apps_setup_notif_off">Notifications are off for this app. You can still type the code in the field above while Wireless debugging is open next to this screen. If the pairing window covers this screen, turn notifications on: the code can then be typed into a notification over it.</string>
     <string name="car_apps_setup_open_notif">Notification settings</string>
     <string name="car_apps_setup_working">Pairing…</string>
     <string name="car_apps_setup_done">Done. Phone Apps is ready.</string>
@@ -66,8 +66,8 @@
     <string name="car_apps_setup_notif_title">Phone Apps pairing</string>
     <string name="car_apps_setup_notif_prompt">Type the 6-digit pairing code</string>
     <string name="car_apps_setup_notif_hint">Pairing code</string>
-    <string name="car_apps_needs_setup">Finish setting up Phone Apps on your phone: Settings &gt; Addons &gt; Phone Apps.</string>
-    <string name="car_apps_needs_wifi">Connect Wi-Fi once to start</string>
+    <string name="car_apps_needs_setup">Finish setting up Phone Apps on your phone: Settings &gt; Car sound and Waze.</string>
+    <string name="car_apps_needs_wifi">Needs Wi‑Fi to start. It starts by itself when the phone is next on Wi‑Fi.</string>
     <string name="car_apps_setup_again">Set up again</string>
     <string name="car_apps_settings_enable">Use Phone Apps</string>
     <string name="car_apps_status_ready_root">Ready · with root</string>
@@ -77,7 +77,7 @@
     <string name="car_apps_settings_setup">Set up</string>
     <string name="car_apps_settings_setup_sub">Step-by-step guide on this phone. No computer needed.</string>
     <string name="car_apps_settings_fix">Fix</string>
-    <string name="car_apps_settings_fix_sub">Phone Apps could not start. Pair this phone again; Wi‑Fi is needed once.</string>
+    <string name="car_apps_settings_fix_sub">Car sound and Waze need a new pairing. Pair this phone again (2 min, needs Wi‑Fi).</string>
     <string name="car_apps_settings_how_to">How to use</string>
     <string name="car_apps_settings_how_to_sub">Car controls, the phone screen and problem reports</string>
     <string name="car_apps_settings_details">Details</string>
@@ -88,18 +88,18 @@
     <string name="car_apps_step_current">Current step: %1$s</string>
     <string name="car_apps_step_todo">To do: %1$s</string>
     <string name="car_apps_step_dev_options">Turn on Developer options</string>
-    <string name="car_apps_step_wireless_debugging">Connect to Wi‑Fi and turn on Wireless debugging</string>
+    <string name="car_apps_step_wireless_debugging">Connect to Wi‑Fi and turn on Wireless debugging (tick “Always allow on this network”)</string>
     <string name="car_apps_step_pair_dialog">Tap “Pair device with pairing code”</string>
-    <string name="car_apps_step_type_code">Type the 6-digit code in the FermataX notification</string>
-    <string name="car_apps_step_allow_root">Allow root for FermataX</string>
+    <string name="car_apps_step_type_code">Type the 6-digit code here or in the xFermaTube notification</string>
+    <string name="car_apps_step_allow_root">Allow root for xFermaTube</string>
     <string name="car_apps_step_connect_car">Connect the phone to Android Auto</string>
-    <string name="car_apps_step_open_on_car">On the car, open Addons &gt; Phone Apps</string>
-    <string name="car_apps_setup_adb_note">Wi‑Fi is needed only once, for this setup. No computer is involved. FermataX turns on USB debugging and keeps it on, so Phone Apps keeps working when you leave Wi‑Fi.</string>
-    <string name="car_apps_setup_root_note">Magisk asks once: allow FermataX. With KernelSU or APatch, first turn on FermataX in the Superuser list of the root manager, then tap Grant root.</string>
+    <string name="car_apps_step_open_on_car">On the car home screen, tap an app under Phone apps (for example Waze)</string>
+    <string name="car_apps_setup_adb_note">This setup needs Wi‑Fi. No computer is involved. xFermaTube turns on USB debugging and keeps it on, so Phone Apps keeps working when you leave Wi‑Fi. After a phone restart or an app update it starts again by itself the next time the phone is on Wi‑Fi.</string>
+    <string name="car_apps_setup_root_note">Magisk asks once: allow xFermaTube. With KernelSU or APatch, first turn on xFermaTube in the Superuser list of the root manager, then tap Grant root.</string>
     <string name="car_apps_guide_title">How to use Phone Apps</string>
     <string name="car_apps_guide_got_it">Got it</string>
     <string name="car_apps_guide_open_title">Open it on the car</string>
-    <string name="car_apps_guide_open_body">On the car screen, open Addons, then Phone Apps.</string>
+    <string name="car_apps_guide_open_body">On the car home screen, tap an app under Phone apps.</string>
     <string name="car_apps_guide_drawer_title">App drawer</string>
     <string name="car_apps_guide_drawer_body">It lists the apps on your phone. Tap one to open it on the car screen.</string>
     <string name="car_apps_guide_keyboard_title">Keyboard</string>
@@ -110,14 +110,32 @@
     <string name="car_apps_guide_screen_body_dark">While Phone Apps runs, the phone screen goes dark. The Turn off phone screen button turns it off again. Press the power key to use the phone.</string>
     <string name="car_apps_guide_screen_body_sleep">While Phone Apps runs, the phone can sleep as usual; the apps keep running on the car. Press the power key to use the phone.</string>
     <string name="car_apps_guide_wifi_title">Leaving Wi‑Fi</string>
-    <string name="car_apps_guide_wifi_body">Phone Apps keeps working after you leave Wi‑Fi. After the phone restarts, connect to Wi‑Fi once so it can start again.</string>
+    <string name="car_apps_guide_wifi_body">Phone Apps keeps working after you leave Wi‑Fi. After the phone restarts or the app is updated, it starts by itself the next time the phone is on Wi‑Fi. To start it at once, tap Start now in Settings &gt; Car sound and Waze.</string>
     <string name="car_apps_guide_off_title">Turning it off</string>
-    <string name="car_apps_guide_off_body">Use the switch in Settings &gt; Addons &gt; Phone Apps. Turned off, the apps stop.</string>
+    <string name="car_apps_guide_off_body">Use the switch in Settings &gt; Car sound and Waze. Turned off, the apps stop.</string>
     <string name="car_apps_guide_report_title">Reporting a problem</string>
-    <string name="car_apps_guide_report_body">In Settings &gt; Diagnostics, turn on Detailed diagnostics, repeat the problem, then tap Share Phone Apps report.</string>
+    <string name="car_apps_guide_report_body">Right after the problem, open Settings &gt; Car sound and Waze on the phone and tap Share Phone Apps report.</string>
     <string name="car_apps_mode_question">How does this phone run Phone Apps?\n\nWith root: for a rooted phone (Magisk, KernelSU, APatch or another root).\n\nWithout root: uses Wireless debugging. Needs Android 13 or newer.</string>
     <string name="car_apps_mode_root">With root</string>
     <string name="car_apps_mode_no_root">Without root</string>
     <string name="car_apps_mode_change">Choose another way</string>
-    <string name="car_apps_mode_no_root_unsupported">Without root, Phone Apps needs Android 13 or newer, and this phone runs an older Android. Phone Apps is now turned off. After you root this phone, turn it on again in Settings &gt; Addons and choose root.</string>
+    <string name="car_apps_mode_this_phone" translatable="false">Set up on this phone</string>
+    <string name="car_apps_mode_this_phone_note" translatable="false">Car sound and Waze are set up on this phone with Wireless debugging. No computer and no root needed. It takes about 2 minutes on Wi‑Fi.</string>
+    <string name="car_apps_setup_debug_note" translatable="false">Good to know first: Developer options and USB debugging stay on while you use car sound and Waze, and Wireless debugging is turned on when they start. Some apps, often banking, payment or work apps, warn or refuse to open while they are on. To undo it: turn off Use Phone Apps in Settings &gt; Car sound and Waze, then turn off Developer options in the phone\'s Settings (System &gt; Developer options). Car sound and Waze then stop until you set them up again.</string>
+    <string name="car_apps_mode_advanced" translatable="false">Advanced</string>
+    <string name="car_apps_setup_notif_found" translatable="false">Type the 6-digit code from the pairing window here</string>
+    <string name="car_apps_setup_checking" translatable="false">Checking the earlier pairing…</string>
+    <string name="car_apps_setup_starting" translatable="false">Paired. Starting car sound and Waze…</string>
+    <string name="car_apps_setup_done_no_grant" translatable="false">Paired, but the phone did not allow automatic start: turn on Wireless debugging (tick “Always allow on this network”) before Start now in Settings &gt; Car sound and Waze.</string>
+    <string name="car_apps_setup_done_not_started" translatable="false">Paired, but car sound and Waze did not start yet. On Wi‑Fi, tap Start now in Settings &gt; Car sound and Waze.</string>
+    <string name="car_apps_setup_wifi_first" translatable="false">Connect to Wi‑Fi first. The pairing uses Wireless debugging, which works only on Wi‑Fi.</string>
+    <string name="car_apps_setup_open_wifi" translatable="false">Open Wi‑Fi</string>
+    <string name="car_apps_setup_wifi_path" translatable="false">Open Settings &gt; Wi‑Fi and connect to a network.</string>
+    <!-- The pairing code field of the setup screen (AdbSetupActivity) -->
+    <string name="car_apps_setup_allow_network" translatable="false">When you turn on Wireless debugging, Android asks “Allow wireless debugging on this network?”: tick “Always allow on this network”, then tap Allow. Without the tick, car sound and Waze cannot start by themselves on this Wi‑Fi later.</string>
+    <string name="car_apps_setup_code_hint_beside" translatable="false">Developer options open next to this screen. Tap Wireless debugging, then “Pair device with pairing code”: the code appears on the right. Type it here.</string>
+    <string name="car_apps_setup_code_hint" translatable="false">In Developer options, tap Wireless debugging, then “Pair device with pairing code”. Type the 6-digit code into the xFermaTube notification that drops down over it, or here when this screen stays open next to it (split screen).</string>
+    <string name="car_apps_setup_code_field" translatable="false">6-digit pairing code</string>
+    <string name="car_apps_setup_pair" translatable="false">Pair</string>
+    <string name="car_apps_mode_no_root_unsupported">Without root, Phone Apps needs Android 13 or newer, and this phone runs an older Android. Phone Apps is now turned off. After you root this phone, turn it on again in Settings &gt; Car sound and Waze and choose root.</string>
 </resources>

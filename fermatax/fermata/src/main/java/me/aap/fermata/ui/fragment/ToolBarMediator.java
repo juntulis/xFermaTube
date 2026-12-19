@@ -167,12 +167,16 @@ public class ToolBarMediator implements ToolBarView.Mediator.BackTitleFilter {
 		if (a == null) return;
 		BrowsableItem b = a.getParent();
 
+		// xFermaTube: the car's bar has fewer, bigger buttons: what a title and its second line are made
+		// of is chosen on the phone.
+		boolean car = BuildConfig.AUTO && activity.isCarActivity();
+
 		if ((b == null) || (b == b.getRoot()) || (b instanceof StreamItem)) {
 			setButtonVisibility(tb, R.id.tool_view, GONE);
 			setButtonVisibility(tb, R.id.tool_sort, GONE);
 			setButtonVisibility(tb, R.id.tool_grid, (b instanceof StreamItem) ? GONE : VISIBLE);
 		} else {
-			setButtonVisibility(tb, R.id.tool_view, VISIBLE);
+			setButtonVisibility(tb, R.id.tool_view, car ? GONE : VISIBLE);
 			setButtonVisibility(tb, R.id.tool_grid, VISIBLE);
 			setButtonVisibility(tb, R.id.tool_sort, b.sortChildrenEnabled() ? VISIBLE : GONE);
 		}

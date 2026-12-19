@@ -14,6 +14,7 @@ import me.aap.fermata.ui.carapps.CarAppsChecks;
 import me.aap.fermata.ui.carapps.CarAppsFeature;
 import me.aap.fermata.ui.carapps.CarAppsReadinessModel;
 import me.aap.fermata.ui.carapps.PhoneAppsGuide;
+import me.aap.fermata.ui.carapps.PhoneAppsReasonText;
 import me.aap.fermata.ui.carapps.PhoneAppsStatus;
 import me.aap.fermata.ui.policy.RuntimeHostMode;
 import me.aap.utils.function.Consumer;
@@ -22,8 +23,9 @@ import me.aap.utils.pref.PreferenceStore;
 import me.aap.utils.pref.PreferenceView;
 
 /**
- * Settings > Addons > Phone Apps: the switch the car's Addons catalog also flips, the live status, setup,
- * the usage guide, the report and the technical checks. Phone settings of the Auto flavor only.
+ * Settings > Car sound and Waze (Phone Apps): the switch the car's Addons catalog also flips, the live status, setup
+ * and the usage guide; its report and technical checks sit in Help &amp; diagnostics ({@link #addHelpRows}). Phone
+ * settings of the Auto flavor only.
  */
 final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 	private final MainActivityDelegate activity;
@@ -43,6 +45,8 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		this.uiActive = uiActive;
 		store.addBroadcastListener(storeListener);
 		CarAppsFeature.addListener(featureListener);
+		CarAppsFeature.Backend b = CarAppsFeature.backend();
+		if (b != null) b.addServerListener(featureListener);
 	}
 
 	static boolean shouldAdd(boolean autoBuild, boolean supported, RuntimeHostMode host) {
@@ -72,6 +76,19 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		return out;
 	}
 
+	/**
+	 * The Start now row's text: the failure reason (in the car's words) or the state's own line, then how the last
+	 * pairing ended when it did not end well (outcome: a string resource, 0 for none).
+	 */
+	static String startRowText(android.content.Context ctx, boolean running, boolean starting,
+			@androidx.annotation.Nullable String reason, int outcome) {
+		String text = (reason != null) ? reason : ctx.getString(running ? R.string.xf_phone_apps_running_sub :
+				starting ? R.string.xf_phone_apps_starting_sub : R.string.xf_phone_apps_start_sub);
+		if (running || starting || (outcome == 0)) return text;
+		// Without a reason the outcome replaces the generic "Not running. Tap to start…"
+		return (reason != null) ? text + "\n" + ctx.getString(outcome) : ctx.getString(outcome);
+	}
+
 	static int detailsEmptyText(boolean enabled) {
 		return enabled ? R.string.car_apps_settings_details_empty : R.string.car_apps_turned_off;
 	}
@@ -80,7 +97,10 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 	public void accept(PreferenceView.Opts o) {
 		o.title = R.string.car_apps_title;
 		o.icon = R.drawable.ic_car_apps;
-		o.csubtitle = activity.getString(PhoneAppsStatus.current().textRes);
+		PhoneAppsStatus status = PhoneAppsStatus.current();
+		CarAppsFeature.Backend b = CarAppsFeature.backend();
+		String text = failedText(status, (b == null) ? null : b.failureReason());
+		o.csubtitle = (text != null) ? text : activity.getString(status.textRes);
 	}
 
 	void configure(PreferenceSet target) {
@@ -105,25 +125,53 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 			});
 		}
 
+		// xFermaTube: set up but not running (after a restart or an app update): start it here, on
+		// Wi-Fi, instead of finding out in the car, where there is no Wi-Fi to start it with. The row
+		// follows the helper's state (serverListener), so it shows Starting, Running or why not.
+		CarAppsFeature.Backend backend = CarAppsFeature.backend();
+		if ((backend != null) && CarAppsFeature.canRun()) {
+			boolean running = backend.serverRunning();
+			boolean starting = !running && backend.serverStarting();
+			String reason = backend.failureReason();
+			PhoneAppsReasonText.Kind why = (running || starting) ? null :
+					PhoneAppsReasonText.kind(reason != null, reason, backend.recoveryPending(activity.getContext()));
+			// A setup that just ended with "grant failed" or "did not start" says so here too: the guide may be closed
+			int outcome = (running || starting) ? 0 : backend.pairingOutcomeText();
+			target.addButton(o -> {
+				o.title = running ? R.string.xf_phone_apps_running :
+						starting ? R.string.xf_phone_apps_starting : R.string.xf_phone_apps_start;
+				o.csubtitle = startRowText(activity.getContext(), running, starting,
+						(why != null) ? PhoneAppsReasonText.phoneText(why) : null, outcome);
+				o.hideChevron = true;
+				if (!running && !starting) o.onClick = () -> backend.start(activity.getContext());
+			});
+		}
+
 		target.addButton(o -> {
 			o.title = R.string.car_apps_settings_how_to;
 			o.subtitle = R.string.car_apps_settings_how_to_sub;
 			o.onClick = () -> open(PhoneAppsGuide.Page.USAGE);
 		});
 
+		// The report and the technical checks: Settings → Help & diagnostics (addHelpRows)
+	}
+
+	/** Help &amp; diagnostics: Share helper report (when the helper exists) and the Technical checks page. */
+	void addHelpRows(PreferenceSet help) {
 		if (CarAppsFeature.backend() != null) {
-			target.addButton(o -> {
-				o.title = R.string.car_apps_share_report;
+			help.addButton(o -> {
+				o.title = R.string.xf_set_share_report;
 				o.subtitle = R.string.car_apps_share_report_sub;
+				o.icon = R.drawable.xf_ic_log;
 				o.onClick = () -> {
 					if (isActive()) SettingsDiagnosticsManager.sharePhoneAppsReport(activity, uiActive);
 				};
 			});
 		}
-
-		PreferenceSet details = target.subSet(o -> {
-			o.title = R.string.car_apps_settings_details;
+		PreferenceSet details = help.subSet(o -> {
+			o.title = R.string.xf_set_tech_checks;
 			o.subtitle = R.string.car_apps_settings_details_sub;
+			o.icon = R.drawable.xf_ic_build;
 		});
 		details.configure(this::addDetails);
 	}
@@ -156,7 +204,22 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 	private CharSequence statusLine(PhoneAppsStatus status) {
 		int color = status.needsAction ? 0xFFEF4444 :
 				((status == PhoneAppsStatus.OFF) || (status == PhoneAppsStatus.NOT_SUPPORTED)) ? 0xFF94A3B8 : 0xFF22C55E;
-		return dot(activity.getString(status.textRes), color);
+		CarAppsFeature.Backend b = CarAppsFeature.backend();
+		String reason = (b == null) ? null : b.failureReason();
+		CharSequence text = failedText(status, reason);
+		return dot((text != null) ? text : activity.getString(status.textRes), color);
+	}
+
+	/**
+	 * A failed start says why in the words the car uses too; null: the status's own text. A revoked pairing has
+	 * already cleared the paired flag (status NEEDS_SETUP), yet the car says "pair once more": so does the phone.
+	 */
+	@androidx.annotation.Nullable
+	static String failedText(PhoneAppsStatus status, @androidx.annotation.Nullable String reason) {
+		if (reason == null) return null;
+		boolean revoked = (status == PhoneAppsStatus.NEEDS_SETUP) && "adb_pairing_required".equals(reason);
+		if ((status != PhoneAppsStatus.FAILED) && !revoked) return null;
+		return PhoneAppsReasonText.phoneText(PhoneAppsReasonText.kind(true, reason, false));
 	}
 
 	private static SpannableString dot(CharSequence text, int color) {
@@ -186,5 +249,7 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		set = null;
 		store.removeBroadcastListener(storeListener);
 		CarAppsFeature.removeListener(featureListener);
+		CarAppsFeature.Backend b = CarAppsFeature.backend();
+		if (b != null) b.removeServerListener(featureListener);
 	}
 }

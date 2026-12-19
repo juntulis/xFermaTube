@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The car screen's voice assistant card (xFermata projection). -->
+<resources>
+    <string name="xf_assistant_unlock">Unlock the phone to talk to %1$s</string>
+    <string name="xf_assistant_starting">Starting %1$s…</string>
+    <string name="xf_assistant_listening">%1$s is listening…</string>
+    <string name="xf_assistant_speaking">%1$s is speaking…</string>
+    <string name="xf_assistant_no_key">Gemini has no key yet (Settings, Voice &amp; apps)</string>
+    <string name="xf_assistant_bad_key">Gemini refused the key</string>
+    <string name="xf_assistant_quota">The Gemini key\'s limit is used up for now</string>
+    <string name="xf_assistant_no_network">No connection to Gemini</string>
+    <string name="xf_assistant_no_mic">No microphone for Gemini</string>
+    <string name="xf_assistant_refused">Gemini ended the conversation</string>
+    <string name="xf_assistant_in_call">A call is on</string>
+    <string name="xf_assistant_failed">%1$s didn\'t start</string>
+    <string name="xf_assistant_end">End</string>
+    <string name="xf_assistant_cancel">Cancel</string>
+    <string name="xf_assistant_off">Voice assistant is off (Settings, Voice &amp; apps)</string>
+</resources>

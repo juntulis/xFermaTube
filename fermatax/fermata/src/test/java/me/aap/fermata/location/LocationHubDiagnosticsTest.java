@@ -91,8 +91,12 @@ public class LocationHubDiagnosticsTest {
 		shadowOf((Application) ctx).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
 		LocationHub hub = LocationHub.get(ctx);
 		hub.acquire("t", l -> { });
-		int i = names.indexOf("location_registered");
-		assertEquals("ok", attrs.get(i).get("reason"));
+		// Google fused is tried first (no Play services here), then GPS
+		boolean ok = false;
+		for (int i = 0; i < names.size(); i++) {
+			ok |= "location_registered".equals(names.get(i)) && "ok".equals(attrs.get(i).get("reason"));
+		}
+		assertTrue(names.toString(), ok);
 		hub.checkWatchdogForTesting(SystemClock.elapsedRealtime() + 9_000);
 		int gap = names.indexOf("location_gap_started");
 		assertTrue(names.toString(), gap >= 0);

@@ -34,6 +34,10 @@ import me.app.fermatax.auto.carapps.adb.AdbRecoveryJob;
 public final class PhoneAppsReport {
 	/** System properties are read with getprop; an app may be denied some, which then read as unreadable. */
 	static volatile Function<String, String> propReader = PhoneAppsReport::getprop;
+	/** Where the switch is: xFermaTube keeps it under Help and troubleshooting (SettingsFragment). */
+	static final String DETAILED_SETTING = me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY
+			? "Settings > Help and troubleshooting > Detailed diagnostics"
+			: "Settings > Diagnostics > Detailed diagnostics";
 
 	private PhoneAppsReport() {
 	}
@@ -93,8 +97,8 @@ public final class PhoneAppsReport {
 		r.append("--- Events (newest last, ").append(events.size()).append(") ---\n");
 		if (!detailed) r.append(events.isEmpty() ? "Detailed diagnostics is off, so no events were recorded."
 				: "Detailed diagnostics is off: these events are from when it was on.")
-				.append(" Turn it on in Settings > Diagnostics > Detailed diagnostics, reproduce the problem, then share"
-						+ " this report again.\n");
+				.append(" Turn it on in ").append(DETAILED_SETTING)
+				.append(", reproduce the problem, then share this report again.\n");
 		for (String e : events) r.append(e).append('\n');
 		return r.toString();
 	}

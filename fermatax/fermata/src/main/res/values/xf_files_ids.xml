@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- xFermaTube: view tags of the car screen's files pages (XfCarFiles). -->
+    <item name="xf_files_style" type="id" />
+    <item name="xf_files_inset" type="id" />
+</resources>

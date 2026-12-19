@@ -92,6 +92,8 @@ public class MediaItemView extends ConstraintLayout
 	private VectorDrawableCompat watchingVideoDrawable;
 	private VectorDrawableCompat archiveLabelDrawable;
 	private FutureSupplier<MediaDescriptionCompat> loading;
+	/** xFermaTube: on the car screen the row has the projection UI's look (XfCarFiles), not the glass one. */
+	private final boolean car;
 
 	public MediaItemView(Context ctx, AttributeSet attrs) {
 		super(ctx, attrs, R.attr.appMediaItemStyle);
@@ -106,12 +108,14 @@ public class MediaItemView extends ConstraintLayout
 		textTint = ta.getColorStateList(R.styleable.MediaItemView_android_textColor);
 		ta.recycle();
 		MainActivityDelegate a = getMainActivity();
+		car = me.aap.fermata.xf.XfCarFiles.on(a);
 		applyLayout(ctx, a.isGridView(), a.getPrefs().getTextIconSizePref(a));
 		iconTint = getIcon().getImageTintList();
 		setLongClickable(true);
 		setOnLongClickListener(this);
 		getCheckBox().setOnCheckedChangeListener(this);
-		setBackgroundResource(R.drawable.media_item_bg);
+		if (car) me.aap.fermata.xf.XfCarFiles.rowBackground(this);
+		else setBackgroundResource(R.drawable.media_item_bg);
 		setFocusable(true);
 	}
 
@@ -133,6 +137,7 @@ public class MediaItemView extends ConstraintLayout
 			lp.width = iconSize;
 			i.setLayoutParams(lp);
 		}
+		if (car) me.aap.fermata.xf.XfCarFiles.rowSize(this, grid, size);
 	}
 
 	private void setTextAppearance(Context ctx, TextView v, @StyleRes int res, float scale) {
@@ -247,6 +252,7 @@ public class MediaItemView extends ConstraintLayout
 													icon.setImageTintList(getItemIconTint());
 													icon.setImageResource(i.getIcon());
 												}
+												carIcon();
 											});
 
 							if (!loadIcon.isDone()) {
@@ -254,12 +260,14 @@ public class MediaItemView extends ConstraintLayout
 								icon.clearAnimation();
 								icon.setImageTintList(getItemIconTint());
 								icon.setImageResource(i.getIcon());
+								carIcon();
 							}
 						} else {
 							ImageView icon = getIcon();
 							icon.clearAnimation();
 							icon.setImageTintList(getItemIconTint());
 							icon.setImageResource(i.getIcon());
+							carIcon();
 							cancelLoading();
 						}
 					}
@@ -302,6 +310,12 @@ public class MediaItemView extends ConstraintLayout
 			icon.setImageResource(i.getIcon());
 			getSubtitle().setText("");
 		}
+		carIcon();
+	}
+
+	/** xFermaTube: the car row's picture box after the picture changed (a thumbnail fills it). */
+	private void carIcon() {
+		if (car) me.aap.fermata.xf.XfCarFiles.rowIcon(this);
 	}
 
 	private void configureItemChrome(Item item) {
@@ -317,8 +331,10 @@ public class MediaItemView extends ConstraintLayout
 			getTitle().setTypeface(null, Typeface.BOLD);
 			getSubtitle().setTextSize(COMPLEX_UNIT_SP, 13);
 		} else {
-			setMinimumHeight(toIntPx(getContext(), 62));
-			if (!isGlassTheme()) {
+			setMinimumHeight(toIntPx(getContext(), car ? me.aap.fermata.xf.XfCarFiles.ROW_DP : 62));
+			if (car) {
+				me.aap.fermata.xf.XfCarFiles.rowBackground(this);
+			} else if (!isGlassTheme()) {
 				setBackgroundResource(R.drawable.media_item_bg);
 			} else if (a != null) {
 				setBackground(a.getGlassCardDrawable(getContext(), 12f));
@@ -509,6 +525,7 @@ public class MediaItemView extends ConstraintLayout
 	}
 
 	private ColorStateList getItemIconTint() {
+		if (car) return me.aap.fermata.xf.XfCarFiles.iconTint(getItem());
 		if (isGlassTheme()) {
 			MainActivityDelegate a = getMainActivity();
 			int color = (a != null) ? a.getGlassActionColor() : 0xFF00E5FF;
@@ -528,6 +545,10 @@ public class MediaItemView extends ConstraintLayout
 		t.setActivated(activated);
 		setActivated(activated);
 
+		if (car && ((item == null) || !isTvSourceItem(item))) {
+			me.aap.fermata.xf.XfCarFiles.rowColors(this, activated);
+			return;
+		}
 		if (isGlassTheme()) {
 			MainActivityDelegate a = getMainActivity();
 			int titleColor = (a != null) ? (activated ? a.getGlassActionColor() : a.getGlassTextPrimary()) : (activated ? 0xFF00E5FF : 0xFFFFFFFF);

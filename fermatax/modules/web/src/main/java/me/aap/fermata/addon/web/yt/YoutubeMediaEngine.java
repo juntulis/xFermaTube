@@ -123,6 +123,9 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		return (sessionOwner == null) ? this : sessionOwner;
 	}
 
+	private String xfNotTakenWhy;
+	private long xfNotTakenTime;
+
 	private boolean claimExternalPlayback(YoutubePlaybackActivation activation) {
 		if (!isCurrentEngine() && !cb.admitPlaybackHost(new me.aap.fermata.auto.OpenOnCarMediaRouting.Admission(
 				carHost() ? me.aap.fermata.ui.policy.RuntimeHostMode.AA_PROJECTION :
@@ -158,6 +161,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		if (!canClaimExternalPlayback(false, activeHost, true, intentAccepted)) {
 			recordPlaybackSignal(PlaybackEvent.SIGNAL_REJECTED, signal, false);
 			Log.d("Ignoring YouTube ready signal without playback intent");
+			xfNotTaken("ready: host=" + activeHost + " tap=" + intentAccepted);
 			web.silenceRejectedPlayback(url);
 			return;
 		}
@@ -167,6 +171,8 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		if ((observed.activation() != null) && claimExternalPlayback(observed.activation())) {
 			requestAutoVideoMode(url);
 			web.playAudible();
+		} else {
+			xfNotTaken("ready: " + xfClaimState(observed.activation() != null));
 		}
 	}
 
@@ -190,6 +196,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 				intentAccepted)) {
 			recordPlaybackSignal(PlaybackEvent.SIGNAL_REJECTED, signal, false);
 			Log.d("Ignoring YouTube preview playback");
+			xfNotTaken("playing: host=" + activeHost + " auto=" + autoPlayback + " tap=" + intentAccepted);
 			web.silenceRejectedPlayback(url);
 			return;
 		}
@@ -200,8 +207,10 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 				claimExternalPlayback(observed.activation());
 		if (!claimed) {
 			recordPlaybackSignal(PlaybackEvent.SIGNAL_REJECTED, signal, false);
+			xfNotTaken("playing: " + xfClaimState(observed.activation() != null));
 			return;
 		}
+		if (!currentEngine) me.aap.fermata.xf.XfLog.i("xfYt", "playback taken (" + (carHost() ? "car" : "phone") + ")");
 		resumeAudibleStartIfPending();
 		if (!web.getAddon().autoHighestQuality()) {
 			qualityUrl = null;
@@ -213,6 +222,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		recordPlaybackSignal(PlaybackEvent.OWNERSHIP_ADOPTED, signal, true);
 		if (shouldRestoreAudibleAfterClaim(currentEngine, claimed)) web.playAudible();
 		web.onYoutubePlaybackResumed();
+		xfSchedulePositionSave();
 	}
 
 	void adSignal(String data) {
@@ -325,6 +335,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		recordPlaybackSignal(PlaybackEvent.ENDED_SIGNAL,
 				YoutubePlaybackMetadata.parse(signal, web.getUrl()), false);
 		web.prepareAutoNextAudioRestore(YoutubePlaybackMetadata.parse(signal, web.getUrl()));
+		xfSaveFinished();
 		endAdPlayback();
 		if (playbackSessionSnapshot != null) {
 			playbackSession.finish(playbackSessionSnapshot);
@@ -346,6 +357,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 			return;
 		}
 		web.onYoutubePlaybackPaused();
+		xfSavePosition();
 		ignorePause = true;
 		cb.onPause();
 		ignorePause = false;
@@ -597,6 +609,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		playbackIntentGate.reset();
 		targetPrepareGate.cancel();
 		if ((current != null) && (current != end)) {
+			xfSavePosition();
 			endAdPlayback();
 			current = null;
 			qualityUrl = null;
@@ -686,6 +699,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		playbackIntentGate.reset();
 		targetPrepareGate.cancel();
 		if ((current != null) && (current != end)) {
+			xfSavePosition();
 			endAdPlayback();
 			current = null;
 			qualityUrl = null;
@@ -763,6 +777,24 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 	private boolean acceptsPlaybackSignal(@Nullable String pageUrl) {
 		String targetUrl = (pageUrl != null && !pageUrl.isEmpty()) ? pageUrl : web.getUrl();
 		return playbackIntentGate.accepts(targetUrl, SystemClock.uptimeMillis(), isCurrentEngine());
+	}
+
+	/**
+	 * To the app's log: why a playing video was not taken over (it then stays muted, with no player
+	 * bar and no fullscreen). The same reason not more often than every 30 s; no video ids.
+	 */
+	private void xfNotTaken(String why) {
+		long now = SystemClock.uptimeMillis();
+		if (why.equals(xfNotTakenWhy) && (now - xfNotTakenTime < 30_000L)) return;
+		xfNotTakenWhy = why;
+		xfNotTakenTime = now;
+		me.aap.fermata.xf.XfLog.i("xfYt", "playback not taken, " + why);
+	}
+
+	private String xfClaimState(boolean activation) {
+		var out = cb.getVideoOutputCoordinator();
+		return "claim refused (activation=" + activation + " car=" + carHost() + " admission=" +
+				out.isAdmissionCurrent() + " attach=" + out.canAttach() + ")";
 	}
 
 	private boolean isActivePlaybackHost() {
@@ -862,6 +894,54 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 		return cb.getEngine() == callbackEngine();
 	}
 
+	// ---- xFermaTube Continue watching: the position is saved on pause, stop, end and every 10 s ----
+
+	private static final long XF_POSITION_SAVE_MS = 10_000L;
+	private final Runnable xfPositionTick = this::xfPositionTick;
+	/** Bumped by the finished save: a position read still in flight then saves nothing. */
+	private int xfSaveGeneration;
+
+	private void xfSchedulePositionSave() {
+		web.removeCallbacks(xfPositionTick);
+		if (!webDestroyed) web.postDelayed(xfPositionTick, XF_POSITION_SAVE_MS);
+	}
+
+	private void xfPositionTick() {
+		if (webDestroyed || !isCurrentEngine() || !cb.isPlaying()) return;
+		xfSavePosition();
+		xfSchedulePositionSave();
+	}
+
+	@Nullable
+	private String xfCurrentVideoId() {
+		return ((current instanceof Current active) && (active.descriptor != null)) ?
+				active.descriptor.videoId() : null;
+	}
+
+	/** Reads the content position now (the script runs before any later one, e.g. stop's reset). */
+	private void xfSavePosition() {
+		String videoId = xfCurrentVideoId();
+		// The script checks that videoId is still the page's video, so a stale call saves nothing.
+		if (webDestroyed || (videoId == null)) return;
+		YoutubeAddon addon = web.getAddon();
+		int generation = xfSaveGeneration;
+		web.xfContentPosition(videoId, pos -> {
+			if ((pos != null) && (generation == xfSaveGeneration))
+				addon.storePlaybackPosition(videoId, pos[0], pos[1]);
+		});
+	}
+
+	/** The video played to its end: saved as finished, so Continue watching drops it. */
+	private void xfSaveFinished() {
+		web.removeCallbacks(xfPositionTick);
+		xfSaveGeneration++;
+		String videoId = xfCurrentVideoId();
+		if (videoId == null) return;
+		long duration = ((Current) current).descriptor.durationMillis();
+		if (duration > 0L) web.getAddon().storePlaybackPosition(videoId, duration, duration);
+		else xfSavePosition();
+	}
+
 	boolean carHost() { return MainActivityDelegate.get(web.getContext()).isCarActivityNotMirror(); }
 
 	boolean isCurrentVideo(String videoId) {
@@ -907,6 +987,7 @@ class YoutubeMediaEngine implements MediaEngine, OverlayMenu.SelectionHandler {
 				false, false, false, false, false, 0L);
 		clearFullscreenTapPauseGuard();
 		targetPrepareGate.cancel();
+		web.removeCallbacks(xfPositionTick);
 		webDestroyed = true;
 		YoutubeSessionEngine owner = sessionOwner;
 		if (owner != null) owner.onDelegateDestroyed(this);

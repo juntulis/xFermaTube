@@ -30,14 +30,26 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * xFermaTube: why does the phone get hot? While the car screen is on, one line every minute in the
- * app log (tag "xfHeat"): battery temperature, the phone's thermal state, charging and the battery
+ * xFermaTube: why does the phone get hot? While the car screen is on, one line every 5 minutes in the
+ * app log (tag "xfHeat"), every minute while the phone is warm (thermal state above none, or the
+ * battery at 38 °C or more), and a short line at once when the phone screen goes on or off (the car
+ * picture's frame rate was seen to depend on it). In the line: battery temperature, the phone's thermal state, charging and the battery
  * current, the phone screen, and how much CPU the app's own process used. The web page adds its own
  * line (video size, frames copied and drawn), since the page runs in a separate WebView process.
  */
 public final class XfHeatLog {
 	private static final long FIRST_MS = 20_000;
 	private static final long EVERY_MS = 60_000;
+	private static final long CALM_EVERY_MS = 300_000;
+	private static final int WARM_TENTHS = 380;
+	private static long lastLineMs;
+	private static final android.content.BroadcastReceiver screen = new android.content.BroadcastReceiver() {
+		@Override
+		public void onReceive(Context c, Intent i) {
+			if (!running) return;
+			XfLog.i("xfHeat", Intent.ACTION_SCREEN_ON.equals(i.getAction()) ? "phone screen on" : "phone screen off");
+		}
+	};
 	private static final Handler main = new Handler(Looper.getMainLooper());
 	@Nullable
 	private static Context app;
@@ -49,7 +61,11 @@ public final class XfHeatLog {
 		public void run() {
 			if (!running) return;
 			try {
-				XfLog.i("xfHeat", line());
+				long now = SystemClock.elapsedRealtime();
+				if ((lastLineMs == 0) || (now - lastLineMs >= CALM_EVERY_MS - 1000) || warm()) {
+					lastLineMs = now;
+					XfLog.i("xfHeat", line());
+				}
 			} catch (RuntimeException ex) {
 				XfLog.w("xfHeat", "failed: " + ex);
 			}
@@ -68,13 +84,37 @@ public final class XfHeatLog {
 		lastWallMs = SystemClock.elapsedRealtime();
 		lastThreadTicks = new HashMap<>();
 		appendThreads(new StringBuilder(), 0); // the first line then shows the threads too
+		lastLineMs = 0;
+		try {
+			IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+			f.addAction(Intent.ACTION_SCREEN_OFF);
+			app.registerReceiver(screen, f);
+		} catch (RuntimeException ex) {
+			XfLog.w("xfHeat", "screen state not watched: " + ex);
+		}
 		main.postDelayed(tick, FIRST_MS);
+	}
+
+	/** Worth a line every minute: Android reports heat, or the battery is at 38 °C or more. */
+	private static boolean warm() {
+		Context c = app;
+		if (c == null) return false;
+		PowerManager pm = c.getSystemService(PowerManager.class);
+		if ((pm != null) && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) &&
+				(pm.getCurrentThermalStatus() > PowerManager.THERMAL_STATUS_NONE)) return true;
+		Intent b = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+		return (b != null) && (b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) >= WARM_TENTHS);
 	}
 
 	public static void stop() {
 		if (!running) return;
 		running = false;
 		main.removeCallbacks(tick);
+		try {
+			if (app != null) app.unregisterReceiver(screen);
+		} catch (RuntimeException ignore) {
+			// was not registered
+		}
 	}
 
 	private static String line() {
@@ -187,14 +227,14 @@ public final class XfHeatLog {
 					.setCalculationType(CpuHeadroomParams.CPU_HEADROOM_CALCULATION_TYPE_AVERAGE).build());
 			if (!Float.isNaN(cpu)) sb.append(String.format(Locale.ROOT, "; phone CPU free %.0f%%", cpu));
 		} catch (RuntimeException ex) {
-			sb.append("; phone CPU free n/a");
+			// not available on this phone: nothing to add
 		}
 		try {
 			float gpu = h.getGpuHeadroom(new GpuHeadroomParams.Builder()
 					.setCalculationType(GpuHeadroomParams.GPU_HEADROOM_CALCULATION_TYPE_AVERAGE).build());
 			if (!Float.isNaN(gpu)) sb.append(String.format(Locale.ROOT, ", GPU free %.0f%%", gpu));
 		} catch (RuntimeException ex) {
-			sb.append(", GPU free n/a");
+			// not available on this phone
 		}
 	}
 

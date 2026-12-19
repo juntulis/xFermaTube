@@ -199,7 +199,9 @@ public class VideoView extends FrameLayout
 
 
 	public void setClockPos(int pos) {
+		// xFermaTube: the clock is the last child that is a clock (the sync badge may lie over it).
 		int idx = getChildCount() - 1;
+		while ((idx > 0) && !(getChildAt(idx) instanceof TextClock)) idx--;
 		int gravity = Gravity.TOP;
 
 		switch (pos) {

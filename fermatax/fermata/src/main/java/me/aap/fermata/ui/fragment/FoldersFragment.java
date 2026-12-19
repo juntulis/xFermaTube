@@ -104,6 +104,22 @@ public class FoldersFragment extends MediaLibFragment {
 
 	public void addFolder() {
 		MainActivityDelegate a = getMainActivity();
+		// xFermaTube: only folders of the phone (the network add-ons are not in this build), so no
+		// question: Android's own folder chooser opens on the phone at once.
+		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY && isSafSupported(a)) {
+			addFolderIntent();
+			return;
+		}
+		// On the car screen Android's chooser cannot open: our own chooser of the phone's folders, once
+		// the app may see the videos (asked on the phone's screen).
+		if (me.aap.fermata.xf.XfConfig.YOUTUBE_ONLY && me.aap.fermata.xf.XfCarFiles.on(a)) {
+			if (me.aap.fermata.xf.XfCarFiles.askVideos(a.getContext())) {
+				UiUtils.showAlert(getContext(), "Unlock the phone and allow videos there (xFermaTube asks, or Settings > Apps > Permissions), then add the folder again.");
+			} else {
+				addFolderPicker();
+			}
+			return;
+		}
 		OverlayMenu menu = a.getContextMenu();
 		menu.show(b -> {
 			b.setTitle(R.string.add_folder);
@@ -167,6 +183,21 @@ public class FoldersFragment extends MediaLibFragment {
 		f.setMode(FilePickerFragment.FOLDER);
 		f.setFileSystem(fs);
 		f.setFileConsumer(this::addFolderResult);
+		// xFermaTube: on the car screen a folder is chosen among folders only (no file names to read there),
+		// and the list starts in the phone's shared storage: Movies, Download..., not the system's mount points.
+		if (me.aap.fermata.xf.XfCarFiles.on(getMainActivity())) {
+			f.setFoldersOnly(true);
+			String shared = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+			f.setSupplier(fs.getRoots().then(roots -> {
+				for (me.aap.utils.vfs.VirtualFolder r : roots) {
+					if (!shared.contentEquals(String.valueOf(r.getRid().getPath()))) continue;
+					return r.getChildren().map(c -> new me.aap.utils.holder.BiHolder<>(null, c));
+				}
+				return me.aap.utils.async.Completed.completed(new me.aap.utils.holder.BiHolder<>(null, roots));
+			}));
+		}
+		// xFermaTube: on the car screen the chooser has the projection UI's look (nothing on the phone).
+		me.aap.fermata.xf.XfCarFiles.picker(getMainActivity(), f);
 	}
 
 	public boolean canScrollUp() {

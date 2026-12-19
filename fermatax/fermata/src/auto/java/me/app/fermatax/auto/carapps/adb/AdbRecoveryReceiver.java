@@ -8,7 +8,10 @@ import java.util.Map;
 
 import me.app.fermatax.auto.carapps.PhoneAppsJournal;
 
-/** After a reboot or an app update the server is gone: queue the recovery job. It does nothing unless paired. */
+/**
+ * After a reboot or an app update the server is gone: queue the recovery job, and make sure the daily keep-alive of the
+ * ADB key is queued. Both do nothing unless paired.
+ */
 public final class AdbRecoveryReceiver extends BroadcastReceiver {
 	@Override
 	public void onReceive(Context ctx, Intent intent) {
@@ -17,6 +20,7 @@ public final class AdbRecoveryReceiver extends BroadcastReceiver {
 		if (boot || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
 			PhoneAppsJournal.record("receiver", Map.of("type", boot ? "boot" : "update")); // the line's time is the delivery time
 			AdbRecoveryJob.schedule(ctx);
+			AdbKeepAliveJob.schedule(ctx); // persisted, so normally still queued; this only repairs a lost one
 		}
 	}
 }

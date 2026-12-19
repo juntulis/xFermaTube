@@ -25,7 +25,6 @@ import androidx.annotation.Nullable;
 import com.google.android.play.core.splitcompat.SplitCompat;
 
 import me.aap.fermata.R;
-import me.aap.fermata.FermataApplication;
 import me.aap.fermata.addon.AddonInfo;
 import me.aap.fermata.addon.AddonManager;
 import me.aap.fermata.auto.PhoneConnectionObservation;
@@ -105,8 +104,7 @@ public class MainActivity extends SplitCompatActivityBase
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		currentInstance = this;
-		MainActivityDelegate.setTheme(this,
-				isCarActivity() || FermataApplication.get().isMirroringMode());
+		MainActivityDelegate.setTheme(this, isCarActivity());
 		AddonManager.get().addBroadcastListener(this);
 		getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
 			@Override
@@ -116,6 +114,26 @@ public class MainActivity extends SplitCompatActivityBase
 		});
 		super.onCreate(savedInstanceState);
 		PhoneConnectionObservation.observe(this, this);
+		// A recreated activity gets the original intent back: its target was handled already
+		if (savedInstanceState == null) xfHandleOpen(getIntent());
+	}
+
+	/**
+	 * xFermaTube: "XF_OPEN" opens a Settings page (the car sound notification: Car sound and Waze;
+	 * {@link me.aap.fermata.xf.XfSetupPage} targets). Read once, then removed from the intent.
+	 */
+	private void xfHandleOpen(Intent intent) {
+		if (intent == null) return;
+		String target;
+		try {
+			target = intent.getStringExtra(me.aap.fermata.xf.XfSetupPage.EXTRA_OPEN);
+		} catch (RuntimeException ex) {
+			return; // A malformed extra from outside
+		}
+		if (target == null) return;
+		intent.removeExtra(me.aap.fermata.xf.XfSetupPage.EXTRA_OPEN);
+		if (!me.aap.fermata.xf.XfSetupPage.isTarget(target)) return;
+		getActivityDelegate().onSuccess(a -> a.xfOpenSettings(target));
 	}
 
 	@Override
@@ -136,10 +154,6 @@ public class MainActivity extends SplitCompatActivityBase
 	protected void onResume() {
 		super.onResume();
 		activeInstance = this;
-		if (getIntent() != null && getIntent().getBooleanExtra("NAV_TO_CAR_FINDER", false)) {
-			getIntent().removeExtra("NAV_TO_CAR_FINDER");
-			getActivityDelegate().onSuccess(a -> a.showPhoneRoot(R.id.car_finder_fragment));
-		}
 		getActivityDelegate().onSuccess(MainActivityDelegate::onPhoneResume);
 	}
 
@@ -147,10 +161,7 @@ public class MainActivity extends SplitCompatActivityBase
 	protected void onNewIntent(Intent intent) {
 		super.onNewIntent(intent);
 		setIntent(intent);
-		if (intent != null && intent.getBooleanExtra("NAV_TO_CAR_FINDER", false)) {
-			intent.removeExtra("NAV_TO_CAR_FINDER");
-			getActivityDelegate().onSuccess(a -> a.showPhoneRoot(R.id.car_finder_fragment));
-		}
+		xfHandleOpen(intent);
 	}
 
 	@Override

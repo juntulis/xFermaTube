@@ -787,6 +787,24 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 		return keyboardOverlay;
 	}
 
+	/**
+	 * xFermaTube projection: the car keyboard for a projection overlay's field (the message reply composer),
+	 * shown full size inside host instead of over the car UI. Its Cancel / Done / Back end it as usual.
+	 */
+	boolean showOverlayKeyboard(EditText input, ViewGroup host) {
+		cancelTextInputSession();
+		inputGeneration++;
+		setActiveEmbeddedInput(input);
+		getKeyboardOverlay().show(input, false, host);
+		notifyTextInputVisibilityChanged();
+		return isOverlayKeyboardShown(input);
+	}
+
+	/** True while the car keyboard is shown for input. */
+	boolean isOverlayKeyboardShown(EditText input) {
+		return (input != null) && (input == activeInput) && isInputActive();
+	}
+
 	@Override
 	public FutureSupplier<String> requestTextInput(CharSequence title, CharSequence initialText,
 			int inputType) {
@@ -871,7 +889,7 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 
 	public EditText createEditText(Context ctx) {
 		CarEditText et = new CarEditText(ctx);
-		et.setOnClickListener(v -> {
+		Runnable open = () -> {
 			if ((keyboardOverlay == null) || !keyboardOverlay.isShowing()) {
 				cancelTextInputSession();
 				inputGeneration++;
@@ -879,6 +897,13 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 				et.requestFocus();
 				showKeyboardOverlay(et, false);
 			}
+		};
+		et.setOnClickListener(v -> open.run());
+		// A tap on a field that isn't focused yet only focuses it (no click), so the car keyboard
+		// came only with a second tap (the web address line): the first tap's release opens it too.
+		et.setOnTouchListener((v, e) -> {
+			if ((e.getActionMasked() == android.view.MotionEvent.ACTION_UP) && !v.isFocused()) v.post(open);
+			return false;
 		});
 		return et;
 	}
@@ -909,7 +934,7 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 
 	@Override
 	public boolean onKeyUp(int keyCode, KeyEvent keyEvent) {
-		Log.i(keyEvent);
+		Log.i("key up ", keyCode);
 		if ((keyboardOverlay != null) && keyboardOverlay.isShowing()) {
 			if (keyCode == KEYCODE_BACK) return true;
 		}
@@ -959,7 +984,7 @@ public class MainCarActivity extends CarActivity implements FermataActivity {
 
 	@Override
 	public boolean onKeyDown(int keyCode, KeyEvent keyEvent) {
-		Log.i(keyEvent);
+		Log.i("key down ", keyCode);
 		if (projectedBackEventFilter.shouldSuppress(keyCode == KEYCODE_BACK,
 				keyEvent.getEventTime(), keyEvent.getDeviceId(), SystemClock.uptimeMillis())) return true;
 		if ((keyboardOverlay != null) && keyboardOverlay.onKeyDown(keyCode, keyEvent)) return true;

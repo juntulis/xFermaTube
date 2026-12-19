@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Auto sync's microphone while the car UI is on the projection (ProjectionService.micForeground). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- One of the runtime prerequisites of a connectedDevice foreground service (normal permission). -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Wireless projection: Bluetooth RFCOMM bootstrap, then the car's Wi-Fi and TCP. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <!-- Wi-Fi network requests before Android 13 (NEARBY_WIFI_DEVICES since). Note: the app manifest
+         currently removes ACCESS_FINE_LOCATION (tools:node="remove"), which rules out wireless on 10-12. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Android 17: without it traffic to the car's address on its Wi-Fi is silently dropped. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
+    <application>
+        <!-- Exported only for desk tests from adb (DUMP: adb shell holds it, other apps can't get it):
+             adb shell am start-foreground-service -n <package>/me.aap.fermata.projection.ProjectionService
+                 -a me.aap.fermata.projection.ADB_SERVER      (and -a ...STOP to stop)
+             A shell start is exempt from the background foreground-service limits; a broadcast isn't. -->
+        <service
+            android:name="me.aap.fermata.projection.ProjectionService"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:foregroundServiceType="connectedDevice|microphone" />
+
+        <!-- Wired head units switch the phone to accessory mode with these strings. Disabled by default
+             so Google's Android Auto keeps the car; ProjectionMode enables it when the user picks
+             Projection instead of Android Auto. -->
+        <activity
+            android:name="me.aap.fermata.projection.UsbAccessoryActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+                android:resource="@xml/xf_projection_accessory_filter" />
+        </activity>
+
+        <!-- A paired car with wireless Android Auto connected over Bluetooth. Disabled by default;
+             WirelessReceiver.setEnabled() turns it on in wireless mode. No android:permission: both
+             actions are protected system broadcasts. -->
+        <receiver
+            android:name="me.aap.fermata.projection.transport.wireless.WirelessReceiver"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.UUID" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

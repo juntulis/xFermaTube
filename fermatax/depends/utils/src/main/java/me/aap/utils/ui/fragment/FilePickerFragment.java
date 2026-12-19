@@ -114,6 +114,12 @@ public class FilePickerFragment extends GenericDialogFragment implements
 		setFilter(getListView());
 	}
 
+	/** xFermaTube: lists folders only (no file names), the OK button stays as it is. */
+	public void setFoldersOnly(boolean on) {
+		state.foldersOnly = on;
+		setFilter(getListView());
+	}
+
 	public void setPattern(@Nullable Pattern pattern) {
 		state.pattern = pattern;
 		setFilter(getListView());
@@ -211,7 +217,7 @@ public class FilePickerFragment extends GenericDialogFragment implements
 	private void setFilter(ListView<VirtualResource> v) {
 		if (v == null) return;
 
-		if ((state.pattern != null) || (state.mode != FILE_OR_FOLDER)) {
+		if ((state.pattern != null) || (state.mode != FILE_OR_FOLDER) || state.foldersOnly) {
 			v.setFilter(this::filter);
 		} else {
 			v.setFilter(null);
@@ -219,6 +225,8 @@ public class FilePickerFragment extends GenericDialogFragment implements
 	}
 
 	private boolean filter(VirtualResource f) {
+		// (and no hidden ones: ".trash" and the like are nobody's video folder)
+		if (state.foldersOnly && (!(f instanceof VirtualFolder) || f.getName().startsWith("."))) return false;
 		return (state.pattern == null) || (f instanceof VirtualFolder) ||
 				state.pattern.matcher(f.getName()).matches();
 	}
@@ -349,6 +357,7 @@ public class FilePickerFragment extends GenericDialogFragment implements
 		FutureSupplier<BiHolder<? extends VirtualResource, List<? extends VirtualResource>>> supplier;
 		byte mode = FILE_OR_FOLDER;
 		Pattern pattern;
+		boolean foldersOnly;
 		CreateFolder create;
 		Function<VirtualResource, Boolean> onLongClick;
 		VirtualResource parent;

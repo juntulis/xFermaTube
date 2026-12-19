@@ -307,8 +307,6 @@
     <string name="other">其他</string>
     <string name="update">更新</string>
     <string name="open_log">開啟記錄檔</string>
-    <string name="unlock_phone_and_grant">請解鎖手機並同意需要的權限</string>
-    <string name="screen_capture_rejected">無法取得螢幕截圖權限</string>
     <string name="accessibility_dsc">Fermata Mirror使用無障礙功能進行螢幕觸控模擬</string>
 
     <string name="about">關於</string>
@@ -443,56 +441,8 @@
     <string name="glass_quick_manage_title">管理快速捷徑</string>
     <string name="glass_quick_manage_sub">設定儀表板 6 個捷徑</string>
 
-    <!-- Car Finder Strings -->
-    <string name="car_finder_title">尋找車輛</string>
-    <string name="car_finder_my_car">我的車輛</string>
-    <string name="car_finder_you">您的位置</string>
-    <string name="car_finder_no_location">尚未儲存停放位置。\n當您中斷與 Android Auto 的連線時，系統將自動記錄車輛位置。</string>
-    <string name="car_finder_pin_here">在此標記目前位置</string>
-    <string name="car_finder_pinned_success">已儲存目前位置</string>
-    <string name="car_finder_waiting_gps">正在等待 GPS 定位…</string>
-    <string name="car_finder_measuring_gps">正在測量精確位置…</string>
-    <string name="car_finder_precise_find">精確雷達導引</string>
-    <string name="car_finder_found_car">已找到車輛</string>
-    <string name="car_finder_found_confirm_title">確認已找到</string>
-    <string name="car_finder_found_confirm_msg">您已找到車輛了嗎？已儲存的停放位置記錄將會清除。</string>
-    <string name="car_finder_cleared_toast">已清除停放位置記錄。</string>
-    <string name="car_finder_settings_title">車輛尋找設定</string>
-    <string name="car_finder_pref_auto_save">離車時自動儲存停放位置</string>
-    <string name="car_finder_pref_notif">與車輛中斷連線時發出通知</string>
-    <string name="car_finder_clear_location">清除目前停放位置</string>
-    <string name="car_finder_clear_confirm_title">清除停放位置</string>
-    <string name="car_finder_clear_confirm_msg">確定要清除目前儲存的停放位置嗎？</string>
-    <string name="car_finder_saved_title">已儲存停車位置</string>
-    <string name="car_finder_notif_desc">離車並儲存停放位置時發送通知</string>
-    <string name="car_finder_parked_auto">已於中斷 Android Auto 連線時記錄停放位置。</string>
-    <string name="car_finder_address_resolving">正在解析地址…</string>
-    <string name="car_finder_parked_ago_minutes">已停放 %1$d 分鐘</string>
-    <string name="car_finder_parked_ago_hours">已停放 %1$d 小時</string>
-    <string name="car_finder_walk_minutes">· 步行約 %1$d 分鐘</string>
-    <string name="car_finder_straight_ahead">直行向前</string>
-    <string name="car_finder_front_right">前方偏右</string>
-    <string name="car_finder_front_left">前方偏左</string>
-    <string name="car_finder_right">向右</string>
-    <string name="car_finder_left">向左</string>
-    <string name="car_finder_rear_right">後方偏右</string>
-    <string name="car_finder_rear_left">後方偏左</string>
-    <string name="car_finder_behind">在您後方</string>
-    <string name="car_finder_right_here">車輛就在此處</string>
-    <string name="car_finder_follow_arrow">請跟隨箭頭指引</string>
     <string name="car_finder_back">返回</string>
     <string name="car_finder_close">關閉</string>
-    <string name="car_finder_take_photo">拍攝停車位置照片</string>
-    <string name="car_finder_retake_photo">重新拍攝</string>
-    <string name="car_finder_delete_photo">刪除照片</string>
-    <string name="car_finder_add_note">新增備註（例如：B2 柱 15 號）</string>
-    <string name="car_finder_note_hint">柱號、樓層、車位號碼…</string>
-    <string name="car_finder_near_car_hint">您已接近車輛（約 %1$d 公尺）。您可以使用雷達模式進行精確指引。</string>
-    <string name="car_finder_conf_high">高精度（±%1$d 公尺）</string>
-    <string name="car_finder_conf_med">中精度（±%1$d 公尺）</string>
-    <string name="car_finder_conf_basement">車庫入口 · 請確認</string>
-    <string name="car_finder_basement_hint">車輛停放於室內停車場。建議拍照或備註柱號樓層以便尋找！</string>
-    <string name="car_finder_view_on_map">在地圖上查看</string>
     <string name="about_support">關於與支援</string>
     <string name="app_version">版本</string>
     <string name="support_kofi_title">請開發者喝杯咖啡 ☕</string>
@@ -511,7 +461,7 @@
     <string name="initial_setup_perm_notifications">通知</string>
     <string name="initial_setup_perm_notifications_sub">在通知欄與鎖定畫面顯示播放控制。</string>
     <string name="initial_setup_perm_location">位置</string>
-    <string name="initial_setup_perm_location_sub">速度卡、天氣與記錄停車位置。</string>
+    <string name="initial_setup_perm_location_sub">速度卡與天氣。</string>
     <string name="initial_setup_perm_nav">導航通知</string>
     <string name="initial_setup_perm_nav_sub">在天氣卡上顯示地圖或 Waze 的轉向指示。只會使用導航通知。</string>
     <string name="initial_setup_advanced_note">進階權限（鏡像、顯示在其他應用程式上層、電池）位於「設定」→「連線與權限檢查」。</string>
@@ -594,12 +544,6 @@
     <string name="unit_km">公里</string>
     <string name="unit_ft">英呎</string>
 
-    <!-- Car Finder Radar Telemetry -->
-    <string name="car_finder_radar_sub_here">車輛就在這裡</string>
-    <string name="car_finder_radar_sub_front">車輛在正前方</string>
-    <string name="car_finder_radar_sub_arrow">跟隨箭頭指引</string>
-    <string name="car_finder_radar_accuracy_in_range">±%1$d %2$s  ·  已在 GPS 誤差範圍內 — 請環顧四周</string>
-    <string name="car_finder_camera_error">相機錯誤：%1$s</string>
 
     <!-- Glass Addons & Headers -->
     <string name="glass_addon_module_desc">外掛模組</string>

@@ -2,12 +2,8 @@ package me.aap.fermata;
 
 import static me.aap.fermata.ui.activity.MainActivityPrefs.LOCALE;
 
-import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.SharedPreferences;
-import android.os.IBinder;
 import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
@@ -44,8 +40,6 @@ public class FermataApplication extends NetSplitCompatApp {
 	private BitmapCache bitmapCache;
 	private volatile SharedPreferenceStore preferenceStore;
 	private volatile AddonManager addonManager;
-	private int mirroringMode;
-	private ServiceConnection eventService;
 	private AndroidDiagnosticsRuntime diagnostics;
 	private final AtomicLong legacyDiagnosticWindow = new AtomicLong();
 	private final AtomicInteger legacyDiagnosticCount = new AtomicInteger();
@@ -63,6 +57,16 @@ public class FermataApplication extends NetSplitCompatApp {
 				DiagnosticPriority.STATE, null, null);
 		vfsManager = new FermataVfsManager();
 		bitmapCache = new BitmapCache();
+		me.aap.fermata.xf.XfCarFinderGone.clean(this);
+		// A test GPS left by a run that died while the car's GPS was the phone's (XfCarGps) is taken off.
+		new Thread(() -> {
+			try {
+				android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+				if (lm != null) lm.removeTestProvider(android.location.LocationManager.GPS_PROVIDER);
+			} catch (RuntimeException ignored) {
+				// Not the mock location app (the usual case), or nothing to take off.
+			}
+		}, "xf-gps-clean").start();
 		me.aap.fermata.ui.glass.speedo.TripTrackingAutoBinder.install(this);
 		if (me.aap.fermata.BuildConfig.AUTO) {
 			me.aap.fermata.ui.carapps.RootProbe.refresh(this);
@@ -74,6 +78,10 @@ public class FermataApplication extends NetSplitCompatApp {
 			} catch (Throwable ignored) {
 				// AutoCarAppsBackend will be implemented in Task 6; safe reflection fallback
 			}
+			// A process restart has no boot or update broadcast: queue the start on the next Wi-Fi from here too.
+			// Kept inline (deterministic with the install above): one or two quick job-scheduler calls, and only
+			// when paired; the rest returns on a pref read.
+			me.aap.fermata.ui.carapps.CarAppsFeature.onAppStart(this);
 		}
 		diagnostics.recordEssential("application", "application_initialized",
 				DiagnosticPriority.STATE, null, null);
@@ -222,51 +230,5 @@ public class FermataApplication extends NetSplitCompatApp {
 	@Override
 	public String getCrashReportEmail() {
 		return null;
-	}
-
-	public boolean isMirroringMode() {
-		return BuildConfig.AUTO && getMirroringMode() != 0;
-	}
-
-	public boolean isMirroringLandscape() {
-		return BuildConfig.AUTO && getMirroringMode() == 1;
-	}
-
-	public int getMirroringMode() {
-		return mirroringMode;
-	}
-
-	public void setMirroringMode(int mirroringMode) {
-		if (!BuildConfig.AUTO) return;
-		this.mirroringMode = mirroringMode;
-
-		if (mirroringMode == 0) {
-			if (eventService != null) {
-				unbindService(eventService);
-				eventService = null;
-			}
-		} else if (eventService == null) {
-			eventService = new ServiceConnection() {
-				@Override
-				public void onServiceConnected(ComponentName name, IBinder service) {
-					Log.d("Connected to XposedEventDispatcherService");
-				}
-
-				@Override
-				public void onServiceDisconnected(ComponentName name) {
-					Log.d("Disconnected from XposedEventDispatcherService");
-				}
-			};
-			try {
-				Log.i("Starting XposedEventDispatcherService");
-				var i = new Intent();
-				i.setComponent(
-						new ComponentName(this, "me.app.fermatax.auto" + ".XposedEventDispatcherService"));
-				bindService(i, eventService, Context.BIND_AUTO_CREATE);
-			} catch (Exception err) {
-				eventService = null;
-				Log.e(err, "Failed to bind EventDispatcherService");
-			}
-		}
 	}
 }

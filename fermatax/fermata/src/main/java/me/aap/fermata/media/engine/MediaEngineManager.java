@@ -67,6 +67,11 @@ public class MediaEngineManager implements PreferenceStore.Listener {
 		if (!prefs.hasPref(VIDEO_ENGINE) && isProviderAvailable(VLC_PROV_CLASS)) {
 			prefs.setVideoEnginePref(MEDIA_ENG_VLC);
 		}
+		// xFermaTube: video files are played by ExoPlayer, the only engine that shows the picture
+		// later by the car's delay (XfDelayedVideoRenderer). A choice the user made is kept.
+		if (!prefs.hasPref(VIDEO_ENGINE) && isProviderAvailable(EXO_PROV_CLASS)) {
+			prefs.setVideoEnginePref(MEDIA_ENG_EXO);
+		}
 
 		this.lib = lib;
 		mediaPlayer = new MediaPlayerEngineProvider();

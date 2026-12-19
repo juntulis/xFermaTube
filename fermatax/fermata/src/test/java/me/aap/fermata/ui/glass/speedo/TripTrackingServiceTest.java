@@ -43,7 +43,9 @@ public class TripTrackingServiceTest {
         Shadows.shadowOf((Application) context).grantPermissions(
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+                // A build with trip tracking keeps this one (TripModePolicy is OFF without it on Android 14+).
+                "android.permission.FOREGROUND_SERVICE_LOCATION"
         );
         TripTrackingService.init(context);
     }

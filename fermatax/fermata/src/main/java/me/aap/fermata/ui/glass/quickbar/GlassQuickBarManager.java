@@ -132,7 +132,9 @@ public class GlassQuickBarManager {
                     JSONObject obj = array.optJSONObject(i);
                     GlassQuickShortcut shortcut = (obj != null) ? GlassQuickShortcut.fromJson(obj) : null;
                     // Migrate away from old hardcoded fixed slots "ADDON_CATALOG" and "EXIT"
-                    if (shortcut != null && ("ADDON_CATALOG".equals(shortcut.getId()) || "EXIT".equals(shortcut.getId()))) {
+                    // "car_finder": Find Car is removed from the app (2026-12-12), a saved shortcut to it goes too.
+                    if (shortcut != null && ("ADDON_CATALOG".equals(shortcut.getId()) || "EXIT".equals(shortcut.getId())
+                            || "car_finder".equals(shortcut.getId()))) {
                         customSlots[i] = null;
                         needsMigration = true;
                     } else if (shortcut != null && ("addon".equals(shortcut.getType()) || shortcut.getId().startsWith("addon:"))) {
