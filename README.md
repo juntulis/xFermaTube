@@ -14,6 +14,22 @@
 
 > **1.3.0 is one app with two ways to reach the car screen.** **Android Auto** works as it did in 1.2.3 and now also plays your own video files. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. There is no separate alpha branch any more. [What each way has](#what-each-way-has) lists the differences.
 
+<p align="center">
+  <img src="screenshots/09-two-apps-mini-player.png" width="800" alt="Two phone apps side by side on the car screen with the mini player on top">
+</p>
+
+## Screenshots
+
+Taken on a PC head unit with a car-sized screen (Projection). The map shows a simulated drive.
+
+| | |
+|:-:|:-:|
+| <img src="screenshots/01-home.png" alt="Dashboard"><br>Dashboard | <img src="screenshots/02-home-continue.png" alt="Continue watching"><br>Continue watching |
+| <img src="screenshots/03-side-menu.png" alt="Side menu"><br>Side menu | <img src="screenshots/04-app-list.png" alt="Phone apps"><br>Phone apps |
+| <img src="screenshots/05-where-to-open.png" alt="Where to open"><br>Open left, right or whole screen | <img src="screenshots/06-split-navigation.png" alt="Split screen"><br>Two apps side by side |
+| <img src="screenshots/07-split-controls.png" alt="Pane controls"><br>Pane controls | <img src="screenshots/08-mini-player.png" alt="Mini player"><br>Mini player over navigation |
+| <img src="screenshots/10-two-apps-player.png" alt="Player beside an app"><br>Player beside an app | <img src="screenshots/11-player.png" alt="Player"><br>Player with synced sound |
+
 ## Why this exists
 
 I wanted to watch YouTube on the car screen while parked or charging. Every Android Auto video app I tried had the same problem: the sound came about 300 ms after the picture. Android Auto buffers audio on its way to the car, and the player on the phone doesn't know about it, so lips and voices never match. A few apps had an "audio delay" setting, but it didn't help with Android Auto, and they're closed source, so I couldn't fix them.
