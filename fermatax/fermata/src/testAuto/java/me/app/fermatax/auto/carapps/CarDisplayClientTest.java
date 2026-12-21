@@ -920,6 +920,20 @@ public class CarDisplayClientTest {
 	}
 
 	@Test
+	public void theCarGoneReachesTheServerAlsoAfterItWasLetGo() {
+		assertFalse("no server yet", client.closeWazeLater(60_000));
+		client.ensureRunning(context);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		client.onServerBinderReceived(server);
+
+		assertTrue(client.closeWazeLater(60_000));
+		client.release();
+		assertTrue("the car is back before a new session has its server", client.closeWazeLater(0));
+
+		assertEquals(List.of(60_000L, 0L), server.closeWazeMs);
+	}
+
+	@Test
 	public void releaseRestoresPanelPower() {
 		client.ensureRunning(context);
 		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
@@ -2738,6 +2752,7 @@ public class CarDisplayClientTest {
 		private final AtomicBoolean released;
 		private DeathRecipient deathRecipient;
 		int caps = 0x17;
+		final List<Long> closeWazeMs = new ArrayList<>();
 		final java.util.List<String> phoneLaunches = new java.util.ArrayList<>();
 		Boolean lastPanelPower;
 		boolean panelFails;
@@ -2864,6 +2879,7 @@ public class CarDisplayClientTest {
 		@Override public int secondTasksShown() { return 0; }
 		@Override public void releaseSecond() {}
 		@Override public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) { return 0; }
+		@Override public boolean closeWazeLater(long ms) { closeWazeMs.add(ms); return true; }
 
 		@Override
 		public void stopHiddenAssistant() {}

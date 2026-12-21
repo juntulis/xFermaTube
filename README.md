@@ -14,7 +14,7 @@
 
 > **One app, two ways to reach the car screen.** **Android Auto** plays YouTube, web video and your own video files with synced sound. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. [What each way has](#what-each-way-has) lists the differences.
 >
-> **New in 1.4.0 (Projection):** each phone app opens in its own place and width, the steering wheel buttons control the phone app that is playing, Gemini finds nearby places, and the phone's volume goes to the maximum in the car. See [What's new in 1.4.0](#whats-new-in-140).
+> **New in 1.4 (Projection):** each phone app opens in its own place and width, Gemini finds nearby places, and the phone's volume goes to the maximum in the car. 1.4.1 repairs the steering wheel buttons for the phone app that is playing, and more. See [What's new in 1.4.1](#whats-new-in-141).
 
 <p align="center">
   <img src="screenshots/01-home.png" width="800" alt="The dashboard on the car screen">
@@ -98,7 +98,7 @@ What you get on the car screen:
 | Floating mini player | no | yes |
 | Gemini by voice | no | yes |
 | Needs | Android Auto app, Unknown sources | Android Auto app off, a car certificate, the one-time car sound setup |
-| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car (what 1.4.0 changed: only in part, see below) |
+| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car (what 1.4.0 changed: only in part; what 1.4.1 changed: not yet, see below) |
 
 Projection needs a car certificate that can't be shipped with the app. Without one, use the Android Auto way.
 
@@ -110,12 +110,21 @@ If you want YouTube with your account, sign in on the phone. The car uses the sa
 
 Updates: the app checks GitHub once a day and offers new versions on the phone (never betas). Tapping **Update** installs it the same way as the install-record fix, so the car keeps showing it. You can turn the check off in Settings → Updates.
 
+## What's new in 1.4.1
+
+Projection only. Checked by unit tests, **not yet on a phone or in a car**.
+
+- **Steering wheel buttons for the playing phone app** (YouTube Music, for example): in 1.4.0 the part that looked for the playing app always failed, so Android picked the app, often the wrong one. The app now finds it by itself, through its notification access, and the car sound helper is the second way. Without either, Android picks the app, as before.
+- **Sound and picture after a reconnect**: when the car buffers another amount of sound than before, the delay follows within seconds (from the second connection on; differences under 60 ms are left to the microphone). The microphone alone took up to a minute.
+- **Wi-Fi picture**: a single stall shorter than a second no longer lowers the picture quality.
+- **Waze closes a minute after the drive**, as it was meant to; if the car comes back within that minute, it stays.
+
 ## What's new in 1.4.0
 
 Projection only. Before the release these were checked by unit tests only, not on a head unit. Since then, in one car: apps open in their places, but the steering wheel buttons did **not** reach the phone's player.
 
 - **Where apps open, one rule everywhere.** Each phone app has its own place and width, set in the car's Settings → Car screen → **App place and width**, or by a long press in the app list. A dragged divider is for now only. With the dashboard beside an app, a new app takes the dashboard's place; with two apps open, it replaces the one on its side. Home, or closing one of the two apps, brings the dashboard back (a playing video moves to the mini player). Phone opens on the left at 40 % by default.
-- **Steering wheel buttons for the playing phone app**, such as YouTube Music, not only xFermaTube's own player. Does not work reliably in 1.4.0: Android still picks the app that gets the button. A fix is being tested.
+- **Steering wheel buttons for the playing phone app**, such as YouTube Music, not only xFermaTube's own player. Not reliable in 1.4.0, see 1.4.1.
 - **Gemini finds nearby places**: "the nearest pharmacy" or "a charger nearby" makes Waze search around the car.
 - **Car volume** (Android 13 or newer): once the phone's media sound really goes to the car, its volume is raised to the maximum, so the car's knob alone sets the level. The phone's own speaker and headphones keep their volume.
 
@@ -140,7 +149,7 @@ Everything is asked on the phone, when the feature that needs it is set up. Sayi
 | Install apps | The install-record fix and updates reinstall the app's own APK. Nothing else is installed. | When you tap Fix or Update |
 | Bluetooth and Nearby devices | Wireless Projection: the car's Bluetooth starts the Wi-Fi connection | Only if you choose wireless |
 | Approximate location, all the time | Projection weather that follows the car (the car screen runs while the phone shows something else). Coordinates are rounded to about 1 km for the Open-Meteo forecast; the phone's own geocoder names the place. | Only if you choose "follow the car". **Use a city instead** needs no location at all. |
-| Notification access | Calls and messages on the dashboard (badges, Reply) | Guided setup, Projection only (optional) |
+| Notification access | Calls and messages on the dashboard (badges, Reply); finding the phone app that plays, for the steering wheel buttons | Guided setup, Projection only (optional) |
 | Display over other apps | The optional Samsung fix for a frozen car picture | Only if you turn that fix on |
 | Developer options, USB debugging, Wireless debugging | Car sound and Waze run through the phone's own debugging connection, no computer involved. The pairing also lets the app turn Wireless debugging on when it starts them after a restart. | Car sound and Waze setup |
 

@@ -22,6 +22,8 @@ import kotlin.math.roundToInt
  * stalled link every tick): it ends with the first clean tick. Counted per report, an 8 s stall alone took
  * 3.5 Mb/s to the floor, and the ceiling ended below the rate just applied, which blocked the way back up
  * for ten minutes (station 2026-12-10 and 12-11: 3500, 2450, 1715, 1500 kb/s and no step up).
+ *
+ * On Wi-Fi ([stepOnSingle]) a single stall counts by its length: see there.
  */
 class BitrateController(
     val start: Int,
@@ -35,11 +37,14 @@ class BitrateController(
     private val apply: (Int) -> Boolean = { true },
 ) {
     /**
-     * Step down already on the first congestion, by the smaller [DOWN_FIRST]. Wi-Fi (Taycan, 2026-12-10): single
-     * 2.5 s stalls came every minute or two, never two within [REPEAT_WINDOW_MS], so the rate stayed at the
-     * start and kept stalling.
+     * Wi-Fi: a single stall steps down too, by the smaller [DOWN_SINGLE], but only once it has lasted
+     * [SINGLE_STALL_MS]. Taycan, 2026-12-10: single 2.5 s stalls came every minute or two, never two within
+     * [REPEAT_WINDOW_MS], so the rate stayed at the start and kept stalling. Taycan, 2026-12-21: 30 stalls of
+     * 50 to 430 ms in half an hour, on a link of 180 Mb/s, at 8 Mb/s and at 3.2 alike: the rate is not their
+     * cause, and stepping down for each held the picture at the floor for most of the drive. A short single
+     * stall therefore changes nothing: neither the rate, nor the ceiling, nor the way back up.
      */
-    var stepOnFirst = false
+    var stepOnSingle = false
     /** The thermal status from which the rate is capped: [THERMAL_SEVERE], or [THERMAL_MODERATE] on Wi-Fi. */
     var hotStatus: Int = THERMAL_SEVERE
     @Volatile var current = start
@@ -58,28 +63,67 @@ class BitrateController(
     private var stallSinceMs = NEVER
     private var steppedInStall = false
 
-    /** The channel dropped its backlog (and asks for a key frame): call before requesting it. */
+    /**
+     * The channel dropped its backlog (and asks for a key frame): call before requesting it. Or the link stands
+     * still at a tick: [waitedMs] is then how long the oldest frame has waited for its ack.
+     */
     @Synchronized
-    fun onCongestion(nowMs: Long): Int? {
-        cleanSinceMs = nowMs
-        ceilingSinceMs = nowMs
+    fun onCongestion(nowMs: Long, waitedMs: Long = 0): Int? {
         if (stalled) {
+            if (stepOnSingle) {
+                val lasted = maxOf(waitedMs, nowMs - stallSinceMs) >= SINGLE_STALL_MS
+                return if (!steppedInStall && lasted) singleStall(nowMs) else null
+            }
+            blocked(nowMs)
             // A stall that lasts gets its one step, if its beginning gave none.
             if (steppedInStall || nowMs - stallSinceMs < LONG_STALL_MS) return null
             return stepDown(nowMs, DOWN)?.also { steppedInStall = true }
         }
         stalled = true
+        steppedInStall = false
         stallSinceMs = nowMs
         val repeated = nowMs - lastCongestionMs <= REPEAT_WINDOW_MS
         lastCongestionMs = nowMs
-        ceiling = minOf(ceiling, maxOf(floor, (current * CEILING).roundToInt()))
-        val wanted = repeated || stepOnFirst
-        val stepped = if (repeated) stepDown(nowMs, DOWN) else if (stepOnFirst) stepDown(nowMs, DOWN_FIRST) else null
+        if (stepOnSingle && !repeated) return if (waitedMs >= SINGLE_STALL_MS) singleStall(nowMs) else null
+        blocked(nowMs)
+        lowerCeiling()
+        val stepped = if (repeated) stepDown(nowMs, DOWN) else null
         // A step the cooldown refused came right after another: the ceiling stays at the rate just applied,
         // not a step under it, which only blocked the way back up.
-        if (wanted && stepped == null) ceiling = maxOf(ceiling, current)
+        if (repeated && stepped == null) ceiling = maxOf(ceiling, current)
         steppedInStall = stepped != null
         return stepped
+    }
+
+    /**
+     * The car takes frames again, [stalledMs] after the backlog was dropped: call before requesting the key
+     * frame. A stall that ended between two ticks is known to have been long only now; the next one is a stall of
+     * its own, also before the next tick.
+     */
+    @Synchronized
+    fun onStallOver(nowMs: Long, stalledMs: Long): Int? {
+        stalled = false
+        return if (stepOnSingle && !steppedInStall && stalledMs >= SINGLE_STALL_MS) singleStall(nowMs) else null
+    }
+
+    /** Wi-Fi: this single stall was long enough to count. */
+    private fun singleStall(nowMs: Long): Int? {
+        blocked(nowMs)
+        lowerCeiling()
+        val stepped = stepDown(nowMs, DOWN_SINGLE)
+        if (stepped == null) ceiling = maxOf(ceiling, current)
+        steppedInStall = true
+        return stepped
+    }
+
+    /** The link was not clean: the way back up starts anew. */
+    private fun blocked(nowMs: Long) {
+        cleanSinceMs = nowMs
+        ceilingSinceMs = nowMs
+    }
+
+    private fun lowerCeiling() {
+        ceiling = minOf(ceiling, maxOf(floor, (current * CEILING).roundToInt()))
     }
 
     /**
@@ -145,9 +189,11 @@ class BitrateController(
         const val RECOVER_AFTER_MS = 20_000L
         /** A stall reported for this long steps down once even if its first report did not. */
         const val LONG_STALL_MS = 4_000L
+        /** With [stepOnSingle], a single stall this long steps down (measured from the dropped backlog). */
+        const val SINGLE_STALL_MS = 1_000L
         const val DOWN = 0.7
-        /** The step for a first congestion with [stepOnFirst]: one stall says little about the rate. */
-        const val DOWN_FIRST = 0.85
+        /** The step for a single stall with [stepOnSingle]: one stall says little about the rate. */
+        const val DOWN_SINGLE = 0.85
         const val UP = 1.15
         /** The ceiling after a congestion: this share of the rate it happened at. */
         const val CEILING = 0.85

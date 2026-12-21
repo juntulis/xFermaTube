@@ -1850,6 +1850,26 @@
       pauseForManualSet();
       return applyDelay(ms);
     },
+    // Programa: naujame garso sraute automobilis laiko kitokį buferį nei tada, kai ši delsa rasta (XfReserveSync),
+    // garsas vėluoja ms daugiau. Delsa pakeičiama iškart, auto lieka įjungtas; ankstesni matavimai – su senu buferiu.
+    // next – nauja bendra delsa: paslėptas puslapis gali turėti seną, tad ne pastumiam, o imam ją. Tik svetainės
+    // sava (ranka nustatyta) delsa pastumiama, ir programai apie ją nepranešam: bendrą ji jau turi.
+    shift: function (ms, next) {
+      ms = Math.round(ms) || 0;
+      if (!ms) return delayMs;
+      stopRamp();
+      if (measQuiet && measCancel) measCancel();
+      recent = []; stableN = 0; missN = 0; tryN = 0; loose = true; lastOkMeas = null;
+      var own = WEB && siteMs != null;
+      applyDelay(own || next == null ? delayMs + ms : next);
+      if (own) {
+        siteMs = String(delayMs); localStorage.setItem(SITE_KEY, siteMs);
+        clearTimeout(stateTimer); stateTimer = 0;
+      }
+      logAuto('the car holds another reserve: ' + (ms > 0 ? '+' : '') + ms + ' → ' + delayMs);
+      autoSchedule(startDelay());
+      return delayMs;
+    },
     attach: function () {
       var v = activeVideo();
       if (!v) return;

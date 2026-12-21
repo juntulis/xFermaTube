@@ -1,8 +1,10 @@
 // Adapted from AARE's CarAudioOut (GPL-3): streams the phone's sound to one of the car's audio channels.
 package me.aap.fermata.projection.audio
 
+import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioStreamType
 import android.os.Process
 import android.os.SystemClock
+import me.aap.fermata.projection.CarSoundReserve
 import me.aap.fermata.projection.ProjLog as Log
 import net.prototux.aare.aap.channels.AudioChannel
 import kotlin.math.abs
@@ -41,6 +43,8 @@ class CarAudioOut(
     private val underflowBacklog = chunksFor(UNDERFLOW_BACKLOG_MS)
     private val reserve = CarReserve(chunksFor(RESERVE_MS), primeChunks, chunksFor(1000))
     private fun ms(chunks: Int) = Math.round(chunks * chunkMs)
+    /** The video's sound (not the voice assistant's channel, whose reserve is its own). */
+    private val onMedia = channel.streamType == AudioStreamType.AUDIO_STREAM_MEDIA
     @Volatile private var underflowUntil = 0L
     @Volatile private var playing = false
     @Volatile private var stoppedAtMs = 0L
@@ -152,6 +156,7 @@ class CarAudioOut(
                     // Silence ahead of the sound: the car's reserve is the same from the first second
                     // as after a stall, so the sound is always equally late (see CarReserve).
                     val ahead = reserve.startChunks(if (channel.inFlight < 0) 0 else channel.maxUnacked)
+                    if (onMedia) CarSoundReserve.tell(-1)
                     val firstTs = queued.first().second
                     for (i in ahead downTo 1) channel.sendPcm(ByteArray(10 + chunk), 10, chunk, firstTs - Math.round(i * chunkMs * 1000))
                     skip = 0
@@ -161,7 +166,10 @@ class CarAudioOut(
                 if (skip > 0) { skip--; continue }
                 val known = reserve.usual >= 0
                 val behind = reserve.onChunk(channel.inFlight.let { if (it < 0) it else it + queued.size })
-                if (!known && reserve.usual >= 0) Log.i(TAG, "the car holds ${ms(reserve.usual)} ms of sound unplayed")
+                if (!known && reserve.usual >= 0) {
+                    Log.i(TAG, "the car holds ${ms(reserve.usual)} ms of sound unplayed")
+                    if (onMedia) CarSoundReserve.tell(ms(reserve.usual).toInt())
+                }
                 if (behind > 0) {
                     skip = behind
                     Log.i(TAG, "the car fell behind: it holds ${ms(reserve.level)} ms of sound, usually ${ms(reserve.usual)}; ${ms(behind)} ms skipped")

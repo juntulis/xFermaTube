@@ -177,8 +177,13 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		this.info = info;
 		this.onExit = onExit;
 		Context app = context.getApplicationContext();
+		// (forgets the last session's reserve first: that one may have been another car's)
+		me.aap.fermata.xf.XfReserveSync rs = me.aap.fermata.xf.XfReserveSync.get(app);
+		rs.onReserve(-1);
 		// The sync delay is this car's own from here on (before any page loads and takes it).
 		XfSyncPrefs.setCar(app, info.getHeadUnitName());
+		// The delay follows the car's sound reserve, which a new stream may change.
+		me.aap.fermata.projection.CarSoundReserve.setListener(rs::onReserve);
 		// The sync measurement's microphone on a locked phone: through the shell server, when it is up.
 		me.aap.fermata.xf.XfCarMic.setSource(carMic = new me.aap.fermata.xf.XfCarMic.Source() {
 			@Override
@@ -325,7 +330,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				return true;
 			default:
 		}
-		if (isMediaKey(code) && mediaKeyToPhone(e)) return true;
+		if (me.app.fermatax.auto.carapps.MediaKeyTarget.isMediaKey(code) && mediaKeyToPhone(e)) return true;
 		View d = decorView();
 		if (d == null) return false;
 		boolean handled = d.dispatchKeyEvent(e);
@@ -336,27 +341,10 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		return true;
 	}
 
-	private static boolean isMediaKey(int code) {
-		switch (code) {
-			case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-			case KeyEvent.KEYCODE_MEDIA_PLAY:
-			case KeyEvent.KEYCODE_MEDIA_PAUSE:
-			case KeyEvent.KEYCODE_MEDIA_STOP:
-			case KeyEvent.KEYCODE_MEDIA_NEXT:
-			case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-			case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-			case KeyEvent.KEYCODE_MEDIA_REWIND:
-				return true;
-			default:
-				return false;
-		}
-	}
-
 	/** The wheel's media keys went to another phone app's player last (and stay there while ours is silent). */
 	private boolean mediaKeysToPhone;
-	/** The key held now (-1: none) and where its press went: its repeats and its release follow it. */
-	private int mediaKeyHeld = -1;
-	private boolean mediaKeyDownToPhone;
+	/** The media keys whose press went to the phone and that are not released yet: repeats and release follow. */
+	private final java.util.Set<Integer> mediaKeysDownToPhone = new java.util.HashSet<>();
 
 	/**
 	 * A media key while another phone app plays (YouTube Music on the side) and our player does not:
@@ -372,8 +360,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			boolean to;
 			if (!down || (e.getRepeatCount() > 0)) {
 				// A repeat or the release follows its own press; one without a press here stays with us.
-				to = (code == mediaKeyHeld) && mediaKeyDownToPhone;
-				if (!down && (code == mediaKeyHeld)) mediaKeyHeld = -1;
+				to = down ? mediaKeysDownToPhone.contains(code) : mediaKeysDownToPhone.remove(code);
 			} else {
 				if (ourPlayerPlays()) {
 					to = mediaKeysToPhone = false;
@@ -382,18 +369,12 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 					// Nothing plays anywhere and we have nothing to play: the phone's last player may resume.
 					if (!to) to = !ourPlayerHasMedia();
 				}
-				mediaKeyHeld = code;
-				mediaKeyDownToPhone = to;
+				if (to) mediaKeysDownToPhone.add(code);
+				else mediaKeysDownToPhone.remove(code);
 			}
 			if (!to) return false;
-			// Straight to the app that plays (Android's own pick was not always it: YouTube Music got nothing until
-			// its player was touched, 2026-12-20); without the server or such a player, as before.
-			boolean direct = me.app.fermatax.auto.carapps.CarDisplayClient.get().mediaKeyToPlaying(e);
-			if (!direct) am.dispatchMediaKeyEvent(e);
-			if (down && (e.getRepeatCount() == 0)) {
-				me.aap.fermata.xf.XfLog.i(TAG, "media key " + code + ": to the phone's player"
-						+ (direct ? " (the one playing)" : " (Android's pick)"));
-			}
+			String how = phoneKeys(am).send(e);
+			if (how != null) me.aap.fermata.xf.XfLog.i(TAG, "media key " + code + ": to the phone's player (" + how + ")");
 			return true;
 		} catch (RuntimeException ex) {
 			Log.w(TAG, "media key to the phone failed", ex);
@@ -423,6 +404,14 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	}
 
 	@Nullable
+	private me.app.fermatax.auto.carapps.PhoneMediaKeys phoneKeys;
+
+	private me.app.fermatax.auto.carapps.PhoneMediaKeys phoneKeys(android.media.AudioManager am) {
+		if (phoneKeys == null) phoneKeys = new me.app.fermatax.auto.carapps.PhoneMediaKeys(FermataApplication.get(), am);
+		return phoneKeys;
+	}
+
+	@Nullable
 	private android.media.AudioManager phoneAudio() {
 		MainCarActivity a = activity;
 		if (a == null) return null;
@@ -437,10 +426,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		try {
 			android.media.AudioManager am = phoneAudio();
 			if ((am == null) || ourPlayerPlays() || !am.isMusicActive()) return;
-			long now = android.os.SystemClock.uptimeMillis();
-			am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
-			am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
-			me.aap.fermata.xf.XfLog.i(TAG, "the car is gone: the phone's player paused");
+			String how = phoneKeys(am).click(KeyEvent.KEYCODE_MEDIA_PAUSE);
+			me.aap.fermata.xf.XfLog.i(TAG, "the car is gone: the phone's player paused (" + how + ")");
 		} catch (RuntimeException ex) {
 			Log.w(TAG, "pausing the phone's player failed", ex);
 		}

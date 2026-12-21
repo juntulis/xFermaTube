@@ -4,6 +4,7 @@ import me.aap.fermata.projection.video.BitrateController.Companion.CEILING_RELAX
 import me.aap.fermata.projection.video.BitrateController.Companion.DOWN_COOLDOWN_MS
 import me.aap.fermata.projection.video.BitrateController.Companion.RECOVER_AFTER_MS
 import me.aap.fermata.projection.video.BitrateController.Companion.REPEAT_WINDOW_MS
+import me.aap.fermata.projection.video.BitrateController.Companion.SINGLE_STALL_MS
 import me.aap.fermata.projection.video.BitrateController.Companion.SLOW_TICKS
 import me.aap.fermata.projection.video.BitrateController.Companion.TICK_MS
 import org.junit.Assert.assertEquals
@@ -24,16 +25,86 @@ class BitrateControllerTest {
     }
 
     @Test
-    fun onWifiTheFirstCongestionStepsDown() {
-        val c = BitrateController(3_500_000, 0).apply { stepOnFirst = true }
+    fun onWifiASingleStallStepsDownOnlyOnceItLasted() {
+        // Known at a tick while it lasts.
+        val c = BitrateController(3_500_000, 0).apply { stepOnSingle = true }
+        assertNull(c.onCongestion(60_000))
+        assertNull(c.onCongestion(60_000 + SINGLE_STALL_MS - 1))
         // A small step: one stall says little about the rate.
-        assertEquals(2_975_000, c.onCongestion(60_000))
+        assertEquals(2_975_000, c.onCongestion(60_000 + SINGLE_STALL_MS))
+        // Its end adds nothing.
+        assertNull(c.onStallOver(62_500, 2_500))
+        // Known only at its end (no tick fell into it).
+        val d = BitrateController(3_500_000, 0).apply { stepOnSingle = true }
+        assertNull(d.onCongestion(60_000))
+        assertEquals(2_975_000, d.onStallOver(61_400, 1_400))
+        // No backlog was dropped (few frames), but a tick found the link standing still.
+        val e = BitrateController(3_500_000, 0).apply { stepOnSingle = true }
+        assertEquals(2_975_000, e.onCongestion(60_000, 1_200))
+    }
+
+    /** The drive of 2026-12-21: stalls of 50 to 430 ms, mostly 13 to 60 s apart, took 8 Mb/s to the floor. */
+    @Test
+    fun onWifiShortSingleStallsChangeNothing() {
+        val c = BitrateController(start, 0, BitrateController.wifiFloorFor(start)).apply { stepOnSingle = true }
+        val stalls = listOf(0 to 117, 81 to 133, 189 to 88, 216 to 60, 229 to 169, 243 to 54, 277 to 90, 307 to 51,
+            371 to 100, 430 to 131, 529 to 193, 617 to 160, 664 to 263, 813 to 341, 916 to 121, 1172 to 98, 1421 to 141)
+        var t = 0L
+        for ((sec, ms) in stalls) {
+            val at = 10_000L + sec * 1_000L + 700
+            while (t + TICK_MS < at) { t += TICK_MS; assertNull(c.onTick(t, false)) }
+            assertNull(c.onCongestion(at))
+            assertNull(c.onStallOver(at + ms, ms.toLong()))
+        }
+        assertEquals(start, c.current)
+    }
+
+    @Test
+    fun shortStallsDoNotHoldUpTheWayBack() {
+        val c = BitrateController(start, 0).apply { stepOnSingle = true }
+        assertNull(c.onCongestion(1_000))
+        assertEquals(6_800_000, c.onStallOver(3_500, 2_500))
+        var t = 3_500L
+        // A short stall every 30 s: the ceiling still relaxes and the rate comes back.
+        repeat(120) {
+            t += TICK_MS
+            c.onTick(t, false)
+            if (it % 15 == 14) { assertNull(c.onCongestion(t + 500)); assertNull(c.onStallOver(t + 700, 200)) }
+        }
+        assertEquals(start, c.current)
+    }
+
+    @Test
+    fun onWifiTwoStallsCloseTogetherStepDown() {
+        val c = BitrateController(start, 0).apply { stepOnSingle = true }
+        assertNull(c.onCongestion(60_000))
+        assertNull(c.onStallOver(60_400, 400))
+        c.onTick(61_000, false)
+        assertEquals(5_600_000, c.onCongestion(63_000))
+        assertNull(c.onStallOver(63_300, 300))
+    }
+
+    @Test
+    fun onWifiTheNextStallIsItsOwnEvenBeforeATick() {
+        // Two short ones 1.2 s apart, no tick between: close together, not one long stall.
+        val c = BitrateController(start, 0).apply { stepOnSingle = true }
+        assertNull(c.onCongestion(60_000))
+        assertNull(c.onStallOver(60_100, 100))
+        assertEquals(5_600_000, c.onCongestion(61_300))
+        assertNull(c.onStallOver(61_400, 100))
+        // Far apart: neither changes anything.
+        val d = BitrateController(start, 0).apply { stepOnSingle = true }
+        assertNull(d.onCongestion(60_000))
+        assertNull(d.onStallOver(60_100, 100))
+        assertNull(d.onCongestion(73_000))
+        assertNull(d.onStallOver(73_100, 100))
+        assertEquals(start, d.current)
     }
 
     @Test
     fun oneStallIsOneCongestionHoweverOftenReported() {
-        val c = BitrateController(3_500_000, 0).apply { stepOnFirst = true }
-        assertEquals(2_975_000, c.onCongestion(60_000))
+        val c = BitrateController(3_500_000, 0).apply { stepOnSingle = true }
+        assertEquals(2_975_000, c.onCongestion(60_000, 1_000))
         assertEquals(2_500_000, BitrateController.wifiFloorFor(3_500_000))
         assertEquals(2_000_000, BitrateController.wifiFloorFor(2_000_000))
         // The full rate (1080p, as on a cable): the floor is its 40 %.
@@ -50,7 +121,7 @@ class BitrateControllerTest {
 
     @Test
     fun stallsSecondsApartStepDownToTheFloor() {
-        val c = BitrateController(3_500_000, 0).apply { stepOnFirst = true }
+        val c = BitrateController(3_500_000, 0).apply { stepOnSingle = true }
         var t = 0L
         // No clean stretch long enough to recover in between.
         repeat(10) { t += 10_000; c.onCongestion(t); c.onTick(t + TICK_MS, false) }
@@ -58,7 +129,7 @@ class BitrateControllerTest {
     }
 
     @Test
-    fun aLongStallStepsOnceWithoutStepOnFirst() {
+    fun aLongStallStepsOnceWithoutStepOnSingle() {
         val c = BitrateController(start, 0)
         assertNull(c.onCongestion(0))
         assertNull(c.onCongestion(2_000))

@@ -27,7 +27,10 @@ public final class XfSyncPrefs {
 	public static final int MAX_MS = 3000;
 	/** Projection only: the sound can wait this long (a negative delay). */
 	public static final int PROJ_MIN_MS = -XfSoundDelay.MAX_MS;
+	/** Prefix, projection only: the car's sound reserve in ms the saved delay belongs to (XfReserveSync). */
+	static final String RESERVE = "b_";
 	private static final CopyOnWriteArraySet<IntConsumer> listeners = new CopyOnWriteArraySet<>();
+	private static final CopyOnWriteArraySet<IntConsumer> shiftListeners = new CopyOnWriteArraySet<>();
 	private static Handler main;
 
 	private XfSyncPrefs() {
@@ -124,6 +127,29 @@ public final class XfSyncPrefs {
 		XfSoundDelay.set(c, Math.max(0, -next));
 		if (next != now) notifyProjection(next);
 		return next;
+	}
+
+	/**
+	 * The projection's sound became later (or earlier) by deltaMs, known without measuring (XfReserveSync): the saved
+	 * delay moves by it, with reserveMs as the car's reserve it belongs to now. Unlike {@link #adjustProjectionDelay} the
+	 * pages take it as a shift: the microphone's auto mode stays on. Main thread. Returns the new delay.
+	 */
+	static int shiftProjectionDelay(Context c, int deltaMs, int reserveMs) {
+		int now = projectionDelayMs(c);
+		int next = clampProjection((long) now + deltaMs);
+		prefs(c).edit().putInt(prefName(c, "d_", PROJ), next).putInt(prefName(c, RESERVE, PROJ), reserveMs).apply();
+		XfSoundDelay.set(c, Math.max(0, -next));
+		if (next != now) for (IntConsumer l : shiftListeners) l.accept(next - now);
+		return next;
+	}
+
+	/** Called on the main thread with the change in ms after {@link #shiftProjectionDelay}. */
+	public static void addShiftListener(IntConsumer l) {
+		if (l != null) shiftListeners.add(l);
+	}
+
+	public static void removeShiftListener(IntConsumer l) {
+		shiftListeners.remove(l);
 	}
 
 	static int clampProjection(long ms) {

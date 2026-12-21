@@ -33,6 +33,7 @@ import me.app.fermatax.auto.carapps.IAssistantAppListener;
 import me.app.fermatax.auto.carapps.ICarDisplayServer;
 import me.app.fermatax.auto.carapps.INavRedirectListener;
 import me.app.fermatax.auto.carapps.IdleExitPolicy;
+import me.app.fermatax.auto.carapps.MediaKeyTarget;
 import me.app.fermatax.auto.carapps.VirtualDisplayFlags;
 
 /**
@@ -107,6 +108,7 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 			return -1;
 		}
 		cancelIdleExit();
+		keepWaze();
 
 		if (virtualDisplay != null && virtualDisplay.getDisplay() != null && virtualDisplay.getDisplay().isValid()) {
 			setSurfaceInternal(s, w, h, dpi);
@@ -923,7 +925,45 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 
 	@Override
 	public boolean stopWaze() {
+		return CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid) && forceStopWaze();
+	}
+
+	private static final long WAZE_CLOSE_MAX_MS = 5 * 60_000;
+	private final Object wazeCloseLock = new Object();
+	/** Null until asked for. */
+	@Nullable
+	private DelayedClose wazeClose;
+
+	@Override
+	public boolean closeWazeLater(long ms) {
 		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return false;
+		if (ms <= 0) {
+			keepWaze();
+			return true;
+		}
+		DelayedClose c;
+		synchronized (wazeCloseLock) {
+			if (wazeClose == null) {
+				Looper l = Looper.getMainLooper();
+				if (l == null) return false;
+				wazeClose = new DelayedClose(new Handler(l), r -> new Thread(r, "xf-waze-close").start(),
+						() -> displayId >= 0, this::forceStopWaze);
+			}
+			c = wazeClose;
+		}
+		return c.in(Math.min(ms, WAZE_CLOSE_MAX_MS));
+	}
+
+	/** The car is back (its display or its sound starts): Waze stays. */
+	private void keepWaze() {
+		DelayedClose c;
+		synchronized (wazeCloseLock) {
+			c = wazeClose;
+		}
+		if (c != null) c.cancel();
+	}
+
+	private boolean forceStopWaze() {
 		try {
 			Process p = Runtime.getRuntime().exec(new String[]{"am", "force-stop", IntentPolicy.WAZE_PACKAGE});
 			boolean ok = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0;
@@ -1239,6 +1279,7 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		long id = Binder.clearCallingIdentity();
 		try {
 			ParcelFileDescriptor pfd = audio.start(sampleRate, channels);
+			keepWaze();
 			if (pfd != null) maxCarMediaVolume();
 			return pfd;
 		} finally {
@@ -1312,89 +1353,20 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		}
 	}
 
-	/** The player a media key's press went to and that key: its repeats and its release follow it. */
-	private final Object mediaKeyLock = new Object();
-	@Nullable
-	private android.media.session.MediaController mediaKeyTarget;
-	private int mediaKeyTargetCode = -1;
+	private final MediaKeyTarget mediaKeys = new MediaKeyTarget();
 
-	/**
-	 * Android gives a media key to the app it thinks played last, which was not always the one playing (the owner
-	 * 2026-12-20: the wheel did nothing to YouTube Music until its player on the phone was touched). Here it goes to
-	 * that app's session itself. The shell may list the sessions (MEDIA_CONTENT_CONTROL); refused or failed, the app
-	 * sends the key the usual way. Never logs which app played.
-	 */
+	/** See MediaKeyTarget. The shell may list the sessions (MEDIA_CONTENT_CONTROL). Never logs which app played. */
 	@Override
 	public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) {
-		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return -2;
-		if (!isMediaKey(keyCode) || ((action != KeyEvent.ACTION_DOWN) && (action != KeyEvent.ACTION_UP))) return -2;
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return MediaKeyTarget.REFUSED;
+		if (!MediaKeyTarget.isMediaKey(keyCode) || ((action != KeyEvent.ACTION_DOWN) && (action != KeyEvent.ACTION_UP)))
+			return MediaKeyTarget.REFUSED;
 		long id = Binder.clearCallingIdentity();
 		try {
-			synchronized (mediaKeyLock) {
-				android.media.session.MediaController to;
-				if ((action == KeyEvent.ACTION_DOWN) && (repeat == 0)) {
-					to = mediaKeyTarget = otherAppsPlayer();
-					mediaKeyTargetCode = (to == null) ? -1 : keyCode;
-				} else {
-					to = (keyCode == mediaKeyTargetCode) ? mediaKeyTarget : null;
-					if ((action == KeyEvent.ACTION_UP) && (keyCode == mediaKeyTargetCode)) {
-						mediaKeyTarget = null;
-						mediaKeyTargetCode = -1;
-					}
-				}
-				if (to == null) return 0;
-				KeyEvent e = new KeyEvent(downTime, eventTime, action, keyCode, repeat);
-				return to.dispatchMediaButtonEvent(e) ? 1 : -1;
-			}
-		} catch (Throwable e) {
-			android.util.Log.w("CarDisplayServer", "media key to the playing app failed: " + e.getClass().getSimpleName());
-			return -1;
+			return mediaKeys.send(Hidden::mediaPlayers, appPackage, new KeyEvent(downTime, eventTime, action, keyCode, repeat));
 		} finally {
 			Binder.restoreCallingIdentity(id);
 		}
-	}
-
-	private static boolean isMediaKey(int code) {
-		switch (code) {
-			case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-			case KeyEvent.KEYCODE_MEDIA_PLAY:
-			case KeyEvent.KEYCODE_MEDIA_PAUSE:
-			case KeyEvent.KEYCODE_MEDIA_STOP:
-			case KeyEvent.KEYCODE_MEDIA_NEXT:
-			case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-			case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-			case KeyEvent.KEYCODE_MEDIA_REWIND:
-				return true;
-			default:
-				return false;
-		}
-	}
-
-	/** Another app's player that plays now, else the one paused last (the list comes most recent first); null if none. */
-	@Nullable
-	private android.media.session.MediaController otherAppsPlayer() {
-		Context sys = Hidden.getSystemContext();
-		if (sys == null) return null;
-		android.media.session.MediaSessionManager m = sys.getSystemService(android.media.session.MediaSessionManager.class);
-		if (m == null) return null;
-		android.media.session.MediaController paused = null;
-		for (android.media.session.MediaController c : m.getActiveSessions(null)) {
-			if (appPackage.equals(c.getPackageName())) continue;
-			android.media.session.PlaybackState s = c.getPlaybackState();
-			int st = (s == null) ? android.media.session.PlaybackState.STATE_NONE : s.getState();
-			switch (st) {
-				case android.media.session.PlaybackState.STATE_PLAYING:
-				case android.media.session.PlaybackState.STATE_BUFFERING:
-				case android.media.session.PlaybackState.STATE_FAST_FORWARDING:
-				case android.media.session.PlaybackState.STATE_REWINDING:
-					return c;
-				case android.media.session.PlaybackState.STATE_PAUSED:
-					if (paused == null) paused = c;
-					break;
-				default:
-			}
-		}
-		return paused;
 	}
 
 	@Override

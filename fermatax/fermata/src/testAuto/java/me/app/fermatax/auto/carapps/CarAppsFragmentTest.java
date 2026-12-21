@@ -1087,6 +1087,7 @@ public class CarAppsFragmentTest {
 		@Override public int secondTasksShown() { return 0; }
 		@Override public void releaseSecond() {}
 		@Override public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) { return 0; }
+		@Override public boolean closeWazeLater(long ms) { return false; }
 
 		@Override
 		public void stopHiddenAssistant() {}

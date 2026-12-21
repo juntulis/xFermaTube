@@ -3,10 +3,13 @@ package me.app.fermatax.auto.carapps.server;
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.TaskInfo;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Looper;
@@ -25,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import me.app.fermatax.auto.carapps.ICarDisplayServer;
+import me.app.fermatax.auto.carapps.MediaKeyTarget;
 import me.app.fermatax.auto.carapps.PanelPowerPolicy;
 
 /**
@@ -101,6 +105,32 @@ public final class Hidden {
 			};
 		} catch (Throwable t) {
 			systemContext = null;
+		}
+	}
+
+	/**
+	 * The phone's players, the most recent first. Straight from the session service: MediaSessionManager does not work
+	 * in this process (its MediaFrameworkPlatformInitializer is set up only in ActivityThread.main(), which an
+	 * app_process server never runs: a NullPointerException every time, found 2026-12-21).
+	 */
+	static List<MediaKeyTarget.Player> mediaPlayers() throws Exception {
+		Context ctx = systemContext;
+		if (ctx == null) throw new IllegalStateException("no system context");
+		try {
+			IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
+					.getMethod("getService", String.class).invoke(null, "media_session");
+			Object service = Class.forName("android.media.session.ISessionManager$Stub")
+					.getMethod("asInterface", IBinder.class).invoke(null, b);
+			List<?> tokens = (List<?>) Class.forName("android.media.session.ISessionManager")
+					.getMethod("getSessions", ComponentName.class, int.class)
+					.invoke(service, null, Process.myUid() / 100_000);
+			List<MediaController> l = new ArrayList<>();
+			if (tokens != null) for (Object t : tokens) l.add(new MediaController(ctx, (MediaSession.Token) t));
+			return MediaKeyTarget.players(l);
+		} catch (Exception e) {
+			Throwable cause = (e.getCause() == null) ? e : e.getCause();
+			Log.w(TAG, "the players are not listed: " + cause.getClass().getSimpleName());
+			throw e;
 		}
 	}
 

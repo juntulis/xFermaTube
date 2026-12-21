@@ -118,7 +118,12 @@ interface ICarDisplayServer {
     /**
      * A media key (the car's wheel) straight to another app's player: the one that plays now, else the one paused
      * last; its repeats and release follow the press. 1 sent, 0 no such player (or an older server), negative failed
-     * or refused. Our own app's sessions are never the target.
+     * or refused (see MediaKeyTarget). Our own app's sessions are never the target.
      */
     int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime);
+    /**
+     * The car went: stopWaze after ms (at most 5 min), by the server itself, as the app lets go of it long before
+     * that. 0 or less takes it back; so does the car's sound or display starting again. True if it was taken.
+     */
+    boolean closeWazeLater(long ms);
 }

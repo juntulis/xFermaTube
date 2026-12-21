@@ -437,6 +437,23 @@ public final class XfWebSync {
 		if (listening) return;
 		listening = true;
 		me.aap.fermata.xf.XfSyncPrefs.addProjectionListener(XfWebSync::projectionDelayChanged);
+		me.aap.fermata.xf.XfSyncPrefs.addShiftListener(XfWebSync::projectionDelayShifted);
+	}
+
+	/**
+	 * The car's sound became later by ms (XfReserveSync): every car page takes the new delay (a site's own delay moves
+	 * by ms), auto stays on.
+	 */
+	private static void projectionDelayShifted(int ms) {
+		for (FermataWebView v : new java.util.ArrayList<>(views.keySet())) {
+			if ((v == null) || !onCar(v)) continue;
+			try {
+				v.evaluateJavascript("(function(){var x=window.__xfDelay;if(window.__xfConn==='" + PROJ +
+						"'&&x&&x.shift)x.shift(" + ms + "," + me.aap.fermata.xf.XfSyncPrefs.projectionDelayMs(v.getContext()) + ");})()", null);
+			} catch (RuntimeException ex) {
+				Log.d(ex, "xF projection delay shift");
+			}
+		}
 	}
 
 	private static void projectionDelayChanged(int ms) {

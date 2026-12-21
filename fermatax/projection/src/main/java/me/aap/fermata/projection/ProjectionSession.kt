@@ -505,6 +505,8 @@ class ProjectionSession(
         }
 
         override fun onVideoResumed(stalledMs: Long, dropped: Long, keyFrameNeeded: Boolean) {
+            // A long stall lowers the rate first, so the key frame is smaller too.
+            rate?.onStallOver(SystemClock.elapsedRealtime(), stalledMs)?.let { logBitrate(it, "stalled $stalledMs ms") }
             // The one key frame of this stall, now that the car takes frames again.
             if (keyFrameNeeded) { encoder?.requestKeyFrame(); display?.invalidate() }
             val report = video?.report()
@@ -606,7 +608,7 @@ class ProjectionSession(
         // battery), and 60 % of the rate is a poorer picture for no measured gain.
         val floor = if (wireless) BitrateController.wifiFloorFor(start) else BitrateController.floorFor(start)
         rate = BitrateController(start, SystemClock.elapsedRealtime(), floor, enc::setBitrate).apply {
-            stepOnFirst = wireless
+            stepOnSingle = wireless
         }
         watchThermal()
 
@@ -659,7 +661,7 @@ class ProjectionSession(
                 // (Taycan 2026-12-10: 2.5 s freezes, no "slow link" ever logged, the rate never stepped down).
                 val waited = if (ch.ackless) 0L else ch.oldestUnackedMs
                 if (waited >= STALL_CONGESTION_MS) {
-                    rate?.onCongestion(now)?.let { logBitrate(it, "link stalled $waited ms") }
+                    rate?.onCongestion(now, waited)?.let { logBitrate(it, "link stalled $waited ms") }
                 } else {
                     val slow = waited > BitrateController.SLOW_ACK_MS
                     rate?.onTick(now, slow)?.let { logBitrate(it, if (slow) "slow link" else "link clean") }

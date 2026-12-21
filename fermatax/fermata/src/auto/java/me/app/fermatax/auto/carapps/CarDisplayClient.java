@@ -649,6 +649,7 @@ public class CarDisplayClient {
 		this.serverBinder = binder;
 		this.serverUid = serverUid;
 		this.idleBinder = null;
+		this.released = null;
 		this.serverEpoch++;
 		if (restorePanelOnReconnect) {
 			try {
@@ -1287,28 +1288,36 @@ public class CarDisplayClient {
 	}
 
 	/**
-	 * A media key straight to the phone app that plays now (else the one paused last), not to whichever Android picks:
-	 * true if sent; false without a server, without such a player, or with an older server (then send it as usual).
+	 * A media key through the server straight to the phone app that plays now (else the one paused last), not to
+	 * whichever Android picks: one of {@link MediaKeyTarget}'s codes.
 	 */
-	public boolean mediaKeyToPlaying(android.view.KeyEvent e) {
+	int mediaKeyToPlaying(android.view.KeyEvent e) {
 		ICarDisplayServer srv = this.server;
-		if (srv == null) return false;
+		if (srv == null) return MediaKeyTarget.NO_SERVER;
 		try {
 			return srv.mediaKeyToPlaying(e.getKeyCode(), e.getAction(), e.getRepeatCount(), e.getDownTime(),
-					e.getEventTime()) == 1;
+					e.getEventTime());
 		} catch (RemoteException | RuntimeException ex) {
-			return false;
+			return MediaKeyTarget.FAILED;
 		}
 	}
 
-	/** Closes Waze through the server (the car is gone); false without a server. Call off the UI thread. */
-	public boolean stopWaze() {
+	/** The server {@link #release()} let go of last: it lives on for a while (IdleExitPolicy). */
+	@Nullable
+	private volatile ICarDisplayServer released;
+
+	/**
+	 * The car went: the server closes Waze after ms by itself; 0: the car is back, it does not. Also through a server
+	 * already let go of. False without one. Call off the UI thread.
+	 */
+	boolean closeWazeLater(long ms) {
 		ICarDisplayServer srv = this.server;
+		if (srv == null) srv = released;
 		if (srv == null) return false;
 		try {
-			return srv.stopWaze();
+			return srv.closeWazeLater(ms);
 		} catch (RemoteException | RuntimeException e) {
-			recordCallFailure("stop_waze", e);
+			Log.w("CarDisplayServer.closeWazeLater failed: ", e.getClass().getSimpleName());
 			return false;
 		}
 	}
@@ -1837,7 +1846,10 @@ public class CarDisplayClient {
 			PhoneDimActivity.dismiss();
 		}
 		ICarDisplayServer srv = this.server;
-		if (srv != null) idleBinder = serverBinder; // unlinked: its death later is no failure of a session
+		if (srv != null) {
+			idleBinder = serverBinder; // unlinked: its death later is no failure of a session
+			released = srv;
+		}
 		this.server = null;
 		this.serverBinder = null;
 		if (srv != null) {
@@ -1909,6 +1921,7 @@ public class CarDisplayClient {
 		this.server = null;
 		this.serverBinder = null;
 		this.idleBinder = null;
+		this.released = null;
 		this.serverUid = -1;
 		mainHandler.removeCallbacks(serverPingTimeout);
 		this.askingRunningServer = false;
