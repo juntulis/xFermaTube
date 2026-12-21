@@ -98,7 +98,7 @@ What you get on the car screen:
 | Floating mini player | no | yes |
 | Gemini by voice | no | yes |
 | Needs | Android Auto app, Unknown sources | Android Auto app off, a car certificate, the one-time car sound setup |
-| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car (what 1.4.0 changed: only on a desk test rig so far) |
+| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car (what 1.4.0 changed: only in part, see below) |
 
 Projection needs a car certificate that can't be shipped with the app. Without one, use the Android Auto way.
 
@@ -112,10 +112,10 @@ Updates: the app checks GitHub once a day and offers new versions on the phone (
 
 ## What's new in 1.4.0
 
-Projection only. These were tried on a desk test rig, not yet in a car.
+Projection only. Before the release these were checked by unit tests only, not on a head unit. Since then, in one car: apps open in their places, but the steering wheel buttons did **not** reach the phone's player.
 
 - **Where apps open, one rule everywhere.** Each phone app has its own place and width, set in the car's Settings → Car screen → **App place and width**, or by a long press in the app list. A dragged divider is for now only. With the dashboard beside an app, a new app takes the dashboard's place; with two apps open, it replaces the one on its side. Home, or closing one of the two apps, brings the dashboard back (a playing video moves to the mini player). Phone opens on the left at 40 % by default.
-- **Steering wheel buttons reach the playing phone app**, such as YouTube Music, not only xFermaTube's own player.
+- **Steering wheel buttons for the playing phone app**, such as YouTube Music, not only xFermaTube's own player. Does not work reliably in 1.4.0: Android still picks the app that gets the button. A fix is being tested.
 - **Gemini finds nearby places**: "the nearest pharmacy" or "a charger nearby" makes Waze search around the car.
 - **Car volume** (Android 13 or newer): once the phone's media sound really goes to the car, its volume is raised to the maximum, so the car's knob alone sets the level. The phone's own speaker and headphones keep their volume.
 
