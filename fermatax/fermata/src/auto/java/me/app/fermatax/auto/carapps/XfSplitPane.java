@@ -1210,7 +1210,7 @@ public final class XfSplitPane extends FrameLayout implements SurfaceHolder.Call
 		appLaunched = false;
 		relaunchOnShow = true;
 		XfLog.i(TAG, byBack ? "side app closed by Back: split closed" : "side app closed by itself: split closed");
-		if (h.isSplitOpen()) h.closeSplit();
+		if (h.isSplitOpen()) h.sideAppClosed();
 	}
 
 	/** Shown again after its app left: started again, as the side should show it. */

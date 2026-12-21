@@ -464,6 +464,14 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		}
 		row(body, "Dashboard apps", names.isEmpty() ? "None" : String.join(", ", names),
 				big("Edit ›", () -> open(this::dashboardAppsPage)));
+		List<String> placed = new ArrayList<>();
+		for (String pkg : placedApps()) {
+			App a = installed(c, pkg);
+			if (a != null) placed.add(a.label + " " + placeText(pkg));
+		}
+		row(body, "App place and width", (placed.isEmpty() ? "None set" : String.join(", ", placed))
+						+ ". Each app opens on its own side and width; another app takes the dashboard's place beside it",
+				big("Edit ›", () -> open(this::appPlacesPage)));
 		// The projection reads it when a car connects (ProjectionPrefs); a synced video is still drawn at 30.
 		choices(body, "Frames per second", "60 is smoother and needs a car that supports it; 30 uses less battery. A synced video is drawn at 30 either way. "
 						+ "Applies from the next connection",
@@ -666,6 +674,117 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		body.addView(add, WRAP, dp(c, 52));
 	}
 
+	/** The apps with a place of their own: the phone app first (it has one until reset), then the others by name. */
+	private List<String> placedApps() {
+		List<String> pkgs = new ArrayList<>();
+		for (String k : prefs.getAll().keySet()) {
+			if (!k.startsWith(XfProjHost.PREF_APP_PLACE)) continue;
+			String pkg = k.substring(XfProjHost.PREF_APP_PLACE.length());
+			// The app list's own YouTube and Web keys move our side: set there, not here.
+			if (!pkg.isEmpty() && !pkg.startsWith("xf:") && !host.appPlace(pkg).isEmpty()) pkgs.add(pkg);
+		}
+		Context c = getContext();
+		pkgs.sort((x, y) -> String.valueOf(label(c, x)).compareToIgnoreCase(String.valueOf(label(c, y))));
+		String dialer = host.dialerApp();
+		if (dialer != null) {
+			pkgs.remove(dialer);
+			pkgs.add(0, dialer);
+		}
+		return pkgs;
+	}
+
+	private static CharSequence label(Context c, String pkg) {
+		App a = installed(c, pkg);
+		return (a == null) ? pkg : a.label;
+	}
+
+	/** "left, 40 %", "right", "whole screen". */
+	private String placeText(String pkg) {
+		String at = host.appPlace(pkg);
+		if ("f".equals(at)) return "whole screen";
+		int share = Math.round(host.appShare(pkg) * 100);
+		return ("l".equals(at) ? "left" : "right") + ((share > 0) ? ", " + share + " %" : "");
+	}
+
+	/** Car screen → App place and width: each app's side (or the whole screen) and width; Add app, × to forget. */
+	private void appPlacesPage() {
+		Context c = getContext();
+		LinearLayout body = page("App place and width");
+		TextView note = text(c, "Opened from the menu, the app list, the dashboard or the wheel's keys, an app goes to its own side "
+				+ "with its own width. With an app beside the dashboard, the next one takes the dashboard's place. Apps not listed "
+				+ "open beside what is there", 13.5f, SUB);
+		note.setPadding(0, 0, 0, dp(c, 12));
+		body.addView(note, FULL, WRAP);
+		List<String> pkgs = placedApps();
+		for (String pkg : pkgs) {
+			App a = installed(c, pkg);
+			if (a != null) placeRow(body, pkg, a);
+		}
+		TextView add = big("Add app", () -> chooseApp("Add an app", new HashSet<>(pkgs), pkg -> save(prefs.edit()
+				.putString(XfProjHost.PREF_APP_PLACE + pkg, "r").putFloat(XfProjHost.PREF_APP_SHARE + pkg, .5f))));
+		XfProjMenuIcon plus = new XfProjMenuIcon("plus", BLUE);
+		plus.setBounds(0, 0, dp(c, 24), dp(c, 24));
+		add.setCompoundDrawablesRelative(plus, null, null, null);
+		add.setCompoundDrawablePadding(dp(c, 8));
+		body.addView(add, WRAP, dp(c, 52));
+	}
+
+	/** One app: Left / Right / Whole screen, its width under them, and × (the phone app: back to left, 40 %). */
+	private void placeRow(LinearLayout body, String pkg, App a) {
+		Context c = getContext();
+		String at = host.appPlace(pkg);
+		boolean whole = "f".equals(at);
+		LinearLayout controls = column(c);
+		LinearLayout top = new LinearLayout(c);
+		top.setGravity(Gravity.CENTER_VERTICAL);
+		top.addView(segmented(a.label + " place", new String[]{"Left", "Right", "Whole screen"},
+				"l".equals(at) ? 0 : "r".equals(at) ? 1 : 2, i -> {
+					SharedPreferences.Editor e = prefs.edit()
+							.putString(XfProjHost.PREF_APP_PLACE + pkg, i == 0 ? "l" : i == 1 ? "r" : "f");
+					float s = host.appShare(pkg);
+					if (s > 0f) e.putFloat(XfProjHost.PREF_APP_SHARE + pkg, s); // the phone app's default made its own
+					save(e);
+					render();
+				}));
+		boolean dialer = pkg.equals(host.dialerApp());
+		TextView forget = big("×", () -> {
+			save(prefs.edit().remove(XfProjHost.PREF_APP_PLACE + pkg).remove(XfProjHost.PREF_APP_SHARE + pkg));
+			render();
+		});
+		forget.setTextSize(26);
+		forget.setContentDescription((dialer ? "Reset " : "Forget ") + a.label);
+		LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(c, 52), dp(c, 52));
+		fp.leftMargin = dp(c, 10);
+		top.addView(forget, fp);
+		controls.addView(top, WRAP, WRAP);
+		int[] shares = XfProjDrawer.SHARES;
+		String[] labels = new String[shares.length];
+		for (int i = 0; i < shares.length; i++) labels[i] = shares[i] + " %";
+		int share = Math.round(host.appShare(pkg) * 100);
+		LinearLayout widths = segmented(a.label + " width", labels, nearest(shares, (share > 0) ? share : 50), i -> {
+			save(prefs.edit().putString(XfProjHost.PREF_APP_PLACE + pkg, host.appPlace(pkg))
+					.putFloat(XfProjHost.PREF_APP_SHARE + pkg, shares[i] / 100f));
+			render();
+		});
+		if (whole) {
+			// The whole screen has no width to choose.
+			widths.setAlpha(.35f);
+			for (int i = 0; i < widths.getChildCount(); i++) widths.getChildAt(i).setEnabled(false);
+		}
+		LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(WRAP, WRAP);
+		wp.topMargin = dp(c, 8);
+		controls.addView(widths, wp);
+		Row r = row(body, a.label.toString(), placeText(pkg) + (dialer ? " · the wheel's phone key too" : ""), controls);
+		View title = ((ViewGroup) r.getChildAt(0)).getChildAt(0);
+		if (title instanceof TextView) {
+			int size = dp(c, 28);
+			Drawable icon = (a.icon.getConstantState() == null) ? a.icon : a.icon.getConstantState().newDrawable();
+			icon.setBounds(0, 0, size, size);
+			((TextView) title).setCompoundDrawablesRelative(icon, null, null, null);
+			((TextView) title).setCompoundDrawablePadding(dp(c, 10));
+		}
+	}
+
 	/** The menu's items (Menu & Back → Menu items): on / off and their order within a group. */
 	private void menuItemsPage() {
 		Context c = getContext();
@@ -850,6 +969,11 @@ public final class XfProjSettingsSheet extends FrameLayout {
 	/** Segmented choices (.seg): 48 dp segments, the chosen one orange; returns the row. */
 	private View choices(LinearLayout body, String title, @Nullable String sub, String[] labels, int selected,
 			IntConsumer changed) {
+		return row(body, title, sub, segmented(title, labels, selected, changed));
+	}
+
+	/** The segments alone (.seg), for a row of its own or a row with more controls. */
+	private LinearLayout segmented(String title, String[] labels, int selected, IntConsumer changed) {
 		Context c = getContext();
 		LinearLayout seg = new LinearLayout(c);
 		int pad = dp(c, 3);
@@ -875,7 +999,7 @@ public final class XfProjSettingsSheet extends FrameLayout {
 			seg.addView(b, lp);
 		}
 		select(seg, Math.max(0, Math.min(labels.length - 1, selected)), title);
-		return row(body, title, sub, seg);
+		return seg;
 	}
 
 	private void select(LinearLayout seg, int index, String title) {

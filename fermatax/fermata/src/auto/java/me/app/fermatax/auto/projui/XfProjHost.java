@@ -216,11 +216,18 @@ public interface XfProjHost {
 	void callScreenEnded();
 
 	/**
-	 * A phone app on that side of the screen whatever is there now: in place of the side app when that is its
-	 * side, else beside it as a second app (where the phone can show two), else as the side app on that side.
+	 * A phone app opened by any path (the app list, the menu, the dashboard, the wheel's keys, the call card):
+	 * on side, or with SIDE_DEFAULT on its own place ({@link #appPlace}) and width. The side app beside our side:
+	 * the new app takes our side's place (the side app moves over when the new one's side is its side). Two apps
+	 * open: it replaces the one on its side. Where the phone can't show two, it replaces the side app.
 	 */
 	default void openAppAt(@NonNull String pkg, int side) {
 		openSideApp(pkg, side);
+	}
+
+	/** The side app closed itself (or by Back): the split closes, or a second app beside it stays. */
+	default void sideAppClosed() {
+		closeSplit();
 	}
 
 	/** A phone app over the whole screen. */
@@ -232,10 +239,31 @@ public interface XfProjHost {
 	default void railInsetChanged() {
 	}
 
-	/** + the app's key: where it opened last ("l", "r", "f"); a touch in the app list opens it there again. */
+	/**
+	 * + the app's key: its own place ("l", "r", "f" = the whole screen), set in Settings' "App place and width"
+	 * or the app list's question; it opens there every time (never moved by where it was last).
+	 */
 	String PREF_APP_PLACE = "app_place:";
-	/** + the app's key: its window's share of the width (float), from the question's choice or a dragged divider. */
+	/** + the app's key: its window's share of the width (float), set with its place. */
 	String PREF_APP_SHARE = "app_share:";
+	/** The phone app's place and width until the user sets them: on the left, 40 %. */
+	String DIALER_PLACE = "l";
+	float DIALER_SHARE = 0.4f;
+
+	/** pkg's own place: "l", "r", "f", or "" when none is set (the phone app: on the left until set). */
+	@NonNull
+	default String appPlace(@NonNull String pkg) {
+		String at = prefs().getString(PREF_APP_PLACE + pkg, "");
+		if ((at == null) || at.isEmpty()) return pkg.equals(dialerApp()) ? DIALER_PLACE : "";
+		return at;
+	}
+
+	/** pkg's own width (its share of the screen, 0.2–0.8), or 0 when none is set (the phone app: 40 % until set). */
+	default float appShare(@NonNull String pkg) {
+		float s = XfProjPlan.share(prefs().getFloat(PREF_APP_SHARE + pkg, 0f));
+		if ((s == 0f) && pkg.equals(dialerApp())) return DIALER_SHARE;
+		return s;
+	}
 
 	/** Our side's share of the width, with the split open. */
 	default void setOurShare(float share) {

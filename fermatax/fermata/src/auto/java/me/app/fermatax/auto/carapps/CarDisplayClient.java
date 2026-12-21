@@ -1286,6 +1286,21 @@ public class CarDisplayClient {
 		}
 	}
 
+	/**
+	 * A media key straight to the phone app that plays now (else the one paused last), not to whichever Android picks:
+	 * true if sent; false without a server, without such a player, or with an older server (then send it as usual).
+	 */
+	public boolean mediaKeyToPlaying(android.view.KeyEvent e) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return false;
+		try {
+			return srv.mediaKeyToPlaying(e.getKeyCode(), e.getAction(), e.getRepeatCount(), e.getDownTime(),
+					e.getEventTime()) == 1;
+		} catch (RemoteException | RuntimeException ex) {
+			return false;
+		}
+	}
+
 	/** Closes Waze through the server (the car is gone); false without a server. Call off the UI thread. */
 	public boolean stopWaze() {
 		ICarDisplayServer srv = this.server;

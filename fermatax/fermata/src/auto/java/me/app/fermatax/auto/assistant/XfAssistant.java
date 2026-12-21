@@ -834,6 +834,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 				XfLog.i(TAG, "gemini api: a route to Waze");
 				main.post(() -> {
 					if (disposed || run != liveRun) return;
+					// The side app's own display, not a second app's place: the route's link starts there.
 					if (!AssistantChoice.WAZE_PKG.equals(host.sideApp())) {
 						host.openSideApp(AssistantChoice.WAZE_PKG, XfProjHost.SIDE_DEFAULT);
 					}
@@ -1176,7 +1177,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	@Override
 	public void openClaude() {
 		XfLog.i(TAG, "open claude");
-		host.openSideApp(AssistantChoice.CLAUDE_PKG, XfProjHost.SIDE_DEFAULT);
+		host.openAppAt(AssistantChoice.CLAUDE_PKG, XfProjHost.SIDE_DEFAULT);
 	}
 
 	@Override

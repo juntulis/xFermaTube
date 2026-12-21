@@ -74,7 +74,7 @@ public final class XfProjCallCard extends LinearLayout implements XfCallState.Li
 			Snapshot now = call;
 			String pkg = (now != null && !now.pkg.isEmpty()) ? now.pkg : host.dialerApp();
 			log("tapped, opening the call's app on the side");
-			if (pkg != null && !pkg.isEmpty()) host.openSideApp(pkg, XfProjHost.SIDE_DEFAULT);
+			if (pkg != null && !pkg.isEmpty()) host.openAppAt(pkg, XfProjHost.SIDE_DEFAULT);
 			else Toast.makeText(c, "No default phone app", Toast.LENGTH_SHORT).show();
 		});
 

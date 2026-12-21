@@ -39,7 +39,8 @@ public class XfProjNavCardTest {
 	public void setUp() {
 		XfProjHost host = (XfProjHost) Proxy.newProxyInstance(getClass().getClassLoader(),
 				new Class<?>[]{XfProjHost.class}, (proxy, method, args) -> {
-					if ("openSideApp".equals(method.getName())) opened.add(args[0] + "@" + args[1]);
+					// The card opens its app by the one rule for every path (its own place and width).
+					if ("openAppAt".equals(method.getName())) opened.add(args[0] + "@" + args[1]);
 					Class<?> r = method.getReturnType();
 					if (r == boolean.class) return false;
 					if (r == int.class) return 0;

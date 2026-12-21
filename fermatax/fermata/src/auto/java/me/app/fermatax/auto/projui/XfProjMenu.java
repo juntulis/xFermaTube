@@ -1365,7 +1365,7 @@ public final class XfProjMenu {
 	private void addPhone(LinearLayout parent, String pkg, CharSequence label, Drawable icon, String sideApp) {
 		boolean active = pkg.equals(sideApp);
 		addRow(parent, "phone", label, active ? "Beside now" : "Opens on this side", icon,
-				active ? ON_PHONE : 0, "split", () -> host.openSideApp(pkg, side()));
+				active ? ON_PHONE : 0, "split", () -> host.openAppAt(pkg, host.appPlace(pkg).isEmpty() ? side() : XfProjHost.SIDE_DEFAULT));
 	}
 
 	/** Tappable: ripple over the colour, the .97 press dip, and a click that closes the menu first. */

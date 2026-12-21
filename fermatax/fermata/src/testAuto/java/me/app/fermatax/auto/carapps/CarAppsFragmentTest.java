@@ -1086,6 +1086,7 @@ public class CarAppsFragmentTest {
 		@Override public int launchSecond(android.content.ComponentName c, int intentFlags) { return -1; }
 		@Override public int secondTasksShown() { return 0; }
 		@Override public void releaseSecond() {}
+		@Override public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) { return 0; }
 
 		@Override
 		public void stopHiddenAssistant() {}

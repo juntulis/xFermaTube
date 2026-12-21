@@ -115,4 +115,10 @@ interface ICarDisplayServer {
     int secondTasksShown();
     /** Closes the second display's apps (so they don't land on the phone's screen) and removes the display. */
     void releaseSecond();
+    /**
+     * A media key (the car's wheel) straight to another app's player: the one that plays now, else the one paused
+     * last; its repeats and release follow the press. 1 sent, 0 no such player (or an older server), negative failed
+     * or refused. Our own app's sessions are never the target.
+     */
+    int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime);
 }

@@ -66,6 +66,7 @@ public class XfProjRailTest {
 					Class<?> r = method.getReturnType();
 					if (r == boolean.class) return false;
 					if (r == int.class) return 0;
+					if (r == float.class) return 0f;
 					return null;
 				});
 		rail = new XfProjRail(a, host);

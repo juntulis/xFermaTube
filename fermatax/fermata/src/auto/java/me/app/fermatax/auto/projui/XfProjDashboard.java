@@ -1462,7 +1462,7 @@ public final class XfProjDashboard extends FrameLayout {
 			for (String pkg : pkgs) {
 				App app = installed(c, pkg);
 				if (app != null) tile(phones, app.label, "phone", app.icon, pkg,
-						() -> host.openSideApp(pkg, XfProjHost.SIDE_DEFAULT));
+						() -> host.openAppAt(pkg, XfProjHost.SIDE_DEFAULT));
 			}
 			tile(phones, "Edit apps", "edit", null, null, () -> host.showSettings(XfProjSettingsSheet.PAGE_DASH_APPS));
 		}

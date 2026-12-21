@@ -62,7 +62,7 @@ public final class XfSideDrop {
 				int side = o.side();
 				o.close();
 				if (side != SIDE_DEFAULT) {
-					if (o.pkg != null) o.host.openSideApp(o.pkg, side);
+					if (o.pkg != null) o.host.openAppAt(o.pkg, side);
 					else if (o.syncApp != null) {
 						o.host.moveOurSide(side);
 						o.syncApp.run();

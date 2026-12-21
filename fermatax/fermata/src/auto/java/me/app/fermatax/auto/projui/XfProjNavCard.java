@@ -277,7 +277,7 @@ public final class XfProjNavCard extends LinearLayout implements AutomotiveNavNo
 	private void open() {
 		NavTurnInfo i = info;
 		String pkg = (i == null || i.getPackageName().isEmpty()) ? DEFAULT_NAV_APP : i.getPackageName();
-		host.openSideApp(pkg, XfProjHost.SIDE_DEFAULT);
+		host.openAppAt(pkg, XfProjHost.SIDE_DEFAULT);
 	}
 
 	@Nullable

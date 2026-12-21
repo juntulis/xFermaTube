@@ -381,13 +381,20 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 					to = mediaKeysToPhone |= am.isMusicActive();
 					// Nothing plays anywhere and we have nothing to play: the phone's last player may resume.
 					if (!to) to = !ourPlayerHasMedia();
-					if (to) me.aap.fermata.xf.XfLog.i(TAG, "media key " + code + ": to the phone's player");
 				}
 				mediaKeyHeld = code;
 				mediaKeyDownToPhone = to;
 			}
-			if (to) am.dispatchMediaKeyEvent(e);
-			return to;
+			if (!to) return false;
+			// Straight to the app that plays (Android's own pick was not always it: YouTube Music got nothing until
+			// its player was touched, 2026-12-20); without the server or such a player, as before.
+			boolean direct = me.app.fermatax.auto.carapps.CarDisplayClient.get().mediaKeyToPlaying(e);
+			if (!direct) am.dispatchMediaKeyEvent(e);
+			if (down && (e.getRepeatCount() == 0)) {
+				me.aap.fermata.xf.XfLog.i(TAG, "media key " + code + ": to the phone's player"
+						+ (direct ? " (the one playing)" : " (Android's pick)"));
+			}
+			return true;
 		} catch (RuntimeException ex) {
 			Log.w(TAG, "media key to the phone failed", ex);
 			return false;
@@ -453,12 +460,12 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		me.aap.fermata.xf.XfLog.i(TAG, "car key " + code);
 		switch (code) {
 			case me.aap.fermata.projection.CarKeys.NAVIGATION:
-				openSideApp(me.app.fermatax.auto.assistant.AssistantChoice.WAZE_PKG, SIDE_DEFAULT);
+				openAppAt(me.app.fermatax.auto.assistant.AssistantChoice.WAZE_PKG, SIDE_DEFAULT);
 				return;
 			case me.aap.fermata.projection.CarKeys.TEL:
 			case KeyEvent.KEYCODE_CALL:
 				String dialer = dialerApp();
-				if (dialer != null) openSideApp(dialer, SIDE_DEFAULT);
+				if (dialer != null) openAppAt(dialer, SIDE_DEFAULT);
 				return;
 			default:
 				// Home: every layer closed, then the dashboard.
@@ -690,12 +697,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		pipChanged();
 		SplitRow r = row;
 		if (r == null) return;
-		if (fromDrag && open && !twoApps && (p != null)) {
-			// The divider was dragged: this app's window opens this wide from now on.
-			XfSplitPane sp = split;
-			String app = (sp == null) ? "" : sp.app();
-			if (!app.isEmpty()) p.edit().putFloat(PREF_APP_SHARE + app, 1f - f).apply();
-		}
+		// A dragged divider is for now: an app's own width is set in Settings or the app list (2026-12-21).
 		if (fromDrag) r.applyNow();
 		else if (!opened) r.resize();
 		else if (open) r.animateOpen();
@@ -1659,14 +1661,19 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	public void openSideApp(@NonNull String pkg, int side) {
 		XfSplitPane p = split;
 		if (p == null) return;
+		XfSplitPane s = secondPane;
+		if (twoApps && (s != null) && pkg.equals(s.app()) && !pkg.equals(p.app())) {
+			// Shown as the second app (Gemini's route needs it on the side display): the side app in its place,
+			// never on both displays.
+			if (side == SIDE_DEFAULT) side = splitSwapped ? SIDE_RIGHT : SIDE_LEFT;
+			setTwoApps(false);
+		}
 		// The app on the left means our side on the right.
 		if (side == SIDE_LEFT) setSplitSwapped(true);
 		else if (side == SIDE_RIGHT) setSplitSwapped(false);
 		p.openApp(pkg);
 		if (!splitOpen) setSplitOpen(true);
-		addRecent(pkg);
-		// The phone app opened: its missed-call dot on the dashboard has been seen.
-		if (pkg.equals(dialerApp())) me.aap.fermata.xf.XfCallState.get().clearMissed();
+		opened(pkg);
 	}
 
 	/** The call's screen on the side: its package, and what the side showed before the call. */
@@ -1867,28 +1874,115 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		if (d.getPaddingLeft() != px) d.setPadding(px, d.getPaddingTop(), d.getPaddingRight(), d.getPaddingBottom());
 	}
 
+	/**
+	 * One rule for every path that opens a phone app (2026-12-21): its own place and width (SIDE_DEFAULT), or
+	 * the side asked for. The side app is at the left when splitSwapped; our side (the dashboard, our page, or
+	 * the second app over it) at the other side.
+	 */
 	@Override
 	public void openAppAt(@NonNull String pkg, int side) {
 		XfSplitPane p = split;
-		if (p == null) return;
-		// The side asked for shows our side now (the side app is on the other one): a second app goes over ours.
-		boolean onOurs = splitOpen && !sideFull && ((side == SIDE_LEFT) != splitSwapped) && (side != SIDE_DEFAULT);
-		if (onOurs && !pkg.equals(p.app()) && me.app.fermatax.auto.carapps.CarDisplayClient.get().hasSecondDisplay()) {
-			setTwoApps(true);
-			XfSplitPane s = secondPane;
-			if (twoApps && (s != null)) {
-				s.closePicker();
-				s.openApp(pkg);
-				addRecent(pkg);
-				me.aap.fermata.xf.XfLog.i(TAG, "second app opened beside the side app");
+		if ((p == null) || pkg.isEmpty()) return;
+		if (side == SIDE_DEFAULT) {
+			String at = appPlace(pkg);
+			if ("f".equals(at)) {
+				openAppFull(pkg);
 				return;
 			}
+			side = "l".equals(at) ? SIDE_LEFT : "r".equals(at) ? SIDE_RIGHT : SIDE_DEFAULT;
+		}
+		float share = appShare(pkg);
+		XfSplitPane s = secondPane;
+		boolean second = twoApps && (s != null);
+		// Already shown: only its side and width.
+		if (second && pkg.equals(s.app())) {
+			if (side != SIDE_DEFAULT) setSplitSwapped(side == SIDE_RIGHT);
+			if (share > 0f) setSplitFraction(share);
+			opened(pkg);
+			return;
+		}
+		if (splitOpen && pkg.equals(p.app())) {
+			if (!sideFull) {
+				if (side != SIDE_DEFAULT) setSplitSwapped(side == SIDE_LEFT);
+				if (share > 0f) setSplitFraction(1f - share);
+			}
+			opened(pkg);
+			return;
 		}
 		if (sideFull) setSideFull(false);
+		boolean two = splitOpen && me.app.fermatax.auto.carapps.CarDisplayClient.get().hasSecondDisplay();
+		// The side of the screen the side app is on now holds the asked side.
+		boolean sideAppThere = (side != SIDE_DEFAULT) && ((side == SIDE_LEFT) == splitSwapped);
+		if (two && second) {
+			// Two apps: the new one replaces the one on its side (no side of its own: the second one).
+			if (sideAppThere) {
+				openSideApp(pkg, SIDE_DEFAULT);
+				if (share > 0f) setSplitFraction(1f - share);
+			} else {
+				openSecond(s, pkg);
+				if (share > 0f) setSplitFraction(share);
+			}
+			return;
+		}
+		if (two) {
+			// The side app and our side: the new app takes our side's place (our page's video goes to the mini
+			// player); when its side is the side app's, the side app moves over.
+			boolean wasSwapped = splitSwapped;
+			if (sideAppThere) setSplitSwapped(!splitSwapped);
+			setTwoApps(true);
+			XfSplitPane n = secondPane;
+			if (twoApps && (n != null)) {
+				openSecond(n, pkg);
+				if (share > 0f) setSplitFraction(share);
+				return;
+			}
+			setSplitSwapped(wasSwapped);
+		}
+		// The split closed, or no second app here: the side app, on its side (none: where the side app is).
 		openSideApp(pkg, side);
-		SharedPreferences sp = prefs;
-		float share = (sp == null) ? 0f : me.app.fermatax.auto.projui.XfProjPlan.share(sp.getFloat(PREF_APP_SHARE + pkg, 0f));
 		if (share > 0f) setSplitFraction(1f - share);
+	}
+
+	private void openSecond(@NonNull XfSplitPane s, @NonNull String pkg) {
+		s.closePicker();
+		s.openApp(pkg);
+		opened(pkg);
+		me.aap.fermata.xf.XfLog.i(TAG, "second app opened beside the side app");
+	}
+
+	/** pkg was opened or asked for again: it leads the recent apps; the phone app's missed-call dot is seen. */
+	private void opened(@NonNull String pkg) {
+		addRecent(pkg);
+		if (pkg.equals(dialerApp())) me.aap.fermata.xf.XfCallState.get().clearMissed();
+	}
+
+	/**
+	 * The side app closed with a second app beside it: that app stays where it is (now as the side app, its
+	 * width kept) and the dashboard comes back in the closed one's place. False without a second app.
+	 */
+	private boolean secondTakesSide() {
+		XfSplitPane p = split, s = secondPane;
+		if (!splitOpen || !twoApps || (p == null) || (s == null) || s.app().isEmpty()) return false;
+		String pkg = s.app();
+		float share = splitFraction; // the second app's (our side's) share
+		boolean onLeft = !splitSwapped;
+		pipHold++;
+		try {
+			setTwoApps(false);
+		} finally {
+			pipHold--;
+		}
+		p.openApp(pkg);
+		setSplitSwapped(onLeft);
+		setSplitFraction(1f - share);
+		showDashboard();
+		me.aap.fermata.xf.XfLog.i(TAG, "side app closed: the second app stays, the dashboard is back");
+		return true;
+	}
+
+	@Override
+	public void sideAppClosed() {
+		if (!secondTakesSide()) closeSplit();
 	}
 
 	@Override
@@ -3231,6 +3325,9 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 					// Ours over the whole screen: the side app goes (its tab or the menu brings it back).
 					if (ours) setSplitOpen(false);
 					else setSideFull(!sideFull);
+				} else if (ours && twoApps) {
+					// The second app closed: the dashboard is back in its place, the side app stays.
+					showDashboard();
 				} else if (ours) {
 					// Our window closed: the side app has the whole screen.
 					pipHold++; // one change for the mini player
@@ -3241,6 +3338,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 					}
 					setSideFull(true);
 				} else {
+					// The side app closed beside a second app: that one stays, the dashboard comes back.
+					if (secondTakesSide()) return;
 					// The side app closed: our side has the whole screen; closed from the whole screen, the home screen.
 					boolean last = sideFull;
 					setSplitOpen(false);

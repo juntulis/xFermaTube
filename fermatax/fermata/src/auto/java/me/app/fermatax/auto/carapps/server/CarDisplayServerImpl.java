@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.os.Binder;
@@ -1237,10 +1238,163 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		// As the shell itself: the recording's permission check must not see the app's uid.
 		long id = Binder.clearCallingIdentity();
 		try {
-			return audio.start(sampleRate, channels);
+			ParcelFileDescriptor pfd = audio.start(sampleRate, channels);
+			if (pfd != null) maxCarMediaVolume();
+			return pfd;
 		} finally {
 			Binder.restoreCallingIdentity(id);
 		}
+	}
+
+	/** How often and how long the media route is checked for the capture before the volume is raised. */
+	private static final int ROUTE_CHECKS = 15;
+	private static final long ROUTE_CHECK_MS = 100;
+
+	/**
+	 * The car gets the phone's sound at the media volume of the device it goes to while captured (the "remote
+	 * submix"): below the maximum the car got a weaker signal and its own knob had to make up for it, with less detail.
+	 * The owner 2026-12-19: the phone at max, the car's knob sets the level. Raised to the maximum each time the
+	 * capture starts, only once media really goes to the capture: that device's volume only, the phone's own speaker
+	 * and headphones keep theirs (as {@link #matchAssistantVolume()}).
+	 */
+	private void maxCarMediaVolume() {
+		Thread t = new Thread(() -> {
+			for (int i = 0; ; i++) {
+				if (!audio.isCapturing()) return;
+				Boolean toCar = mediaGoesToCapture();
+				if (Boolean.TRUE.equals(toCar)) break;
+				if (toCar == null || i + 1 >= ROUTE_CHECKS) {
+					android.util.Log.i("CarDisplayServer", "media volume to the car not raised: media route "
+							+ (toCar == null ? "unknown" : "not the capture"));
+					return;
+				}
+				android.os.SystemClock.sleep(ROUTE_CHECK_MS);
+			}
+			int[] music = streamVolume(STREAM_MUSIC);
+			if (music == null || music[0] >= music[2]) return;
+			// Looked at again right before: the phone's own speaker must never be the one set to the maximum.
+			if (!audio.isCapturing() || !Boolean.TRUE.equals(mediaGoesToCapture())) return;
+			String out = runShell("cmd", "media_session", "volume", "--stream", String.valueOf(STREAM_MUSIC), "--set",
+					String.valueOf(music[2]));
+			android.util.Log.i("CarDisplayServer", "media volume to the car " + music[0] + " -> " + music[2] + " of "
+					+ music[2] + (out == null ? ", failed" : ""));
+		}, "car-media-volume");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	/**
+	 * Whether media plays to the remote submix now (AudioManager.getDevicesForAttributes, a system API the shell
+	 * may call: it holds MODIFY_AUDIO_ROUTING); null if that can't be told.
+	 */
+	@Nullable
+	private static Boolean mediaGoesToCapture() {
+		if (Build.VERSION.SDK_INT < 33) return null;
+		Context sys = Hidden.getSystemContext();
+		if (sys == null) return null;
+		try {
+			android.media.AudioManager am = sys.getSystemService(android.media.AudioManager.class);
+			android.media.AudioAttributes media = new android.media.AudioAttributes.Builder()
+					.setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
+			Object list = android.media.AudioManager.class
+					.getMethod("getDevicesForAttributes", android.media.AudioAttributes.class).invoke(am, media);
+			if (!(list instanceof List)) return null;
+			List<?> devices = (List<?>) list;
+			if (devices.isEmpty()) return false;
+			for (Object d : devices) {
+				int type = (Integer) d.getClass().getMethod("getType").invoke(d);
+				if (type != android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX) return false;
+			}
+			return true;
+		} catch (Throwable e) {
+			android.util.Log.w("CarDisplayServer", "media route unknown: " + e.getClass().getSimpleName());
+			return null;
+		}
+	}
+
+	/** The player a media key's press went to and that key: its repeats and its release follow it. */
+	private final Object mediaKeyLock = new Object();
+	@Nullable
+	private android.media.session.MediaController mediaKeyTarget;
+	private int mediaKeyTargetCode = -1;
+
+	/**
+	 * Android gives a media key to the app it thinks played last, which was not always the one playing (the owner
+	 * 2026-12-20: the wheel did nothing to YouTube Music until its player on the phone was touched). Here it goes to
+	 * that app's session itself. The shell may list the sessions (MEDIA_CONTENT_CONTROL); refused or failed, the app
+	 * sends the key the usual way. Never logs which app played.
+	 */
+	@Override
+	public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return -2;
+		if (!isMediaKey(keyCode) || ((action != KeyEvent.ACTION_DOWN) && (action != KeyEvent.ACTION_UP))) return -2;
+		long id = Binder.clearCallingIdentity();
+		try {
+			synchronized (mediaKeyLock) {
+				android.media.session.MediaController to;
+				if ((action == KeyEvent.ACTION_DOWN) && (repeat == 0)) {
+					to = mediaKeyTarget = otherAppsPlayer();
+					mediaKeyTargetCode = (to == null) ? -1 : keyCode;
+				} else {
+					to = (keyCode == mediaKeyTargetCode) ? mediaKeyTarget : null;
+					if ((action == KeyEvent.ACTION_UP) && (keyCode == mediaKeyTargetCode)) {
+						mediaKeyTarget = null;
+						mediaKeyTargetCode = -1;
+					}
+				}
+				if (to == null) return 0;
+				KeyEvent e = new KeyEvent(downTime, eventTime, action, keyCode, repeat);
+				return to.dispatchMediaButtonEvent(e) ? 1 : -1;
+			}
+		} catch (Throwable e) {
+			android.util.Log.w("CarDisplayServer", "media key to the playing app failed: " + e.getClass().getSimpleName());
+			return -1;
+		} finally {
+			Binder.restoreCallingIdentity(id);
+		}
+	}
+
+	private static boolean isMediaKey(int code) {
+		switch (code) {
+			case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+			case KeyEvent.KEYCODE_MEDIA_PLAY:
+			case KeyEvent.KEYCODE_MEDIA_PAUSE:
+			case KeyEvent.KEYCODE_MEDIA_STOP:
+			case KeyEvent.KEYCODE_MEDIA_NEXT:
+			case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+			case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+			case KeyEvent.KEYCODE_MEDIA_REWIND:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/** Another app's player that plays now, else the one paused last (the list comes most recent first); null if none. */
+	@Nullable
+	private android.media.session.MediaController otherAppsPlayer() {
+		Context sys = Hidden.getSystemContext();
+		if (sys == null) return null;
+		android.media.session.MediaSessionManager m = sys.getSystemService(android.media.session.MediaSessionManager.class);
+		if (m == null) return null;
+		android.media.session.MediaController paused = null;
+		for (android.media.session.MediaController c : m.getActiveSessions(null)) {
+			if (appPackage.equals(c.getPackageName())) continue;
+			android.media.session.PlaybackState s = c.getPlaybackState();
+			int st = (s == null) ? android.media.session.PlaybackState.STATE_NONE : s.getState();
+			switch (st) {
+				case android.media.session.PlaybackState.STATE_PLAYING:
+				case android.media.session.PlaybackState.STATE_BUFFERING:
+				case android.media.session.PlaybackState.STATE_FAST_FORWARDING:
+				case android.media.session.PlaybackState.STATE_REWINDING:
+					return c;
+				case android.media.session.PlaybackState.STATE_PAUSED:
+					if (paused == null) paused = c;
+					break;
+				default:
+			}
+		}
+		return paused;
 	}
 
 	@Override

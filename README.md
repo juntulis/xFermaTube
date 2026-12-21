@@ -12,7 +12,9 @@
   <b><a href="../../releases/latest">Download the latest APK</a></b> · <a href="#install">How to install</a>
 </p>
 
-> **1.3.0 is one app with two ways to reach the car screen.** **Android Auto** works as it did in 1.2.3 and now also plays your own video files. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. There is no separate alpha branch any more. [What each way has](#what-each-way-has) lists the differences.
+> **One app, two ways to reach the car screen.** **Android Auto** plays YouTube, web video and your own video files with synced sound. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. [What each way has](#what-each-way-has) lists the differences.
+>
+> **New in 1.4.0 (Projection):** each phone app opens in its own place and width, the steering wheel buttons control the phone app that is playing, Gemini finds nearby places, and the phone's volume goes to the maximum in the car. See [What's new in 1.4.0](#whats-new-in-140).
 
 <p align="center">
   <img src="screenshots/01-home.png" width="800" alt="The dashboard on the car screen">
@@ -79,9 +81,10 @@ What you get on the car screen:
 
 - **Dashboard**: continue watching, a mini player, a Waze navigation card, the weather, the audio-delay chip, badges for unread messages and missed calls, and a night mode.
 - **Messages**: **Reply** with the car's keyboard or by voice. Nothing is sent until you confirm it.
-- **Phone apps beside the video**: an app drawer with the phone's apps (last used first), up to four pinned in the side menu, one or two apps next to your video or over the whole screen.
+- **Phone apps beside the video**: an app drawer with the phone's apps (last used first), up to four pinned in the side menu, one or two apps next to your video or over the whole screen. Each app can have its own place (left, right or whole screen) and width; it opens there every time. Phone opens on the left at 40 % unless you change it.
+- **Steering wheel buttons**: play, pause and next track go to the phone app that is playing (YouTube Music, for example), or to the video when xFermaTube plays.
 - **Floating mini player**: when a phone app covers a playing YouTube video, the video stays in a small frame over it. Drag it anywhere, resize it by the corner or with its size button, pause it, close it, tap it to go back to the normal window, or drop it on the left or right edge for a half-and-half split.
-- **Gemini by voice** (experimental): hold the car's voice button and talk. It answers short questions and sets routes. It runs through Google's Gemini Live API with a key of your own (free from Google AI Studio), which you type in once on the phone in Settings → Voice & apps. The free key has a small daily limit.
+- **Gemini by voice** (experimental): hold the car's voice button and talk. It answers short questions and sets routes, also to the nearest place of a kind ("the nearest pharmacy": Waze searches around the car, the app sends no location to Google). It runs through Google's Gemini Live API with a key of your own (free from Google AI Studio), which you type in once on the phone in Settings → Voice & apps. The free key has a small daily limit.
 
 ### What each way has
 
@@ -95,7 +98,7 @@ What you get on the car screen:
 | Floating mini player | no | yes |
 | Gemini by voice | no | yes |
 | Needs | Android Auto app, Unknown sources | Android Auto app off, a car certificate, the one-time car sound setup |
-| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car |
+| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car (what 1.4.0 changed: only on a desk test rig so far) |
 
 Projection needs a car certificate that can't be shipped with the app. Without one, use the Android Auto way.
 
@@ -106,6 +109,15 @@ Local files: open **Files** on the car screen and add a folder once on the phone
 If you want YouTube with your account, sign in on the phone. The car uses the same session.
 
 Updates: the app checks GitHub once a day and offers new versions on the phone (never betas). Tapping **Update** installs it the same way as the install-record fix, so the car keeps showing it. You can turn the check off in Settings → Updates.
+
+## What's new in 1.4.0
+
+Projection only. These were tried on a desk test rig, not yet in a car.
+
+- **Where apps open, one rule everywhere.** Each phone app has its own place and width, set in the car's Settings → Car screen → **App place and width**, or by a long press in the app list. A dragged divider is for now only. With the dashboard beside an app, a new app takes the dashboard's place; with two apps open, it replaces the one on its side. Home, or closing one of the two apps, brings the dashboard back (a playing video moves to the mini player). Phone opens on the left at 40 % by default.
+- **Steering wheel buttons reach the playing phone app**, such as YouTube Music, not only xFermaTube's own player.
+- **Gemini finds nearby places**: "the nearest pharmacy" or "a charger nearby" makes Waze search around the car.
+- **Car volume** (Android 13 or newer): once the phone's media sound really goes to the car, its volume is raised to the maximum, so the car's knob alone sets the level. The phone's own speaker and headphones keep their volume.
 
 ## After a reboot or update
 

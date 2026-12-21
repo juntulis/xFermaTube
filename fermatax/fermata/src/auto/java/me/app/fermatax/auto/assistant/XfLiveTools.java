@@ -29,11 +29,13 @@ public final class XfLiveTools {
 	@NonNull
 	public static List<LiveProtocol.Tool> tools() {
 		return Arrays.asList(
-				new LiveProtocol.Tool(NAVIGATE, "Start a route in the car's navigation app (Waze).", Arrays.asList(
+				new LiveProtocol.Tool(NAVIGATE, "Start a route in the car's navigation app (Waze). Waze searches around "
+						+ "the car, so a kind of place (pharmacy, fuel station) leads to the nearest one.", Arrays.asList(
 						new LiveProtocol.Param("kind", "home or work: the driver's saved home or work. place: anything else.",
 								Arrays.asList(KIND_HOME, KIND_WORK, KIND_PLACE)),
 						new LiveProtocol.Param("destination",
-								"For place: the place name or address as the driver said it, with the city if they named one. "
+								"For place: the place name or address as the driver said it, with the city if they named one, "
+										+ "or only the kind of place for the nearest one (\"pharmacy\"). "
 										+ "For home and work: the same word.", null))),
 				new LiveProtocol.Tool(MEDIA, "Pause the car's music or video, or let it play again.", List.of(
 						new LiveProtocol.Param("action", "pause, or play to continue what was playing.", Arrays.asList(PLAY, PAUSE)))));
@@ -115,6 +117,10 @@ public final class XfLiveTools {
 				+ "- Be brief: one or two short sentences, no lists, nothing to read.\n"
 				+ "- A route: call " + NAVIGATE + ". Kind home or work for the driver's own home or work, otherwise kind "
 				+ "place with the place or address as it was said.\n"
+				+ "- The nearest pharmacy, fuel or charging station, café, shop or any place nearby: you don't know where "
+				+ "the car is, but Waze does and searches around it. Call " + NAVIGATE + " with kind place and only the "
+				+ "kind of place as the destination, in the driver's language (\"vaistinė\", \"pharmacy\"), then say you "
+				+ "are leading to the nearest one. Never say that you don't know the location.\n"
 				+ "- The car's music or video: call " + MEDIA + ". It is paused while you talk; play means it continues "
 				+ "when this conversation ends.\n"
 				+ "- You have Google Search: use it for the weather, news, opening hours, results and other current facts, "
