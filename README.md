@@ -65,6 +65,8 @@ The usual, tested way: Android Auto shows xFermaTube in the car.
 
 [AAenabler](https://github.com/malebuffy/AAEnabler) also works if you prefer it. Then the install record needs no fix.
 
+On a rooted phone with LSPosed (Vector) there is one more way: turn the xFermaTube module on there, keep Android Auto as its only app, and restart the phone. Android Auto then sees apps as installed from the Play Store. The app itself still shows the real install record.
+
 ### Projection (dashboard, car sound, Waze)
 
 Experimental. Instead of Android Auto, the phone drives the car screen itself, by cable or over the car's Wi-Fi. You get a car dashboard and the phone's sound in the car, and Waze on the car screen.

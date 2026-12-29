@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -102,7 +104,7 @@ public class AutoManifestPolicyTest {
 	}
 
 	@Test
-	public void mirrorAndXposedEntryPointsAreRemoved() throws Exception {
+	public void mirrorEntryPointsAreRemoved() throws Exception {
 		Document manifest = parse("src/auto/AndroidManifest.xml");
 		assertFalse(hasNamed(manifest, "service", "me.app.fermatax.auto.MirrorService"));
 		assertFalse(hasNamed(manifest, "service", "me.app.fermatax.auto.MirrorServiceFS"));
@@ -110,8 +112,29 @@ public class AutoManifestPolicyTest {
 		assertFalse(hasNamed(manifest, "activity", "me.app.fermatax.auto.ProjectionActivity"));
 		assertFalse(hasNamed(manifest, "service",
 				"me.app.fermatax.auto.XposedEventDispatcherService"));
-		assertFalse(hasNamed(manifest, "meta-data", "xposedmodule"));
-		assertFalse(new File("src/auto/assets/xposed_init").exists());
+	}
+
+	@Test
+	public void installSourceModuleIsVisibleToLsposedAndScopedToAndroidAutoOnly() throws Exception {
+		Document manifest = parse("src/auto/AndroidManifest.xml");
+		Element module = findNamed(manifest, "meta-data", "xposedmodule");
+		assertNotNull(module);
+		assertEquals("application", module.getParentNode().getNodeName());
+		assertEquals("true", module.getAttributeNS(ANDROID_NS, "value"));
+		assertNotNull(findNamed(manifest, "meta-data", "xposedminversion"));
+		assertNotNull(findNamed(manifest, "meta-data", "xposeddescription"));
+		Element scope = findNamed(manifest, "meta-data", "xposedscope");
+		assertNotNull(scope);
+		assertEquals("@array/xposedscope", scope.getAttributeNS(ANDROID_NS, "resource"));
+
+		NodeList items = parse("src/auto/res/values/arrays.xml").getElementsByTagName("item");
+		assertEquals(1, items.getLength());
+		assertEquals("com.google.android.projection.gearhead", items.item(0).getTextContent().trim());
+
+		// LSPosed loads the class by the name in this file: a rename must not leave it behind.
+		String entry = new String(Files.readAllBytes(new File("src/auto/assets/xposed_init").toPath()),
+				StandardCharsets.UTF_8).trim();
+		assertTrue(new File("src/auto/java/" + entry.replace('.', '/') + ".java").isFile());
 	}
 
 	@Test
