@@ -17,7 +17,7 @@ final class YoutubeReloadCoordinator {
 					"var v=fermataActiveContentVideo();" +
 					"if(!v)return '{}';" +
 					"return JSON.stringify({id:fermataPageVideoId(),playing:!v.paused&&!v.ended," +
-					"audible:!v.muted&&v.volume>0,volume:v.volume});})()", value -> {
+					"audible:!v.muted&&v.volume>0});})()", value -> {
 				if (!shouldDispatch(generation, view.reloadAudioGeneration(),
 						dispatchedGeneration)) return;
 				view.captureReloadAudioState(value);
