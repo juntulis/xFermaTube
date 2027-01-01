@@ -15,6 +15,8 @@
 > **One app, two ways to reach the car screen.** **Android Auto** plays YouTube, web video and your own video files with synced sound. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. [What each way has](#what-each-way-has) lists the differences.
 >
 > **New in 1.4 (Projection):** each phone app opens in its own place and width, Gemini finds nearby places, and the phone's volume goes to the maximum in the car. 1.4.1 repairs the steering wheel buttons for the phone app that is playing, and more. See [What's new in 1.4.1](#whats-new-in-141).
+>
+> **1.4.2 (Android Auto):** next and previous work for YouTube also with Waze in front. See [What's new in 1.4.2](#whats-new-in-142).
 
 <p align="center">
   <img src="screenshots/01-home.png" width="800" alt="The dashboard on the car screen">
@@ -98,7 +100,7 @@ What you get on the car screen:
 | Floating mini player | no | yes |
 | Gemini by voice | no | yes |
 | Needs | Android Auto app, Unknown sources | Android Auto app off, a car certificate, the one-time car sound setup |
-| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig) | yes, in one car (what 1.4.0 changed: only in part; what 1.4.1 changed: not yet, see below) |
+| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig; what 1.4.2 changed: not yet) | yes, in one car (what 1.4.0 changed: only in part; what 1.4.1 changed: not yet, see below) |
 
 Projection needs a car certificate that can't be shipped with the app. Without one, use the Android Auto way.
 
@@ -109,6 +111,12 @@ Local files: open **Files** on the car screen and add a folder once on the phone
 If you want YouTube with your account, sign in on the phone. The car uses the same session.
 
 Updates: the app checks GitHub once a day and offers new versions on the phone (never betas). Tapping **Update** installs it the same way as the install-record fix, so the car keeps showing it. You can turn the check off in Settings → Updates.
+
+## What's new in 1.4.2
+
+Android Auto only. Checked by unit tests, **not yet in a car**.
+
+- **Next and previous with another app in front**: with Waze in front and xFermaTube in the mini player or in split screen, only play and pause reached a playing YouTube video; next and previous were dropped. Now they reach it too.
 
 ## What's new in 1.4.1
 

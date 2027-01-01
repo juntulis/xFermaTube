@@ -106,13 +106,17 @@ final class YoutubeSessionEngine implements MediaEngine {
 
 	@Override
 	public void prepare(PlayableItem requested) {
-		if (closed || !admissionCurrent()) return;
+		if (closed) return;
 		if (requested.isPlaybackTransportCommand()) {
+			// Next / previous attaches nothing, so the page that already plays needs only its host
+			// lease. Android Auto pauses the app while Waze is in front (also with the app in the
+			// mini player or in split screen), and the wheel keys must work there like play / pause.
 			YoutubeMediaEngine current = delegate;
-			if (current != null) current.prepare(requested);
-			else runtime.requestHost(this);
+			if (current == null) runtime.requestHost(this);
+			else if (callback.getVideoOutputCoordinator().isAdmissionCurrent()) current.prepare(requested);
 			return;
 		}
+		if (!admissionCurrent()) return;
 		PlayableItem resolved = PlayableItemResolver.unwrap(requested);
 		YoutubeDescriptorItem item = descriptorItem(resolved);
 		YoutubeItem nextDescriptor = null;
