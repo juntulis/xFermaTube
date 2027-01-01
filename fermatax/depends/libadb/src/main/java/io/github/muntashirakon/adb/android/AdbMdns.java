@@ -57,8 +57,9 @@ public class AdbMdns {
     private final NsdManager.DiscoveryListener mDiscoveryListener;
     private final NsdManager mNsdManager;
 
+    // xFermaTube: both guarded by this: stop() comes from any thread, and the listener may be stopped only once
     private boolean mRegistered;
-    private boolean mRunning;
+    private volatile boolean mRunning;
     @Nullable
     private String mServiceName;
 
@@ -71,7 +72,7 @@ public class AdbMdns {
         mDiscoveryListener = new DiscoveryListener(this);
     }
 
-    public void start() {
+    public synchronized void start() {
         if (mRunning) return;
         mRunning = true;
         if (!mRegistered) {
@@ -79,7 +80,7 @@ public class AdbMdns {
         }
     }
 
-    public void stop() {
+    public synchronized void stop() {
         if (!mRunning) return;
         mRunning = false;
         if (mRegistered) {
@@ -91,11 +92,13 @@ public class AdbMdns {
         return mRunning;
     }
 
-    private void onDiscoveryStart() {
+    private synchronized void onDiscoveryStart() {
         mRegistered = true;
+        // xFermaTube: stopped before the system said it had started: it would have gone on for good
+        if (!mRunning) mNsdManager.stopServiceDiscovery(mDiscoveryListener);
     }
 
-    private void onDiscoverStop() {
+    private synchronized void onDiscoverStop() {
         mRegistered = false;
     }
 
@@ -110,7 +113,7 @@ public class AdbMdns {
     }
 
     private void onServiceResolved(NsdServiceInfo serviceInfo) {
-        if (!mRunning) return;
+        if (!mRunning || serviceInfo.getHost() == null) return;
         try {
             for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 for (InetAddress inetAddress : Collections.list(networkInterface.getInetAddresses())) {

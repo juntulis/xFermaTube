@@ -160,6 +160,9 @@ public class MainActivityDelegate extends ActivityDelegate
 	private PhoneBottomMenuController phoneBottomMenuController;
 	private PhonePlaybackCarHeaderController phonePlaybackCarHeaderController;
 	private PhoneSupportBannerController phoneSupportBannerController;
+	/** The phone's notice that the car's phone certificate ends; null on the car screen. */
+	@Nullable
+	private me.aap.fermata.xf.XfCertNotice xfCertNotice;
 	private final me.aap.fermata.ui.glass.rail.GlassNavigationRailController glassRailController = new me.aap.fermata.ui.glass.rail.GlassNavigationRailController();
 	private FutureSupplier<?> contentLoading;
 	private final AsyncOperationController contentOperations =
@@ -674,6 +677,7 @@ public class MainActivityDelegate extends ActivityDelegate
 		clearScreenOnFlags();
 		AddonManager.get().onActivityResume(this);
 		onHostForegrounded();
+		if (!isCarActivity()) post(() -> me.aap.fermata.xf.XfCarMode.returnToCar(getContext()));
 	}
 
 	/** Called when an existing phone or projected host becomes visible again. */
@@ -896,6 +900,7 @@ public class MainActivityDelegate extends ActivityDelegate
 		if (barsHidden) tb.setVisibility(GONE);
 		else tb.refreshMediatorVisibility();
 		glassRailController.setBarsHidden(barsHidden);
+		if (xfCertNotice != null) xfCertNotice.show();
 		UiShellController.onRouteChanged(this);
 	}
 
@@ -913,6 +918,12 @@ public class MainActivityDelegate extends ActivityDelegate
 		if (phoneSupportBannerController != null) {
 			phoneSupportBannerController.start();
 		}
+		xfRefreshCertNotice();
+	}
+
+	/** The car connection or its certificates changed: the notice at the top may be due, or not any more. */
+	public void xfRefreshCertNotice() {
+		if (xfCertNotice != null) xfCertNotice.refresh();
 	}
 
 	private boolean isCurrentSplitMode() {
@@ -1523,6 +1534,9 @@ public class MainActivityDelegate extends ActivityDelegate
 			phoneSupportBannerController = new PhoneSupportBannerController(this,
 					a.findViewById(R.id.phone_support_banner));
 			phoneSupportBannerController.start();
+			if (!isCarActivity()) {
+				xfCertNotice = new me.aap.fermata.xf.XfCertNotice(this, a.findViewById(R.id.xf_cert_notice));
+			}
 		}
 		controlPanel.bind(getMediaServiceBinder());
 		if (BuildConfig.DEBUG && (xfTestHook == null)) xfTestHook = me.aap.fermata.xf.XfTestHook.register(this);

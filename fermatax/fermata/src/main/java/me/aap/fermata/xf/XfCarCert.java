@@ -70,8 +70,48 @@ public final class XfCarCert {
 		return names;
 	}
 
+	/** An imported certificate; {@code notAfter}: when it ends (ms), 0 if its file can't be read. */
+	public record Info(String name, long notAfter) {
+		boolean expired(long now) {
+			return (notAfter != 0) && (notAfter <= now);
+		}
+	}
+
+	/**
+	 * The imported certificates in the order they are offered to the car: those that have expired come last (as
+	 * PhoneCertificates.offerOrder has it). Only the certificate is read, never its private key.
+	 */
+	public static List<Info> infos(Context ctx, long now) {
+		List<Info> l = new ArrayList<>();
+		File dir = new File(ctx.getFilesDir(), DIR);
+		for (String name : entries(ctx)) l.add(new Info(name, notAfter(new File(new File(dir, name), "chain.pem"))));
+		l.sort((a, b) -> Boolean.compare(a.expired(now), b.expired(now))); // stable: by name within each half
+		return l;
+	}
+
+	private static long notAfter(File chain) {
+		try (InputStream in = new java.io.FileInputStream(chain)) {
+			// The first one is the phone's own (store() puts it there); the rest are its issuers.
+			return ((X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in)).getNotAfter().getTime();
+		} catch (Exception e) {
+			return 0;
+		}
+	}
+
+	/** Settings: "Valid until 31 Dec 2026" or "Expired on 31 Dec 2026…"; "" when the date is unknown. */
+	public static String validity(Context ctx, Info c, long now) {
+		if (c.notAfter() == 0) return "";
+		return ctx.getString(c.expired(now) ? R.string.xf_cert_expired_on : R.string.xf_cert_valid_until,
+				date(c.notAfter()));
+	}
+
+	static String date(long ms) {
+		return java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(new java.util.Date(ms));
+	}
+
 	public static void remove(Context ctx, String name) {
-		deleteRecursively(new File(new File(ctx.getFilesDir(), DIR), safe(name)));
+		// The name as listed: safe() would cut a long one's " (2)" off and take the other certificate.
+		if (entries(ctx).contains(name)) deleteRecursively(new File(new File(ctx.getFilesDir(), DIR), name));
 	}
 
 	/** What the user has picked so far: the two halves may come from one pick or from two. */

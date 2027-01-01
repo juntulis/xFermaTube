@@ -59,6 +59,14 @@ already compliant.
   - `car/CarSession.kt` → `ProjectionSession.kt`: a reduced rewrite (video and touch only) that
     keeps AARE's service selection, video configuration choice and encoder wiring.
 
+## Car dashboard font: Roboto Flex
+
+- Source: https://github.com/googlefonts/roboto-flex, Copyright The Roboto Flex Project Authors,
+  SIL Open Font License 1.1.
+- Files: `fermata/src/auto/res/font/xf_flex.ttf` and `xf_flex_ext.ttf`, subsets (Latin, Latin Extended) of the
+  variable font with narrower axes. The licence text is in the app's licences page
+  (`fermata/src/auto/res/raw/phone_apps_licenses.html`).
+
 ## Xtream References
 
 ### zGrav/xtream-iptv-player

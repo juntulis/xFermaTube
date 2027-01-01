@@ -27,9 +27,16 @@ object LiveProtocol {
     /** A function the model may call instead of talking. */
     class Tool(@JvmField val name: String, @JvmField val description: String, @JvmField val params: List<Param> = emptyList())
 
-    /** The first message of a session; the server answers it with [Event.Ready]. */
+    /**
+     * The first message of a session; the server answers it with [Event.Ready]. [thinkingBudget]: how many tokens
+     * the model may think for before it answers (0: none), null to leave it to the model ([LiveModels.thinkingBudget]).
+     */
     @JvmStatic
-    fun setup(model: String, language: String?, voice: String?, instruction: String, tools: List<Tool>, search: Boolean): String {
+    @JvmOverloads
+    fun setup(
+        model: String, language: String?, voice: String?, instruction: String, tools: List<Tool>, search: Boolean,
+        thinkingBudget: Int? = null,
+    ): String {
         val gen = JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
         if (!language.isNullOrBlank() || !voice.isNullOrBlank()) {
             val speech = JSONObject()
@@ -39,6 +46,7 @@ object LiveProtocol {
             if (!language.isNullOrBlank()) speech.put("languageCode", language)
             gen.put("speechConfig", speech)
         }
+        if (thinkingBudget != null) gen.put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
         val toolList = JSONArray()
         if (tools.isNotEmpty()) {
             val decls = JSONArray()

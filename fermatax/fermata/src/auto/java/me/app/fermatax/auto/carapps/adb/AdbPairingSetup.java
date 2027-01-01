@@ -43,9 +43,8 @@ public final class AdbPairingSetup {
 	private AdbPairingSetup() {
 	}
 
-	/** Wireless debugging needs Wi-Fi; with it already on the phone is on Wi-Fi anyway. */
+	/** Wireless debugging needs Wi-Fi. Its switch says nothing about that: on Android 17 it stays on without Wi-Fi. */
 	public static boolean onWifi(Context ctx) {
-		if (wirelessDebuggingOn(ctx)) return true;
 		try {
 			return wifiCheck.test(ctx);
 		} catch (RuntimeException ex) {

@@ -43,7 +43,13 @@
   var MAX_W = 1280;          // kadrai ne platesni nei 1280 px
   var MAX_PENDING = 3;       // kiek createImageBitmap gali vykti vienu metu; daugiau = kadras praleidžiamas
   var GEOM_MS = 250;         // video vietos/dydžio tikrinimo intervalas (ne kiekviename kadre)
-  var CAP_MIN_MS = 28;       // ne daugiau ~30 kadrų/s kopijuojama (60 fps video – kas antras)
+  // Vėlinamas video rodomas ne dažniau kaip 30 k/s (sprendimas 2026-12-25; meniu ir programos lieka 60):
+  // greitesnio kopijuojamas kas antras kadras (tarpas bent CAP_MIN_MS): 60 → 30, 50 → 25, 48 → 24, visada tolygiai.
+  // srcGap – vidutinis kadrų, kurie tikrai ateina, tarpas (ms). Kai telefonas pats meta kadrus (Taycan 2026-12-25:
+  // iš 50 k/s ateidavo 33–38 netolygiai), kas antras duotų tik 21–22, todėl tada imami visi atėję.
+  var CAP_MIN_MS = 28, THIN_ON_MS = 21.5, THIN_OFF_MS = 25;
+  var THIN_DELAY_MS = 1500;  // didesnei delsai retinama visada: eilėje per daug kadrų (~3 MB kiekvienas)
+  var srcGap = 33, srcMt = -1, thin = false;
   var capMt = -1;            // paskutinio kopijuoto kadro media laikas (s)
   var delayMs = parseInt((siteMs != null ? siteMs : stored('xf_video_delay_ms')) || '0', 10) || 0;
 
@@ -69,7 +75,7 @@
   function clamp01(v) { return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0; }
   readBadgePos();
   // Diagnostika: per paskutinę sekundę
-  var st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }, stats = { capFps: 0, drawFps: 0, skip: 0, bmpMs: 0 }, statsAt = 0;
+  var st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0, raf: 0 }, stats = { capFps: 0, drawFps: 0, skip: 0, bmpMs: 0 }, statsAt = 0;
 
   function activeVideo() {
     if (testVid) return testVid;   // sinchronizacijos testo metu vėlinamas testo video
@@ -1038,13 +1044,14 @@
     if (noHear) return;
     stateTimer = setTimeout(sendState, PROJ ? 250 : 1500);
   }
-  function sendState() {
+  // ok = true: mikrofonas patvirtino dabartinę delsą – programa ją susieja su dabartine automobilio garso atsarga.
+  function sendState(ok) {
     stateTimer = 0;
     try {
       // K ir tada, kai jis tik išsaugotas (ankstesnis pranešimas galėjo nespėti išeiti prieš puslapio uždarymą).
       var k = kKnown() ? Math.max(-500, Math.min(500, linkK())) : null;
       if (CONN && window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_STATE, CONN + ';' + delayMs + ';' + micOffset +
-        (k != null ? ';' + k : ''));
+        (k != null ? ';' + k : '') + (ok === true ? ';ok' : ''));
     } catch (e) {}
   }
   // Puslapis uždaromas, kol pranešimas dar laukia: išsiunčiamas iškart, kitaip naujas puslapis gautų seną sėklą.
@@ -1175,7 +1182,7 @@
     recent.push({ ms: res.ms, at: now, w: w, n: tryN, sig: sigRaw, wait: measWait });
     if (recent.length > POOL_N) recent.shift();
     var grp = near(res.ms, AGREE_MS), W = weight(grp), med = voteMedian(grp), target = clamp(med - micOffset);
-    var tag = '🎤 ' + res.ms + ' (' + res.conf + '/' + res.ratio + ', level ' + res.lv + (w > 1 ? ', x2' : '') + (res.kept ? ', kept' : '') + (res.backed ? ', unsure but as before' : '') + (res.ts === false ? ', no ts' : '') +
+    var tag = '🎤 ' + res.ms + ' (' + res.conf + '/' + res.ratio + ', level ' + res.lv + (w > 1 ? ', x2' : '') + (res.kept ? ', kept' : '') + (res.backed ? ', unsure but as before' : '') + (res.ts === false ? ', no ts' : '') + (res.mic ? ', ' + res.mic : '') +
       (res.signal ? ', signal ' + res.sig + ' + k ' + linkK() + (kKnown() ? '' : ' default') + (res.instead ? ' instead of ' + res.instead : '') :
         (res.sig != null ? ', signal ' + res.sig : '')) + ')';
 
@@ -1197,6 +1204,7 @@
       } else {
         stableN++;
         logAuto(tag + ' → ok (' + delayMs + ', median ' + target + ')', true);
+        if (PROJ && !noHear) sendState(true);
         autoSchedule(stableInterval());
       }
       updateDiag();
@@ -1467,7 +1475,7 @@
     g.ch = Math.max(1, Math.round(g.height * k));
     var key = [g.pos, g.left, g.top, g.width, g.height, g.cw, g.ch, g.cover].join(',');
     geom = g;
-    if (key === geomKey) return;
+    if (key === geomKey) { checkFit(); return; }
     geomKey = key;
     var s = canvas.style;
     s.setProperty('position', g.pos, 'important');
@@ -1477,6 +1485,7 @@
     redraw = true;
     // Kadrus fiksuojam ne didesnius, nei jie bus nupiešti.
     capW = Math.max(160, Math.min(MAX_W, g.cw));
+    checkFit();
     placeUi(g);
   }
 
@@ -1530,16 +1539,76 @@
     if (opacity !== v) { opacity = v; canvas.style.opacity = v; }
   }
 
+  // Originalus <video> po canvas'u nematomas, bet kiekvienas jo kadras vis tiek perpiešdavo ekraną: 25 k/s filmas
+  // automobiliui duodavo dar 25 bereikalingus kadrus kitu metu nei canvas (sukomponuoti, suspausti, išsiųsti).
+  // Kol canvas jį visą dengia, originalas permatomas: Chromium tada jo į ekraną nebesiunčia, o kadrus toliau
+  // iššifruoja ir duoda visus (requestVideoFrameCallback juos užsako). Kokybei ir garsui tai nieko nekeičia.
+  // opacity, ne visibility: pagal visibility programa ieško reklamos (YoutubeScripts AD_SKIP visible()).
+  // __xfBare: mūsų pačių skriptams (StremioWebAudioBridge visible()), kad toks video tebėra rodomas.
+  var bare = null, fits = false;
+  function coverSource() {
+    var on = capturing && opacity === '1' && fits && !!shown && document.fullscreenElement !== video;
+    if (bare && (!on || bare !== video)) { bare.style.removeProperty('opacity'); bare.__xfBare = false; bare = null; }
+    if (on && !bare) { video.style.setProperty('opacity', '0', 'important'); video.__xfBare = true; bare = video; }
+  }
+
+  // Kadrą, kurio nekopijuojam, permatomo video irgi reikia „paimti“: kitaip Chromium jį skaičiuoja kaip išmestą
+  // (dropped), o YouTube dėl tokių kadrų pats sumažina kokybę. VideoFrame tik paima nuorodą, nieko nekopijuoja.
+  function useFrame() {
+    if (bare !== video || !window.VideoFrame) return;
+    try { new VideoFrame(video).close(); } catch (e) {}
+  }
+
+  // Ar canvas tikrai dengia visą video (puslapis galėjo jį perkelti ar pakeisti dydį).
+  function checkFit() {
+    var c = canvas.getBoundingClientRect(), v = video.getBoundingClientRect();
+    fits = c.width > 0 && c.left <= v.left + 1.5 && c.top <= v.top + 1.5 && c.right >= v.right - 1.5 && c.bottom >= v.bottom - 1.5;
+    // Puslapis pats nuėmė mūsų stilių: uždedam iš naujo.
+    if (bare && bare.style.opacity !== '0') bare = null;
+  }
+
+  // Projekcija: programa duoda __xfCapQ – nustatymo „Highest quality limit“ lygį (pvz. hd1080). YouTube „auto“ jo
+  // nežino ir gali pasirinkti 1440p ar 4K, o plačiau nei MAX_W vis tiek nepiešiama. Ranka pasirinkta kokybė
+  // (⋮ meniu) neliečiama. Riba uždedama tik viršijus: žemiau jos „auto“ toliau prisitaiko prie ryšio.
+  var Q_ORDER = ['tiny', 'small', 'medium', 'large', 'hd720', 'hd1080', 'hd1440', 'hd2160', 'hd2880', 'hd4320', 'highres'];
+  var capQAt = 0;
+  function capQuality() {
+    var cap = Q_ORDER.indexOf(window.__xfCapQ || 'highres');
+    if (cap < 0 || cap === Q_ORDER.length - 1 || WEB || window.__fermataQualityLocked || !video || video.paused) return;
+    if (Date.now() - capQAt < 5000) return;
+    try {
+      var p = ytp(), q = p.getPlaybackQuality();
+      if (Q_ORDER.indexOf(q) <= cap) return;
+      // (šio video lygiai eina nuo aukščiausio; tikslaus gali nebūti)
+      var best = p.getAvailableQualityLevels().filter(function (l) { var i = Q_ORDER.indexOf(l); return i >= 0 && i <= cap; })[0];
+      if (!best) return;
+      capQAt = Date.now();
+      p.setPlaybackQualityRange(best, best);
+      logAuto('video quality ' + q + ' → ' + best + ': the limit in Settings');
+    } catch (e) {}
+  }
+
+  // Kaip dažnai video iš tikrųjų duoda kadrus: pagal tai sprendžiama, ar kas antrą praleisti (thin).
+  function noteGap(mt) {
+    var g = (mt - srcMt) * 1000 / (video.playbackRate || 1);
+    srcMt = mt;
+    if (!(g > 0 && g < 500)) return;   // tas pats kadras, prasukta ar naujas video
+    srcGap += (Math.min(g, 100) - srcGap) * 0.03;
+    if (thin ? srcGap > THIN_OFF_MS : srcGap < THIN_ON_MS) thin = !thin;
+  }
+
   function onFrame(now, meta) {
     if (!capturing || !video) return;
     lastVfcAt = performance.now();
     vfcId = video.requestVideoFrameCallback(onFrame);
     if (delayMs <= 0 || !video.videoWidth) return;
     st.src++;
+    var mt = meta ? meta.mediaTime : video.currentTime;
+    noteGap(mt);
     var nowMs = performance.now();
     // Užstrigęs createImageBitmap (negrįžta) neturi amžinai blokuoti gaudymo
     if (pending >= MAX_PENDING && nowMs - pendingAt > 2000) { pending = 0; pgen++; }
-    if (pending >= MAX_PENDING) { st.skip++; return; }   // telefonas nespėja: nekaupiam eilės
+    if (pending >= MAX_PENDING) { st.skip++; useFrame(); return; }   // telefonas nespėja: nekaupiam eilės
     var w = Math.min(video.videoWidth, capW);
     var h = Math.round(video.videoHeight * w / video.videoWidth);
     // Laikas, kada kadras turėjo pasirodyti ekrane (tolygus tempas), o ne kada suveikė callback'as.
@@ -1547,13 +1616,13 @@
     // Naujesnio Android Auto lange laikas gali būti klaidingas: kadras „iš ateities“ užkimšdavo eilę
     // ir visi vėlesni būdavo atmetami (t <= lastT), vaizdas sustingdavo iki prasukimo.
     if (!(t > nowMs - 1000 && t < nowMs + 1000)) t = nowMs;
-    // 60 fps video (720p60): vėlinamas vaizdas rodomas ne daugiau kaip ~30 kadrų/s, nes kiekvieno kadro kopija ir
-    // piešimas dvigubina darbą ir kaitina telefoną. Riba galioja tik šiam grotuvui: likęs automobilio ekranas gali
-    // eiti 60 kadrų/s (nustatymas „Frames per second“). Imamas kadras ne dažniau kaip kas CAP_MIN_MS video laiko (30 fps video – visi
-    // kadrai). Matuojama media laiku, ne ekrano laiku: expectedDisplayTime pririštas prie vsync, todėl 30 fps
-    // kadras, pavėlavęs vienu vsync, duodavo 16 ms tarpą ir kitas būdavo atmetamas (~15 fps vietoj 30).
-    var mt = meta ? meta.mediaTime : video.currentTime;
-    if (!testVid && mt > capMt && (mt - capMt) * 1000 / (video.playbackRate || 1) < CAP_MIN_MS) return;
+    // Retinama (žr. THIN_ON_MS), nes kiekvieno kadro kopija ir piešimas dvigubina darbą ir kaitina telefoną. Riba
+    // galioja tik šiam grotuvui: likęs automobilio ekranas gali eiti 60 kadrų/s (nustatymas „Frames per
+    // second“). Matuojama media laiku, ne ekrano laiku: expectedDisplayTime
+    // pririštas prie vsync, todėl 30 fps kadras, pavėlavęs vienu vsync, duodavo 16 ms tarpą ir kitas būdavo
+    // atmetamas (~15 fps vietoj 30).
+    if (!testVid && (thin || delayMs > THIN_DELAY_MS) && mt > capMt &&
+      (mt - capMt) * 1000 / (video.playbackRate || 1) < CAP_MIN_MS) { useFrame(); return; }
     capMt = mt;
     var g0 = gen, t0 = nowMs, pg = pgen;
     if (pending === 0) pendingAt = nowMs;
@@ -1589,8 +1658,8 @@
       capFps: Math.round(st.cap / sec), drawFps: Math.round(st.drawn / sec), skip: st.skip,
       bmpMs: st.cap ? Math.round(st.bmpMs / st.cap) : 0
     };
-    perf.cap += st.cap; perf.drawn += st.drawn; perf.skip += st.skip; perf.bmpMs += st.bmpMs; perf.src += st.src;
-    st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 };
+    perf.cap += st.cap; perf.drawn += st.drawn; perf.skip += st.skip; perf.bmpMs += st.bmpMs; perf.src += st.src; perf.raf += st.raf;
+    st = { cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0, raf: 0 };
     statsAt = now;
     updateDiag();
     logPerf(now);
@@ -1598,36 +1667,42 @@
 
   // Kaitimo stebėjimui: kartą per minutę į programos žurnalą, kiek darbo daro vėlinimas (puslapis veikia
   // atskirame WebView procese, todėl programos CPU eilutėje jo nėra).
-  // src – kiek kadrų davė pats video; dropped – kiek jų telefonas neiššifravo ar išmetė (video kokybės API).
-  var perf = { at: 0, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }, dropAt = -1, dropVid = null;
+  // src – kiek kadrų pasiekė puslapį iš all, kiek jų turi pats video; dropped – kiek jų telefonas neiššifravo ar
+  // išmetė (video kokybės API); raf – kaip dažnai puslapis iš viso gali piešti (ekrano taktas).
+  var perf = { at: 0, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0, raf: 0 }, dropAt = -1, allAt = 0, dropVid = null;
   function droppedSince() {
     try {
       var q = video && video.getVideoPlaybackQuality && video.getVideoPlaybackQuality();
       if (!q) return null;
-      var d = q.droppedVideoFrames || 0, r = (dropVid === video && dropAt >= 0 && d >= dropAt) ? d - dropAt : null;
-      dropAt = d; dropVid = video;
+      var d = q.droppedVideoFrames || 0, all = q.totalVideoFrames || 0;
+      var r = (dropVid === video && dropAt >= 0 && d >= dropAt && all >= allAt) ? { dropped: d - dropAt, all: all - allAt } : null;
+      dropAt = d; allAt = all; dropVid = video;
       return r;
     } catch (e) { return null; }
   }
   var perfLogAt = -300000;
   function logPerf(now) {
-    if (!perf.at) { perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 }; droppedSince(); return; }
+    if (!perf.at) { perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0, raf: 0 }; droppedSince(); return; }
     if (now - perf.at < 60000) return;
     var sec = (now - perf.at) / 1000, p = perf;
-    perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0 };
-    var dropped = droppedSince();
+    perf = { at: now, cap: 0, drawn: 0, skip: 0, bmpMs: 0, src: 0, raf: 0 };
+    var q = droppedSince(), dropped = q ? q.dropped : null;
     if (!video || !(p.cap + p.drawn)) return;
-    // Kas minutę tik kai kadrai krenta; kai viskas gerai ar pauzė – kas 5 min.
-    var bad = !video.paused && (p.drawn / sec < 27 || p.skip > 0 || dropped > 5);
+    // Kas minutę tik kai kadrai krenta; kai viskas gerai ar pauzė – kas 5 min. Lyginama su paties video kadrais:
+    // 24–25 k/s filmui 25 nupiešti kadrai yra visi. Retinant (thin) kas antras – pagal taisyklę.
+    var bad = !video.paused && (p.skip > 0 || dropped > 5 ||
+      (q ? p.drawn < q.all * (thin ? 0.42 : 0.85) : p.drawn / sec < 20));
     if (!bad && now - perfLogAt < 300000) return;
     perfLogAt = now;
     try {
       if (window.Fermata && window.Fermata.event) window.Fermata.event(JS_XF_LOG, (CONN || '-') + ' perf: video ' +
         video.videoWidth + 'x' + video.videoHeight + (video.paused ? ' paused' : '') + ' ' + Math.round(p.src / sec) +
-        ' fps' + (dropped != null ? ' (dropped ' + dropped + ')' : '') + ', copied ' +
+        (q ? ' of ' + Math.round(q.all / sec) : '') + ' fps' + (q ? ' (dropped ' + dropped + ')' : '') +
+        ', page ' + Math.round(p.raf / sec) + ' Hz, copied ' +
         Math.round(p.cap / sec) + ' fps (' + (p.cap ? Math.round(p.bmpMs / p.cap) : 0) + ' ms each), drawn ' +
-        Math.round(p.drawn / sec) + ' fps, skipped ' + p.skip + ', canvas ' + (canvas ? canvas.width + 'x' + canvas.height : '-') +
-        ', delay ' + delayMs + ' ms');
+        Math.round(p.drawn / sec) + ' fps' + (thin ? ' (every 2nd)' : '') +
+        ', skipped ' + p.skip + ', canvas ' + (canvas ? canvas.width + 'x' + canvas.height : '-') +
+        ', delay ' + delayMs + ' ms' + (PROJ ? ', limit ' + (window.__xfCapQ || '-') : ''));
     } catch (e) {}
   }
 
@@ -1635,7 +1710,9 @@
   // stovinčio kadro). Paskutinis kadras lieka canvas'e; wake() paleidžia ciklą vėl (naujas kadras, play, seek...).
   function draw(now) {
     rafId = requestAnimationFrame(draw);
+    st.raf++;
     drawFrame(now);
+    coverSource();
     if (idle()) { cancelAnimationFrame(rafId); rafId = 0; }
   }
 
@@ -1746,6 +1823,7 @@
     flush();
     if (shown) { shown.bmp.close(); shown = null; }
     if (canvas) { canvas.style.display = 'none'; opacity = ''; }
+    coverSource();
   }
 
   function onSeek() { flush(); wake(); }
@@ -1896,6 +1974,7 @@
       }
       ensureStyle();
       placeElements();
+      capQuality();
       // Programos nustatymas „Show sync badge“: išjungus ženkliukas nerodomas, vėlinimas ir auto veikia toliau.
       if (ui) ui.classList.toggle('xf-off', window.__xfBadge === false);
       // Programos nustatymas „⏱ position“ pasikeitė: perkeliam.

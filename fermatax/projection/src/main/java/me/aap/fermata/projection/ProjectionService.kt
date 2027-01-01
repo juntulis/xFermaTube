@@ -4,12 +4,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -24,13 +28,20 @@ import me.aap.fermata.projection.transport.UsbAccessoryTransport
 import me.aap.fermata.projection.transport.wireless.WirelessConnector
 import me.aap.fermata.projection.transport.wireless.WirelessPermissions
 import me.aap.fermata.projection.transport.wireless.WirelessReceiver
+import me.aap.fermata.projection.transport.wireless.WirelessReturn
+import me.aap.fermata.projection.video.KeptScreen
 import net.prototux.aare.aap.PhoneIdentity
 import net.prototux.aare.aap.Transport
 import net.prototux.aare.aap.cert.SelfSignedCertificate
 
 /**
  * Keeps the Projection mode alive while a head unit is connected: a foreground service holding at
- * most one [ProjectionSession], fed by a USB accessory (the car) or the adb desk-test server.
+ * most one [ProjectionSession], fed by a USB accessory (the car), the car's Wi-Fi or the adb desk-test server.
+ *
+ * The car's cable plugged in during a Wi-Fi session takes the projection over, and pulled again gives it back to
+ * Wi-Fi: the car screen ([kept]) and the car's Bluetooth link ([WirelessConnector.cableTakesOver]) outlive the
+ * change, so what was open and playing goes on (2026-12-22). A car that does not look at the cable while it is on
+ * Wi-Fi is made to: [handover].
  */
 class ProjectionService : Service(), ProjectionSession.Listener {
     private val main = Handler(Looper.getMainLooper())
@@ -40,6 +51,8 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     private var sessionFromAdb = false
     /** The phone certificate the current session offered. */
     private var offeredCert: PhoneCertificates.Entry? = null
+    /** The last session ended with the car hanging up in the TLS handshake, taken for a dropped link. */
+    private var hungUpInHandshake = false
     /** A wireless connect in progress (main thread; the connecting thread compares against it). */
     @Volatile private var wireless: WirelessConnector? = null
     /** The car of the last wireless start, for a reconnect over its kept Bluetooth link. */
@@ -47,6 +60,63 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     /** When the wireless connect in progress began, and whether its thread still works on it. */
     private var wirelessSince = 0L
     @Volatile private var wirelessOver: WirelessConnector? = null
+    /** The connect in progress is the app's own idea ([WirelessReturn]): when it fails, nobody is told. */
+    private var wirelessReturning = false
+    /** A cable whose accessory could not be opened yet, about to be tried once more (main thread). */
+    private var usbRetry: Runnable? = null
+    /** The car screen of a session whose link is gone, while the next one is on its way (main thread). */
+    private var kept: KeptScreen? = null
+    private val keptTooLong = Runnable {
+        Log.i(TAG, "no car took the kept car screen: closing it")
+        dropKept()
+    }
+    /** The car whose Wi-Fi session the cable took over (or came after): gone back to when the cable is pulled. */
+    private var cableReplaced: String? = null
+    /** The car left Wi-Fi with a cable in the phone: ends the projection unless the cable's session comes. */
+    private var farewell: Runnable? = null
+    /** Leaves Wi-Fi for a cable the car does not take by itself. */
+    private val handover = CableHandover(object : CableHandover.Host {
+        override fun now() = SystemClock.elapsedRealtime()
+        override fun post(r: Runnable, delayMs: Long) {
+            main.postDelayed(r, delayMs)
+        }
+        override fun cancel(r: Runnable) = main.removeCallbacks(r)
+        override fun whyNotYet(): String? {
+            val s = session
+            // A phone call or Gemini's talk would break off.
+            val quiet = runCatching { getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL }.getOrDefault(true)
+            return when {
+                s == null || !s.wireless || s.headUnitName.isEmpty() -> "the Wi-Fi session is still starting"
+                !quiet -> "a call or the voice assistant is on"
+                !CableReplug.ready() -> "the helper that can offer the phone to the car anew does not run"
+                else -> null
+            }
+        }
+        override fun leaveWifi() = leaveWifiForCable()
+        override fun plugged() = powered()
+        override fun replug(reset: Boolean, done: () -> Unit) {
+            Thread({
+                Log.i(TAG, "cable: the phone leaves it and comes back: " + CableReplug.run(reset))
+                main.post(done)
+            }, "xf-cable-replug").start()
+        }
+        override fun dropBluetoothLink() = cableReplaced?.let { WirelessConnector.dropLinkOf(it) } ?: false
+        override fun backToWifi() = wifiAfterNoCable()
+        override fun log(what: String) {
+            Log.i(TAG, "cable: $what")
+        }
+    })
+    private val usbState = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = cableState(intent)
+    }
+
+    /** [ACTION_USB_STATE]. A charger has no data: never "connected"; and without the USB mode the car's cable is not ours. */
+    private fun cableState(intent: Intent) {
+        fun has(extra: String) = intent.getBooleanExtra(extra, false)
+        // (nor is one the phone shares its internet over)
+        val on = has("connected") && has("configured") && !has("rndis") && !has("ncm") && UsbAccessoryActivity.isEnabled(this)
+        handover.usb(on, on && has("accessory"))
+    }
     private var status = "Waiting for a head unit"
     /** Show the test pattern instead of the app (extra "test" on any start command). */
     private var testPattern = false
@@ -93,6 +163,10 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        runCatching {
+            val f = IntentFilter(ACTION_USB_STATE) // sticky: how it is now comes at once
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbState, f, RECEIVER_NOT_EXPORTED) else registerReceiver(usbState, f)
+        }.onFailure { Log.w(TAG, "can't follow the cable", it) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -107,7 +181,8 @@ class ProjectionService : Service(), ProjectionSession.Listener {
             }
             ACTION_WIRELESS -> {
                 val address = intent.getStringExtra(EXTRA_ADDRESS)
-                if (address != null) startWireless(address) else Log.w(TAG, "wireless start without an address")
+                if (address != null) startWireless(address, intent.getBooleanExtra(EXTRA_RETURNING, false))
+                else Log.w(TAG, "wireless start without an address")
             }
             // Wireless projection on/off: the receiver starts it when the bonded car's Bluetooth connects.
             ACTION_WIRELESS_MODE -> {
@@ -123,19 +198,30 @@ class ProjectionService : Service(), ProjectionSession.Listener {
                 val on = intent.getBooleanExtra("on", true)
                 UsbAccessoryActivity.setEnabled(this, on)
                 Log.i(TAG, "USB projection mode ${if (on) "on" else "off"}")
+                runCatching { registerReceiver(null, IntentFilter(ACTION_USB_STATE)) }.getOrNull()?.let { cableState(it) }
             }
         }
-        if (adbServer == null && session == null && wireless == null) stopEverything()
+        stopIfIdle()
         return START_NOT_STICKY
+    }
+
+    private fun stopIfIdle() {
+        if (adbServer == null && session == null && wireless == null && usbRetry == null && farewell == null && !handover.busy) stopEverything()
     }
 
     /**
      * Connects to the bonded car at [address] on a background thread: Bluetooth bootstrap, the car's
      * Wi-Fi, then TCP, retried as the connector advises. A running session (USB) is left alone.
+     * [returning]: no news of the car's Bluetooth, the app goes back to it by itself; [delayMs] before the
+     * first try.
      */
-    private fun startWireless(address: String) {
+    private fun startWireless(address: String, returning: Boolean = false, delayMs: Long = 0) {
         if (session != null) {
             Log.i(TAG, "wireless start ignored: a head unit is connected already")
+            return
+        }
+        if (handover.busy) {
+            Log.i(TAG, "wireless start ignored: the cable is being tried")
             return
         }
         // Our own RFCOMM connect brings the car's Bluetooth link up, which arrives here as a new start: it must
@@ -146,17 +232,26 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         val now = SystemClock.elapsedRealtime()
         if (running != null && wirelessOver !== running && now - wirelessSince < WIRELESS_SERIES_MAX_MS &&
             wirelessAddress.equals(address, ignoreCase = true)) {
-            Log.i(TAG, "wireless start ignored: already connecting to this car")
+            if (!returning) wirelessReturning = false // the car's Bluetooth is here: a failure from here on is told
+            // One that only waits for its next try has it now: the car's Bluetooth is back (2026-12-22: 18 s waited
+            // for nothing). The same series, so its tries still end.
+            Log.i(TAG, if (running.tryNow()) "the car's Bluetooth is here: the next wireless attempt starts now"
+                else "wireless start ignored: already connecting to this car")
             return
         }
+        cancelFarewell()
         wireless?.cancel()
-        val c = WirelessConnector(this)
+        // Another car's link, which may sleep since a cable session with no time limit, is of no more use.
+        WirelessConnector.releaseKept(except = address)
+        val c = WirelessConnector(this, returning)
         wireless = c
+        wirelessReturning = returning
         wirelessAddress = address
         wirelessSince = now
         setStatus("Connecting to the car over Wi-Fi")
         Thread({
             var attempt = 0
+            if (delayMs > 0) c.pause(delayMs)
             while (wireless === c) {
                 attempt++
                 try {
@@ -164,7 +259,7 @@ class ProjectionService : Service(), ProjectionSession.Listener {
                     main.post {
                         if (wireless !== c) { t.close(); return@post }
                         wireless = null
-                        startSession(t, true)
+                        startSession(t, address)
                     }
                     return@Thread
                 } catch (e: Exception) {
@@ -175,13 +270,19 @@ class ProjectionService : Service(), ProjectionSession.Listener {
                         main.post {
                             if (wireless !== c) return@post
                             wireless = null
-                            if (session != null) return@post
-                            if (CarLinkState.carJustLeft(SystemClock.elapsedRealtime())) carGone()
-                            else projectionEnded("Wireless connection failed: ${e.message}")
+                            if (session != null || usbRetry != null) return@post // the cable's try decides
+                            when {
+                                wirelessReturning -> {
+                                    Log.i(TAG, "the car did not take the phone back: no error shown")
+                                    stopEverything()
+                                }
+                                CarLinkState.carJustLeft(SystemClock.elapsedRealtime()) -> carGone()
+                                else -> projectionEnded("Wireless connection failed: ${e.message}")
+                            }
                         }
                         return@Thread
                     }
-                    try { Thread.sleep(delay) } catch (_: InterruptedException) { return@Thread }
+                    if (delay > 0) c.pause(delay)
                 }
             }
         }, "xf-wireless-connect").start()
@@ -200,18 +301,32 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         }
     }
 
-    private fun startUsb(accessory: UsbAccessory) {
+    /** Main thread. The phone may still be switching its USB mode when the accessory arrives: one more try. */
+    private fun startUsb(accessory: UsbAccessory, lastTry: Boolean = false) {
+        cancelUsbRetry()
+        cancelFarewell() // (this decides now)
+        val usb = getSystemService(UsbManager::class.java)
         val transport = try {
-            UsbAccessoryTransport(getSystemService(UsbManager::class.java), accessory)
+            UsbAccessoryTransport(usb, accessory)
         } catch (e: Exception) {
-            Log.e(TAG, "can't open the USB accessory", e)
+            val allowed = runCatching { usb.hasPermission(accessory) }.getOrDefault(false)
+            Log.e(TAG, "can't open the USB accessory (permission: $allowed)" + if (lastTry) ", giving up" else ", trying once more", e)
+            if (!lastTry) {
+                val r = Runnable {
+                    usbRetry = null
+                    startUsb(accessory, true)
+                    stopIfIdle()
+                }
+                usbRetry = r
+                main.postDelayed(r, USB_RETRY_MS)
+            }
             return
         }
         startSession(transport)
     }
 
-    /** Main thread. A new head unit replaces the current one. */
-    private fun startSession(transport: Transport, wireless: Boolean = false, adb: Boolean = false) {
+    /** Main thread. A new head unit replaces the current one. [car]: the address of the one on Wi-Fi, else a cable. */
+    private fun startSession(transport: Transport, car: String? = null, adb: Boolean = false) {
         // Desk head units taking turns (two windows on one adb socket) would build a new encoder,
         // display and car UI every few seconds until the phone runs out of memory: pause them.
         // Only adb: a real car reconnecting must never be locked out.
@@ -234,30 +349,159 @@ class ProjectionService : Service(), ProjectionSession.Listener {
             runCatching { transport.close() }
             return
         }
-        // A cable beats a wireless connect still in progress.
-        this.wireless?.cancel(); this.wireless = null
-        session?.stop()
+        cancelFarewell()
+        CableReplug.link(when {
+            car != null -> CableReplug.Link.WIFI_UP
+            adb -> CableReplug.Link.NO_CABLE
+            else -> CableReplug.Link.CABLE_UP
+        })
+        when {
+            car != null -> handover.wifiUp()
+            adb -> handover.stop()
+            else -> handover.cableUp()
+        }
+        val old = session
+        val connecting = wireless
+        wireless = null
+        // A cable beats a wireless session, and a wireless connect still in progress.
+        if (car == null && !adb) {
+            cableReplaced = when {
+                old != null -> if (sessionFromAdb) null else old.car ?: cableReplaced
+                connecting != null -> wirelessAddress
+                else -> cableReplaced
+            }
+            WirelessConnector.cableTakesOver()
+            connecting?.standDown()
+        } else {
+            WirelessConnector.cableOver()
+            connecting?.cancel()
+        }
+        if (old != null) {
+            if (!adb && !sessionFromAdb) {
+                Log.i(TAG, "a cable takes over from " + if (old.wireless) "Wi-Fi" else "the last cable session")
+                keepScreen(old)
+                old.linkStays = old.wireless
+            }
+            old.stop()
+        }
+        if (adb) dropKept()
         val cls = if (testPattern) null else uiClass()
         val cert = try {
             PhoneCertificates(this).current()
         } catch (e: Exception) {
-            Log.e(TAG, "phone certificates unavailable, using a fresh self-signed one", e)
+            Log.e(TAG, "phone certificates unavailable, using a fresh self-signed one: " + e.javaClass.simpleName)
             null
         }
         offeredCert = cert
-        Log.i(TAG, "offering the phone certificate: " + (cert?.let { "imported " + Log.p("${it.name} (${it.subject})") } ?: PhoneCertificates.GENERATED))
+        // Never its name or subject: the log is shared, and they can say whose it is.
+        Log.i(TAG, "offering the phone certificate: " + kind(cert))
         val s = ProjectionSession(this, transport, cert?.identity ?: identity(this), { ctx, info -> TestPatternView(ctx, info) }, this,
-            cls?.let { c -> { newUi(c) } }, audioSource = audioSource(), wireless = wireless,
-            instanceId = WirelessConnector.instanceId(this), maxFps = ProjectionPrefs.fps(this))
+            cls?.let { c -> { newUi(c) } }, audioSource = audioSource(), car = car,
+            instanceId = WirelessConnector.instanceId(this), maxFps = ProjectionPrefs.fps(this), kept = ::takeKept)
         // The car is back: the "disconnected" note of the last drive is stale.
         getSystemService(NotificationManager::class.java).cancel(GONE_NOTIFICATION_ID)
-        micRelease() // a new session gets its own microphone tries
-        wifiLocks(wireless)
+        // A new session gets its own microphone tries; one that goes on with the last one's screen keeps what it has.
+        if (kept == null || !micFgs) micRelease()
+        wifiLocks(car != null)
         session = s
         sessionFromAdb = adb
+        // An app update in the middle of the drive ends the app, not the drive: the car to go back to
+        if (car != null) WirelessReturn.sessionWith(this, car) else WirelessReturn.sessionOver(this)
         // The adb desk test runs over the cable too.
-        CarLinkState.connected(s, if (wireless) CarLinkState.WIFI else CarLinkState.USB)
+        CarLinkState.connected(s, if (car != null) CarLinkState.WIFI else CarLinkState.USB, goesOn = kept != null)
         s.start()
+    }
+
+    /** Main thread, from [handover]: the running Wi-Fi session ends, and all that a cable session goes on with stays. */
+    private fun leaveWifiForCable() {
+        val old = session ?: return
+        CableReplug.link(CableReplug.Link.LEAVING_FOR_CABLE)
+        cableReplaced = old.car
+        keepScreen(old)
+        WirelessConnector.cableTakesOver()
+        old.linkStays = true
+        session = null
+        CarLinkState.lastSessionEnd = SystemClock.elapsedRealtime()
+        wifiLocks(false)
+        linkGone(old)
+        old.stop()
+        setStatus("Changing to the cable")
+    }
+
+    /** Main thread, from [handover]: no cable session came. */
+    private fun wifiAfterNoCable() {
+        val back = WirelessReturn.car(this, cableReplaced)
+        cableReplaced = null
+        CableReplug.link(CableReplug.Link.NO_CABLE)
+        WirelessConnector.cableOver()
+        if (session != null || wireless != null) return
+        if (back != null) startWireless(back, returning = true, delayMs = if (WirelessConnector.isKept(back)) 0 else CABLE_GONE_MS)
+        else projectionEnded("The car is gone", notify = false)
+    }
+
+    /**
+     * Main thread. The link of [session] is gone and another one to the car is on its way: its car screen waits
+     * for that ([takeKept]). Until it is taken or dropped, [CarLinkState] keeps saying what the last session said:
+     * to the app (Waze on the car screen, the status icons) the car is still there.
+     */
+    private fun keepScreen(session: ProjectionSession) {
+        val screen = session.giveScreen() ?: return // (one kept already stays: this session never took it)
+        kept?.display?.releaseNow()
+        kept = screen
+        main.removeCallbacks(keptTooLong)
+        main.postDelayed(keptTooLong, KEEP_SCREEN_MS)
+    }
+
+    /** For the running session's video start. */
+    private fun takeKept(): KeptScreen? {
+        main.removeCallbacks(keptTooLong)
+        return kept.also { kept = null }
+    }
+
+    /** Main thread. */
+    private fun dropKept() {
+        val screen = takeKept() ?: return
+        screen.display.releaseNow()
+        if (session == null) CarLinkState.disconnected(null)
+    }
+
+    /** Main thread. After [keepScreen], when [session] is over. */
+    private fun linkGone(session: ProjectionSession) {
+        if (kept == null) CarLinkState.disconnected(session)
+    }
+
+    private fun cancelFarewell() {
+        farewell?.let { main.removeCallbacks(it) }
+        farewell = null
+    }
+
+    /**
+     * A cable from a USB port (or a charger) is in the phone. The car's own cable session may be about to start.
+     */
+    private fun cableIn(): Boolean = runCatching {
+        // Both are sticky: their last value is there at once.
+        powered() || registerReceiver(null, IntentFilter(ACTION_USB_STATE))?.getBooleanExtra("connected", false) == true
+    }.getOrDefault(false)
+
+    /** Something on the cable gives the phone power (not the wireless charger). */
+    private fun powered(): Boolean = runCatching {
+        val plugged = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        plugged == BatteryManager.BATTERY_PLUGGED_USB || plugged == BatteryManager.BATTERY_PLUGGED_AC
+    }.getOrDefault(false)
+
+    /**
+     * A cable session broke off at [at] ([System.currentTimeMillis]) with the cable in: what the phone's own USB code
+     * wrote around it goes to the app's log, once the helper that may read it runs again.
+     */
+    private fun logUsbTrail(at: Long, tries: Int = 4) {
+        main.postDelayed({
+            Thread({
+                val lines = CableReplug.trail(at - 15_000, at + 3_000)
+                if (lines != null) lines.forEach { Log.i(TAG, "usb: $it") }
+                else if (tries > 1) logUsbTrail(at, tries - 1)
+            }, "xf-usb-trail").start()
+        }, USB_TRAIL_MS)
     }
 
     override fun onStatus(session: ProjectionSession, status: String) {
@@ -315,27 +559,85 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     }
 
     override fun onEnded(session: ProjectionSession, reason: String) {
+        val address = session.car
         if (session !== this.session) {
-            // Stopped on purpose (or replaced): its Bluetooth link is not kept for another session.
-            WirelessConnector.releaseKept()
+            // Stopped on purpose (or replaced): its Bluetooth link is not kept for another session, unless a cable
+            // took over. (Its own only: a newer session may have kept another.)
+            if (address != null && !session.linkStays) WirelessConnector.releaseKeptOf(address)
             return
         }
         this.session = null
         wifiLocks(false)
-        CarLinkState.disconnected(session)
+        val cable = address == null && !sessionFromAdb
+        if (address != null) handover.wifiDown()
+        if (cable) handover.cableDown()
         // The car answered in this session: a connect that fails soon after it is the car leaving ([carGone]).
         if (!sessionFromAdb && session.headUnitName.isNotEmpty()) CarLinkState.lastSessionEnd = SystemClock.elapsedRealtime()
         // A Wi-Fi session that dropped (not a bye-bye): a new one over the Bluetooth link it kept, as
         // Android Auto does. Closing that link made the Taycan drop the phone's Bluetooth, calls included.
-        val address = wirelessAddress
-        if (session.failed && address != null && WirelessConnector.isKept(address)) {
+        // Not when the car refused the certificate: the same one would be offered and refused again without end,
+        // and nothing would say why.
+        val refusal = session.certificateRefusal
+        val refused = PhoneCertificates.refused(refusal?.explicit, hungUpInHandshake)
+        hungUpInHandshake = refusal != null && !refused
+        // Not a bye-bye: the cable was pulled, or it is in and the phone's USB restarted.
+        val back = if (cable && session.failed && refusal == null) WirelessReturn.car(this, cableReplaced) else null
+        if (cable && session.failed && powered()) logUsbTrail(System.currentTimeMillis())
+        if (back != null && handover.retake()) {
+            Log.i(TAG, "the cable session broke off ($reason) with the cable in: the car gets a moment to take the phone over it again")
+            cableReplaced = back
+            CableReplug.link(CableReplug.Link.CABLE_COMING)
+            keepScreen(session)
+            linkGone(session)
+            setStatus("Waiting for the car on the cable")
+            return
+        }
+        if (cable) {
+            CableReplug.link(CableReplug.Link.NO_CABLE)
+            WirelessConnector.cableOver()
+        }
+        if (session.failed && !refused && address != null && WirelessConnector.isKept(address)) {
             Log.i(TAG, "wireless session dropped ($reason): reconnecting over the kept Bluetooth link")
+            keepScreen(session)
+            linkGone(session)
             startWireless(address)
             return
         }
+        // The cable was pulled (not a bye-bye): no news of the car's Bluetooth will come, so nothing would start
+        // Wi-Fi. The car of a Wi-Fi session the cable replaced is called over its kept Bluetooth link, and even
+        // when its Bluetooth is gone.
+        if (back != null) {
+            val linked = WirelessConnector.isKept(back)
+            Log.i(TAG, "the cable session is over ($reason): going on over Wi-Fi" + if (linked) ", its Bluetooth link was kept" else "")
+            cableReplaced = null
+            keepScreen(session)
+            linkGone(session)
+            WirelessConnector.releaseKept(except = back)
+            startWireless(back, returning = true, delayMs = if (linked) 0 else CABLE_GONE_MS)
+            return
+        }
+        // A cable went in and the car ended Wi-Fi for it, before its accessory reached us.
+        if (address != null && refusal == null && farewell == null && cableIn()) {
+            keepScreen(session)
+            if (kept != null) {
+                Log.i(TAG, "Wi-Fi session over ($reason) with a cable in the phone: waiting for its session")
+                cableReplaced = address
+                CableReplug.link(CableReplug.Link.CABLE_COMING)
+                val r = Runnable {
+                    farewell = null
+                    Log.i(TAG, "no cable session came")
+                    if (!session.failed) WirelessReturn.carSaidBye()
+                    projectionEnded(reason, session.headUnitName, notify = false)
+                }
+                farewell = r
+                main.postDelayed(r, CABLE_COMING_MS)
+                return
+            }
+        }
+        CarLinkState.disconnected(session)
         WirelessConnector.releaseKept()
+        if (!session.failed && !sessionFromAdb) WirelessReturn.carSaidBye()
         var why = reason
-        val refusal = session.certificateRefusal
         val cert = offeredCert
         if (refusal != null && cert != null) {
             // The next connection offers the next certificate (imported ones first, then self-signed).
@@ -343,17 +645,27 @@ class ProjectionService : Service(), ProjectionSession.Listener {
             why = "The car refused the phone certificate \"${cert.name}\" ($refusal)" +
                 (next?.takeIf { it.name != cert.name }?.let { "; next time: \"${it.name}\"" } ?: "") +
                 ". Settings > Car connection > Phone certificate."
-            Log.w(TAG, why)
+            // Its end date is told by the phone app's own notice (XfCertNotice), not by this notification.
+            Log.w(TAG, "the car refused the phone certificate: ${kind(cert)}, $refusal" +
+                (if (refusal.expired && !cert.expired) "; it has not expired here: is the car's date right?" else "") +
+                (next?.takeIf { it.name != cert.name }?.let { "; next time: " + kind(it) } ?: ""))
         }
         if (adbServer != null && sessionFromAdb) {
             micRelease()
-            setStatus("Head unit gone ($why); waiting on adb")
+            setStatus("Head unit gone ($reason); waiting on adb")
         } else {
             // A car (USB or Wi-Fi) went away: everything stops, a desk test's adb server left running too.
             // Leaving the car is no news: a notification only when the car refused the phone.
             Log.i(TAG, "projection ended, car gone")
             projectionEnded(why, session.headUnitName, notify = refusal != null)
         }
+    }
+
+    /** What the log says of a certificate: whose it is stays out. */
+    private fun kind(cert: PhoneCertificates.Entry?) = when {
+        cert == null || cert.name == PhoneCertificates.GENERATED -> "the app's own"
+        cert.expired -> "imported, expired"
+        else -> "imported"
     }
 
     /** Stops, leaving the reason on the phone: in the car there is no computer to read the log. */
@@ -391,8 +703,10 @@ class ProjectionService : Service(), ProjectionSession.Listener {
     /**
      * Wi-Fi projection: the phone's Wi-Fi power save (and its low-latency mode off) held frames back for a moment
      * every few seconds, a short freeze of the whole car picture, map included (2026-12-10). Android Auto keeps
-     * Wi-Fi awake the same way while it projects. Low latency counts only while our car UI is in the foreground,
-     * high performance (no power save) covers the rest.
+     * Wi-Fi awake the same way while it projects. Low latency counts only while the phone's screen is on and our app
+     * is in the foreground. High performance (no power save) covered the rest, but since Android 14 the system may
+     * turn it into low latency too: with the phone's screen off neither may count then. Only a system app
+     * (the automotive projection permission) is let off that, so nothing more can be asked for here.
      */
     private var wifiLocks: List<android.net.wifi.WifiManager.WifiLock> = emptyList()
 
@@ -417,12 +731,30 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         Log.i(TAG, "Wi-Fi kept awake: ${wifiLocks.size} of ${modes.size} locks")
     }
 
-    private fun stopEverything() {
+    private fun cancelUsbRetry() {
+        usbRetry?.let { main.removeCallbacks(it) }
+        usbRetry = null
+    }
+
+    /** Every link and what waits for one. */
+    private fun stopLinks() {
+        cancelUsbRetry()
+        cancelFarewell()
+        handover.stop()
+        CableReplug.link(CableReplug.Link.NO_CABLE)
+        cableReplaced = null
         wifiLocks(false)
+        WirelessConnector.cableOver() // first: what is cancelled below must not be put aside for after a cable
         wireless?.cancel(); wireless = null
         session?.let { CarLinkState.disconnected(it) }
         session?.stop(); session = null
+        dropKept()
         WirelessConnector.releaseKept()
+    }
+
+    private fun stopEverything() {
+        stopLinks()
+        WirelessReturn.sessionOver(this)
         adbServer?.stop(); adbServer = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -430,11 +762,8 @@ class ProjectionService : Service(), ProjectionSession.Listener {
 
     override fun onDestroy() {
         if (instance === this) instance = null
-        wifiLocks(false)
-        wireless?.cancel(); wireless = null
-        session?.let { CarLinkState.disconnected(it) }
-        session?.stop(); session = null
-        WirelessConnector.releaseKept()
+        runCatching { unregisterReceiver(usbState) }
+        stopLinks()
         adbServer?.stop(); adbServer = null
         super.onDestroy()
     }
@@ -483,9 +812,12 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         /** Wireless projection on/off (extra "on"): the receiver that starts it when the car's Bluetooth connects. */
         const val ACTION_WIRELESS_MODE = "me.aap.fermata.projection.WIRELESS_MODE"
         const val EXTRA_ADDRESS = "address"
+        /** With [ACTION_WIRELESS]: the app goes back to the car by itself ([WirelessReturn]). */
+        const val EXTRA_RETURNING = "returning"
         private const val CHANNEL = "xf_projection"
         private const val NOTIFICATION_ID = 0x5850
         /** Microphone foreground tries a session, one every [MIC_RETRY_MS] (~2 min: a locked phone gets unlocked). */
+        private const val USB_RETRY_MS = 500L
         private const val MIC_TRIES = 24
         private const val MIC_RETRY_MS = 5_000L
         private const val RESULT_NOTIFICATION_ID = 0x5851
@@ -498,6 +830,16 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         private const val CHURN_WINDOW_MS = 30_000L
         /** A wireless connect with all its retries ends well within this; one that has not is taken to hang. */
         private const val WIRELESS_SERIES_MAX_MS = 240_000L
+        /** The car needs a moment to see that the cable is gone before it takes the phone over Wi-Fi. */
+        private const val CABLE_GONE_MS = 2_000L
+        /** After a cable session broke off, the helper needs about this long to run again. */
+        private const val USB_TRAIL_MS = 20_000L
+        /** The car's cable session starts within this of the car ending Wi-Fi for it. */
+        private const val CABLE_COMING_MS = 10_000L
+        /** A car screen without a car: a link that takes longer to come back starts with a new one. */
+        private const val KEEP_SCREEN_MS = 120_000L
+        /** UsbManager's hidden sticky broadcast: "connected" says a USB host is on the cable. */
+        private const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
         private const val CHURN_PAUSE_MS = 20_000L
         private const val CHURN_PAUSE_MAX_MS = 300_000L
         private const val CHURN_FORGET_MS = 120_000L
@@ -512,10 +854,17 @@ class ProjectionService : Service(), ProjectionSession.Listener {
         }
 
         /** Throws when Android refuses a foreground service start from the background. */
-        fun startWireless(context: Context, address: String) {
+        fun startWireless(context: Context, address: String, returning: Boolean = false) {
             context.startForegroundService(Intent(context, ProjectionService::class.java)
-                .setAction(ACTION_WIRELESS).putExtra(EXTRA_ADDRESS, address))
+                .setAction(ACTION_WIRELESS).putExtra(EXTRA_ADDRESS, address).putExtra(EXTRA_RETURNING, returning))
         }
+
+        /** A head unit is connected, or being connected to. */
+        internal fun isBusy(): Boolean = instance?.let { it.session != null || it.wireless != null || it.usbRetry != null || it.farewell != null || it.handover.busy } == true
+
+        /** The phone app was opened: connects to a car that is here but not connected ([WirelessReturn]). */
+        @JvmStatic
+        fun returnToCar(context: Context): Boolean = WirelessReturn.connect(context, "the app was opened", often = true)
 
         fun startUsb(context: Context, accessory: UsbAccessory) {
             context.startForegroundService(Intent(context, ProjectionService::class.java)

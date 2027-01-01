@@ -410,6 +410,11 @@ public final class XfProjRail {
 		}
 	}
 
+	/** A car key or the knob was used: with the focus on the menu it doesn't fold. */
+	public void keyUsed() {
+		if ((bar != null) && expanded && bar.hasFocus()) arm();
+	}
+
 	/** The drawer opened: the menu stays whole while it is open. */
 	void hold() {
 		handler.removeCallbacks(fold);

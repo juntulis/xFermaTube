@@ -72,6 +72,58 @@ class CarReserveTest {
         assertEquals(14, feed(r, 35, 4))
     }
 
+    /** 2026-12-21: 939 ms at the start of a stream, 811 ms 17 minutes later (the two clocks differ). */
+    @Test fun slowDriftIsFollowed() {
+        val r = CarReserve(14, 5, window)
+        r.startChunks(26)
+        feed(r, 22, 10)
+        assertEquals(22, r.steady)
+        feed(r, 21, 300)
+        assertEquals(22, r.steady)          // one chunk is noise
+        feed(r, 20, 4)
+        assertEquals(22, r.steady)          // not after a few seconds
+        feed(r, 20, 6)
+        assertEquals(20, r.steady)
+        feed(r, 19, 300)
+        assertEquals(20, r.steady)
+        assertEquals(0, feed(r, 18, 10))
+        assertEquals(18, r.steady)
+        assertEquals(22, r.usual)           // what the car is brought back to when it falls behind
+    }
+
+    /** 2026-12-22: 896 ms, after an underflow 640 for the rest of the stream. */
+    @Test fun lessAfterAnUnderflowIsFollowedAndBack() {
+        val r = CarReserve(14, 5, window)
+        r.startChunks(26)
+        feed(r, 21, 10)
+        assertEquals(0, feed(r, 15, 10))
+        assertEquals(15, r.steady)
+        assertEquals(0, feed(r, 21, 10))
+        assertEquals(21, r.steady)
+    }
+
+    @Test fun shortDipIsNotFollowed() {
+        val r = CarReserve(14, 5, window)
+        r.startChunks(26)
+        feed(r, 21, 10)
+        repeat(10) {
+            feed(r, 8, 4)
+            assertEquals(21, r.steady)
+            feed(r, 21, 9)
+            assertEquals(21, r.steady)
+        }
+    }
+
+    @Test fun aLittleMoreIsFollowedAndASkipBringsItBack() {
+        val r = CarReserve(14, 5, window)
+        r.startChunks(26)
+        feed(r, 21, 10)
+        assertEquals(0, feed(r, 24, 10))    // too little to skip
+        assertEquals(24, r.steady)
+        assertEquals(6, feed(r, 27, 3))
+        assertEquals(21, r.steady)
+    }
+
     @Test fun noAcksNoControl() {
         val r = CarReserve(14, 5, window)
         r.startChunks(0)
@@ -87,6 +139,7 @@ class CarReserveTest {
         feed(r, 21, 10)
         r.startChunks(26)
         assertEquals(-1, r.usual)
+        assertEquals(-1, r.steady)
         feed(r, 7, 10)
         assertEquals(7, r.usual)
     }

@@ -115,8 +115,14 @@ public class XfProjPlanTest {
 	}
 
 	@Test
-	public void aRememberedShareIsUsedOnlyWithinTheLimits() {
-		assertEquals(.38f, XfProjPlan.share(.38f), 0f);
+	public void aRememberedShareIsTheNearestStepAndOnlyWithinTheLimits() {
+		for (int pct : XfProjPlan.SHARES) assertEquals(pct / 100f, XfProjPlan.share(pct / 100f), 0f);
+		assertEquals(.4f, XfProjPlan.share(.38f), 0f);
+		assertEquals(.6f, XfProjPlan.share(.62f), 0f);
+		assertEquals(.4f, XfProjPlan.share(.351f), 0f);
+		assertEquals(.3f, XfProjPlan.share(.349f), 0f);
+		assertEquals(.3f, XfProjPlan.share(.2f), 0f);
+		assertEquals(.7f, XfProjPlan.share(.8f), 0f);
 		assertEquals(0f, XfProjPlan.share(0f), 0f);
 		assertEquals(0f, XfProjPlan.share(.1f), 0f);
 		assertEquals(0f, XfProjPlan.share(.95f), 0f);

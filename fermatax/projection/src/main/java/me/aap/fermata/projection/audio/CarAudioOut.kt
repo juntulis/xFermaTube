@@ -21,6 +21,8 @@ class CarAudioOut(
     private val source: PcmSource,
     private val channel: AudioChannel,
     private val focus: Focus,
+    /** The source has the phone's sound from now on (the stream's own thread). */
+    private val onCapturing: () -> Unit = {},
     /** The source ended by itself (its helper died): the caller may try again. */
     private val onFailed: () -> Unit = {},
 ) {
@@ -32,6 +34,9 @@ class CarAudioOut(
     }
 
     @Volatile private var running = false
+    /** [onCapturing] was called and the stream still runs. */
+    @Volatile var capturing = false
+        private set
     private var thread: Thread? = null
     private val chunkMs: Double = channel.config?.let {
         1000.0 * chunkBytes(it.samplingRate, it.numberOfChannels) / (2 * it.numberOfChannels) / it.samplingRate
@@ -84,6 +89,8 @@ class CarAudioOut(
             return
         }
         Log.i(TAG, "capturing ${rate} Hz x$channels for the car")
+        capturing = true
+        onCapturing()
         val chunk = chunkBytes(rate, channels)
         val buf = ByteArray(10 + chunk)
         var lastSound = 0L
@@ -164,11 +171,12 @@ class CarAudioOut(
                     continue
                 }
                 if (skip > 0) { skip--; continue }
-                val known = reserve.usual >= 0
+                val held = reserve.steady
                 val behind = reserve.onChunk(channel.inFlight.let { if (it < 0) it else it + queued.size })
-                if (!known && reserve.usual >= 0) {
-                    Log.i(TAG, "the car holds ${ms(reserve.usual)} ms of sound unplayed")
-                    if (onMedia) CarSoundReserve.tell(ms(reserve.usual).toInt())
+                if (reserve.steady != held) {
+                    Log.i(TAG, "the car holds ${ms(reserve.steady)} ms of sound unplayed" +
+                        (if (held >= 0) " (${ms(held)} before, ${(now - startedAtMs) / 1000} s into the stream)" else ""))
+                    if (onMedia) CarSoundReserve.tell(ms(reserve.steady).toInt())
                 }
                 if (behind > 0) {
                     skip = behind
@@ -193,6 +201,7 @@ class CarAudioOut(
                 stoppedAtMs = SystemClock.elapsedRealtime()
             }
             playing = false
+            capturing = false
             queued.clear()
             source.release()
             if (died) { Log.w(TAG, "the sound source ended"); onFailed() }
@@ -217,7 +226,9 @@ class CarAudioOut(
     fun trace(): String {
         val p = recentPeak
         recentPeak = 0
-        return "stream " + (if (channel.started) "on" else "off") + ", peak since the last line " + peakDb(p) + " dB"
+        val on = channel.started
+        return "stream " + (if (on) "on" else "off") + ", peak since the last line " + peakDb(p) + " dB" +
+            (if (on && reserve.level >= 0) ", the car holds ${ms(reserve.level)} ms" else "")
     }
 
     companion object {

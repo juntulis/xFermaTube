@@ -6,12 +6,12 @@ import android.os.Handler;
 import android.os.Looper;
 
 /**
- * Projection: the picture follows the car's sound reserve at once. The car holds a steady amount of sound unplayed on
- * a stream, but not the same on every stream (a reconnect, cable or Wi-Fi), and the sound is later by just that. The
- * microphone finds it out too, but needs up to a minute, or never does while people talk (the drive of 2026-12-21).
+ * Projection: the picture follows the car's sound reserve at once. How much sound the car holds unplayed is not the same
+ * on every stream (a reconnect, cable or Wi-Fi) and moves slowly within a long one, and the sound is later by just that.
+ * The microphone finds it out too, but needs up to a minute, or never does while people talk (the drive of 2026-12-21).
  * <p>
- * So the saved delay is kept together with the reserve it was found on (prefs "b_proj@&lt;car&gt;"). A new stream with
- * another reserve moves the delay by the difference; the microphone then only refines it. Whoever sets the delay while
+ * So the saved delay is kept together with the reserve it was found on (prefs "b_proj@&lt;car&gt;"). Another reserve
+ * moves the delay by the difference; the microphone then only refines it. Whoever sets the delay while
  * a stream's reserve is known (microphone, hand, a page) ties it to that reserve; set before it is known, the delay is
  * tied to the next one known.
  */
@@ -66,8 +66,25 @@ public final class XfReserveSync {
 				was + " -> " + now + " ms");
 	}
 
+	/**
+	 * Any thread: the microphone measured the saved delay and found it right as it is. Nothing is saved then, but the
+	 * delay belongs to the reserve the car holds now (2026-12-25: found on 853 ms, confirmed on 811, then a stream of
+	 * 896 was taken for one block of difference and the sound stayed 85 ms late).
+	 */
+	public static void confirmed(Context ctx) {
+		new Handler(Looper.getMainLooper()).post(() -> get(ctx).onConfirmed());
+	}
+
+	void onConfirmed() {
+		if ((current >= 0) && XfSyncPrefs.hasProjectionDelay(app)) tie(prefs);
+	}
+
 	private void onPrefChanged(SharedPreferences p, String key) {
-		if ((key == null) || !key.equals(XfSyncPrefs.prefName(app, "d_", XfSyncPrefs.PROJ))) return;
+		if ((key != null) && key.equals(XfSyncPrefs.prefName(app, "d_", XfSyncPrefs.PROJ))) tie(p);
+	}
+
+	/** The saved delay belongs to the reserve of the stream now, or to the next one known. */
+	private void tie(SharedPreferences p) {
 		String r = XfSyncPrefs.prefName(app, XfSyncPrefs.RESERVE, XfSyncPrefs.PROJ);
 		if (current < 0) {
 			if (p.contains(r)) p.edit().remove(r).apply();

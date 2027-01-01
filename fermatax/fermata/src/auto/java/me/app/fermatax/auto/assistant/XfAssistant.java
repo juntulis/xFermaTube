@@ -241,6 +241,22 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		onBg(() -> CarDisplayClient.get().setNavRedirect(on, on ? this::navRedirected : null));
 	}
 
+	/**
+	 * The link to the car is gone for now (a cable plugged in or pulled): a voice key held then is never released,
+	 * and our own conversation, which hears and speaks through the car, ends.
+	 */
+	public void linkLost() {
+		if (disposed) return;
+		gate.reset();
+		if (liveOn) controller.end();
+	}
+
+	/** Something else plays on the phone now: what a conversation paused is not played again after it. */
+	public void forgetPaused() {
+		main.removeCallbacks(resumeMedia);
+		resumeAfterGemini = false;
+	}
+
 	/** The car UI is going away. */
 	public void dispose() {
 		if (disposed) return;
@@ -680,7 +696,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 		XfCallState.setAssistantListening(true);
 		liveConversation(true);
 		liveSession(run, key, me.aap.fermata.projection.live.LiveModels.pick(host.prefs().getString(PREF_LIVE_MODEL, null),
-				XfLiveKey.spare(app), XfLiveKey.usedUpUntil(app), System.currentTimeMillis()), -1);
+				XfLiveKey.spare(app), XfLiveKey.usedUpUntil(app), System.currentTimeMillis()), -1, NEW_SETUP);
 	}
 
 	/**
@@ -688,16 +704,18 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 	 * anything was said (a free key's daily limit, mostly), the same conversation is opened with the next older one
 	 * at once (the driver sees a second longer wait and nothing else), and the one that took it is remembered
 	 * until the limits start again. {@code refusedFor}: why the first model of this conversation refused, -1 while
-	 * none has.
+	 * none has. {@code setup}: {@link #NEW_SETUP}, or the same model is asked again without the thinking limit.
 	 */
-	private void liveSession(int run, @NonNull String key, @NonNull String model, int refusedFor) {
+	private void liveSession(int run, @NonNull String key, @NonNull String model, int refusedFor, int setup) {
+		Integer budget = (liveNoBudget || (setup != NEW_SETUP)) ? null : me.aap.fermata.projection.live.LiveModels.thinkingBudget(model);
 		String lang = host.prefs().getString(PREF_LIVE_LANG, null);
 		String now = new java.text.SimpleDateFormat("EEEE, yyyy-MM-dd HH:mm", java.util.Locale.ENGLISH).format(new java.util.Date());
 		me.aap.fermata.projection.live.GeminiLiveSession.Config cfg = new me.aap.fermata.projection.live.GeminiLiveSession.Config(
 				key, model, me.aap.fermata.projection.live.LiveModels.language(model, XfLiveTools.languageCode(lang)),
 				XfLiveTools.voice(host.prefs().getString(PREF_LIVE_VOICE, null)),
 				XfLiveTools.instruction(lang, now), XfLiveTools.tools(), true,
-				host.prefs().getBoolean(PREF_LIVE_BARGE_IN, false), host.prefs().getBoolean(PREF_LIVE_PHONE_MIC, false));
+				host.prefs().getBoolean(PREF_LIVE_BARGE_IN, false), host.prefs().getBoolean(PREF_LIVE_PHONE_MIC, false),
+				budget);
 		me.aap.fermata.projection.live.GeminiLiveSession s = live =
 				new me.aap.fermata.projection.live.GeminiLiveSession(cfg, new me.aap.fermata.projection.live.GeminiLiveSession.Listener() {
 					@Override
@@ -707,6 +725,7 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 							if (chimedRun != run) {
 								chimedRun = run;
 								if (!speaking) liveChime();
+								if (setup == REFUSED_SETUP) liveNoBudget = true;
 								if (refusedFor >= 0) {
 									XfLiveKey.setSpare(app, model, me.aap.fermata.projection.live.LiveModels.nextReset(System.currentTimeMillis()));
 									XfLog.i(TAG, "gemini api: " + model + " took the conversation, it is asked first until the limits start again");
@@ -729,11 +748,17 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 							me.aap.fermata.projection.live.GeminiLiveSession was = live;
 							live = null;
 							boolean ran = (was != null) && was.ran();
+							if ((was != null) && me.aap.fermata.projection.live.LiveModels.againWithoutBudget(reason, ran, budget)) {
+								XfLog.i(TAG, "gemini api: " + model + " did not take the setup, asking again without the thinking limit");
+								liveSession(run, key, model, refusedFor,
+										me.aap.fermata.projection.live.LiveModels.setupRefused(detail) ? REFUSED_SETUP : ONCE_MORE);
+								return;
+							}
 							String next = (was == null) ? null
 									: me.aap.fermata.projection.live.LiveModels.next(reason, ran, model, refusedFor >= 0);
 							if (next != null) {
 								XfLog.i(TAG, "gemini api: " + model + " did not take the conversation (reason " + reason + "), asking " + next);
-								liveSession(run, key, next, (refusedFor >= 0) ? refusedFor : reason);
+								liveSession(run, key, next, (refusedFor >= 0) ? refusedFor : reason, NEW_SETUP);
 								return;
 							}
 							// None took it: the driver is told why the first one did not (the key's limit), not the last.
@@ -748,6 +773,14 @@ public final class XfAssistant implements AssistantController.Env, XfCallState.A
 				});
 		s.start();
 	}
+
+	/** How {@link #liveSession} asks: as usual, once more after trouble, once more after the setup was refused. */
+	private static final int NEW_SETUP = 0, ONCE_MORE = 1, REFUSED_SETUP = 2;
+	/**
+	 * The server refused the setup that says how long to think and took the one without it: left out from then on
+	 * (until the app restarts).
+	 */
+	private boolean liveNoBudget;
 
 	/** The conversation ([liveRun]) whose "listening" tone was played. */
 	private int chimedRun;

@@ -79,7 +79,7 @@ public class AdbKeepAlivePolicyTest {
 		assertFalse(recent(NOW, NOW - 24 * HOUR));
 	}
 
-	@Test public void remainingCountsFromTheLastConnection() {
+	@Test public void remainingCountsFromThePairing() {
 		assertEquals(WEEK - DAY_MS, remainingMs(NOW, NOW - DAY_MS, WEEK));
 		assertEquals(0, remainingMs(NOW, NOW - 8 * DAY_MS, WEEK));
 		assertEquals("no record: unknown", -1, remainingMs(NOW, 0, WEEK));

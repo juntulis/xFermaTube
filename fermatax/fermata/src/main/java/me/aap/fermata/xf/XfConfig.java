@@ -8,12 +8,12 @@ public final class XfConfig {
 	/** true = programa atsidaro tiesiai į YouTube, kiti meniu punktai paslėpti. */
 	public static final boolean YOUTUBE_ONLY = true;
 	/** xFermaTube leidimo numeris (GitHub release); FermataX versionName / versionCode nekeičiami. */
-	public static final String RELEASE = "1.4.2";
+	public static final String RELEASE = "1.5.0";
 	public static final String YOUTUBE_ADDON_CLASS = "me.aap.fermata.addon.web.yt.YoutubeAddon";
 	/**
 	 * Šoninėje juostoje programa „Web“ (FermataX naršyklė kitoms video svetainėms) su savo
 	 * „Bookmarks“ ir su A/V sinchronizacija jos puslapiuose (XfWebSync). Viešinama nuo 1.0.4-beta.3
-	 * (Justo sprendimas); false – paslepia „Web“.
+	 * (sprendimas); false – paslepia „Web“.
 	 */
 	public static final boolean WEB_PROTO = true;
 

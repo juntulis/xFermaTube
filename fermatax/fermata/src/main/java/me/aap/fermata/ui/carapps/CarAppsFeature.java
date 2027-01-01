@@ -76,6 +76,31 @@ public final class CarAppsFeature {
 			return false;
 		}
 
+		/** xFermaTube: the phone refused the app's debugging key; the helper may still run, but cannot be started again. */
+		default boolean keyRefused(android.content.Context ctx) {
+			return false;
+		}
+
+		/** xFermaTube: the app may change how long Android remembers a pairing (granted by the pairing). */
+		default boolean canKeepPairing(android.content.Context ctx) {
+			return false;
+		}
+
+		/** xFermaTube: Android does not forget pairings after a week. */
+		default boolean keepsPairing(android.content.Context ctx) {
+			return false;
+		}
+
+		/** xFermaTube: the user's switch for that, never called by the app itself; true when it is now as asked. */
+		default boolean keepPairing(android.content.Context ctx, boolean keep) {
+			return false;
+		}
+
+		/** xFermaTube: when Android forgets the pairing (wall clock), 0 when never or not known. */
+		default long pairingEndsAt(android.content.Context ctx) {
+			return 0;
+		}
+
 		/**
 		 * xFermaTube: how the last pairing in this run ended when it did not end well (the grant failed, or the server
 		 * did not start): a string resource for the Start now row, 0 when there is nothing to tell.

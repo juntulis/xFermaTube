@@ -23,6 +23,9 @@ class UsbAccessoryActivity : Activity() {
         if (a != null && UsbAccessoryTransport.isAndroidAuto(a)) {
             Log.i(TAG, "head unit attached: ${a.manufacturer} ${a.model}")
             ProjectionService.startUsb(this, a)
+        } else {
+            // The filter lets only Android Auto's models through: said, so a cable that does nothing can be told apart
+            Log.w(TAG, if (a == null) "started without an accessory" else "not an Android Auto head unit: ${a.manufacturer} ${a.model}")
         }
         finish()
     }

@@ -538,7 +538,11 @@ public final class AdbSetupActivity extends Activity {
 		boolean starting = (state == AdbPairing.State.STARTING) || (paired && (state == AdbPairing.State.WORKING));
 		boolean typed = (state == AdbPairing.State.WORKING) || starting || (state == AdbPairing.State.WRONG_CODE)
 				|| (state == AdbPairing.State.FAILED);
-		boolean wireless = AdbPairingSetup.wirelessDebuggingOn(this);
+		// A pairing under way keeps its screen when the network blinks; one that failed without Wi-Fi asks for Wi-Fi
+		boolean wifi = typed && (state != AdbPairing.State.WRONG_CODE) && (state != AdbPairing.State.FAILED)
+				|| AdbPairingSetup.onWifi(this);
+		typed &= wifi;
+		boolean wireless = wifi && AdbPairingSetup.wirelessDebuggingOn(this);
 		showSteps(new int[]{R.string.car_apps_step_dev_options, R.string.car_apps_step_wireless_debugging,
 						R.string.car_apps_step_pair_dialog, R.string.car_apps_step_type_code},
 				PhoneAppsGuide.progress(dev, wireless || typed, typed, paired && !starting));
@@ -552,7 +556,7 @@ public final class AdbSetupActivity extends Activity {
 		} else if (!dev) {
 			show(getString(R.string.car_apps_setup_dev_off), getString(R.string.car_apps_setup_open_about),
 					() -> XfSettingsLinks.openBuildNumber(this));
-		} else if (!AdbPairingSetup.onWifi(this)) {
+		} else if (!wifi) {
 			show(getString(R.string.car_apps_setup_wifi_first), getString(R.string.car_apps_setup_open_wifi),
 					() -> AdbPairingSetup.openWifi(this));
 		} else {

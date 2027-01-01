@@ -38,6 +38,9 @@ public final class XfSetupPage {
 	/** Settings → Car sound and Waze (the tap on AdbRecoveryNotice). */
 	public static final String OPEN_CAR_SOUND = "car_sound_and_waze";
 
+	/** Settings → Car connection → Advanced, with the phone certificate (the app's own notice, no XF_OPEN target). */
+	public static final String OPEN_CERT = "phone_certificate";
+
 	/** One of the XF_OPEN targets above (anything else in the extra is ignored). */
 	public static boolean isTarget(String target) {
 		return OPEN_CHECK.equals(target) || OPEN_GUIDED.equals(target) || OPEN_CAR_SOUND.equals(target);

@@ -757,7 +757,7 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		fp.leftMargin = dp(c, 10);
 		top.addView(forget, fp);
 		controls.addView(top, WRAP, WRAP);
-		int[] shares = XfProjDrawer.SHARES;
+		int[] shares = XfProjPlan.SHARES;
 		String[] labels = new String[shares.length];
 		for (int i = 0; i < shares.length; i++) labels[i] = shares[i] + " %";
 		int share = Math.round(host.appShare(pkg) * 100);
@@ -918,13 +918,8 @@ public final class XfProjSettingsSheet extends FrameLayout {
 		host.onSettingsChanged();
 	}
 
-	/** The index of the value in {@code values} closest to {@code v}. */
-	static int nearest(int[] values, int v) {
-		int best = 0;
-		for (int i = 1; i < values.length; i++) {
-			if (Math.abs(values[i] - v) < Math.abs(values[best] - v)) best = i;
-		}
-		return best;
+	private static int nearest(int[] values, int v) {
+		return XfProjPlan.nearest(values, v);
 	}
 
 	/** A row (.crow): the title (and a line under it) on the left, control on the right; returns the row. */

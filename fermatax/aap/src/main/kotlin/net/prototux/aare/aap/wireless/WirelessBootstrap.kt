@@ -136,6 +136,13 @@ class WirelessBootstrap(
          * TCP connection. Called on the [run] thread; return promptly.
          */
         fun onStartAgain(ip: String, port: Int) {}
+
+        /**
+         * The head unit sent a WifiStartRequest while the phone's session runs ([sessionConnected]). It waits
+         * for the end of that session ([askAgain]), which the head unit may have given up already: worth a
+         * look whether it is still alive. Called on the [run] thread; return promptly.
+         */
+        fun onAskedDuringSession() {}
     }
 
     /** A data class so a caller can [copy] it for one attempt (see [isDongle]). */
@@ -640,6 +647,8 @@ class WirelessBootstrap(
         // Our own WifiStartRequest after the session ([askAgain]): when it is due, and when the first went out.
         var askAt = Long.MAX_VALUE
         var askFirst = 0L
+        // The ended session those two are for: another session (over a cable) may have come before an answer.
+        var askedFor: Int? = null
         // The ended session ([sessionEnding]) a new start went to the listener for: no more asking for it.
         var startedFor: Int? = null
         fun startFor(ending: Int, e: Endpoint) {
@@ -653,7 +662,7 @@ class WirelessBootstrap(
             if (event == null) {
                 askAt = Long.MAX_VALUE
                 val ending = sessionEnding()
-                if (ending == null || ending == startedFor) continue
+                if (ending == null || ending == startedFor || ending != askedFor) continue
                 if (askFirst == 0L) askFirst = now()
                 log.i("wireless: no WifiStartRequest from the head unit after the session, sending ours")
                 sendQuietly(WppMessageId.START_REQUEST, ByteArray(0))
@@ -674,7 +683,9 @@ class WirelessBootstrap(
                         pending = null
                         log.i("wireless: the head unit asked for a new session during the last one, starting it")
                         startFor(ending, p)
-                    } else if (askFirst == 0L && askAt == Long.MAX_VALUE) {
+                    } else if (ending != askedFor || askFirst == 0L && askAt == Long.MAX_VALUE) {
+                        askedFor = ending
+                        askFirst = 0L
                         askAt = now() + askDelayMs
                     }
                 }
@@ -723,6 +734,7 @@ class WirelessBootstrap(
                             val r = runCatching { WifiStartRequest.parseFrom(frame.payload) }.getOrNull()
                             if (r != null) pending = Endpoint(r.ipAddress, r.port, phoneStarted = false, hasPort = r.hasPort())
                             log.w("wireless: ignoring WifiStartRequest during the session (kept in case the session drops)")
+                            if (r != null) listener.onAskedDuringSession()
                         }
                         else -> onOtherMessage(frame)
                     }

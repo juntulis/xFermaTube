@@ -742,6 +742,11 @@ public class CarDisplayClientTest {
 		assertEquals(CarDisplayClient.State.FAILED, client.state());
 		assertEquals("adb_pairing_required", backend.failureReason());
 		assertTrue("a revoked pairing: only pairing again helps", CarAppsFeature.serverFailed());
+		// the next try in the car has no channel at all any more; before, that read as "never set up"
+		client.ensureRunning(context);
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertEquals("adb_pairing_required", backend.failureReason());
+		assertTrue(backend.keyRefused(context));
 
 		java.lang.reflect.Field active = me.app.fermatax.auto.CarService.class.getDeclaredField("active");
 		active.setAccessible(true);
@@ -931,6 +936,31 @@ public class CarDisplayClientTest {
 		assertTrue("the car is back before a new session has its server", client.closeWazeLater(0));
 
 		assertEquals(List.of(60_000L, 0L), server.closeWazeMs);
+	}
+
+	/** The log line must tell a helper that did nothing from one that did: never null, never a crash. */
+	@Test
+	public void theCableReplugSaysWhatCameOfIt() {
+		assertEquals("no helper", client.replugUsb(false));
+		client.ensureRunning(context);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		client.onServerBinderReceived(server);
+		assertEquals("done", client.replugUsb(false));
+		server.replugAnswer = null;
+		assertEquals("refused by the helper", client.replugUsb(true));
+	}
+
+	@Test
+	public void theUsbTrailComesInLines() {
+		assertNull(client.usbTrail(0, 1));
+		client.ensureRunning(context);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		client.onServerBinderReceived(server);
+		assertNull("refused", client.usbTrail(0, 1));
+		server.trail = "";
+		assertEquals(List.of("nothing was logged"), client.usbTrail(0, 1));
+		server.trail = "a\nb";
+		assertEquals(List.of("a", "b"), client.usbTrail(0, 1));
 	}
 
 	@Test
@@ -2640,6 +2670,173 @@ public class CarDisplayClientTest {
 		assertEquals("left once", 1, car.left);
 	}
 
+	private static void idleMs(long ms) {
+		ShadowLooper.idleMainLooper(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+	}
+
+	/** A helper that ran over wireless debugging and is READY; its command has ended. */
+	private FakeServerBinder readyOverAdb() {
+		useChannels(() -> new Promise<>());
+		recoveryEnv(true, 0);
+		client.ensureRunning(context);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		client.onServerBinderReceived(server);
+		assertEquals(CarDisplayClient.State.READY, client.state());
+		adbCommands.clear();
+		return server;
+	}
+
+	/** Taycan 2026-12-22: started 1 s after the change of the USB mode ended it, it did not come up for the whole session. */
+	@Test
+	public void onTheWayToTheCableTheHelperIsNotStartedBeforeTheSessionRuns() {
+		FakeServerBinder server = readyOverAdb();
+		client.holdStarts();
+		assertEquals("still there to change the USB mode", CarDisplayClient.State.READY, client.state());
+		server.triggerDeath();
+		idleMs(8_000);
+		client.ensureRunning(context, "projection_sound");
+		idleMs(2_000);
+		assertEquals(CarDisplayClient.State.RETRYING, client.state());
+		assertEquals("nothing meanwhile", 0, adbCommands.size());
+
+		client.linkUp(context);
+		idleMs(CarDisplayClient.LINK_SETTLE_MS - 100);
+		assertEquals(0, adbCommands.size());
+		idleMs(200);
+		assertEquals("at once, without a ping, though the old command never ended", 1, adbCommands.size());
+		assertEquals(CarDisplayClient.State.STARTING, client.state());
+		assertEquals("and with all its tries", 0, client.getRetryAttemptCountForTesting());
+		serverUp();
+		assertEquals(CarDisplayClient.State.READY, client.state());
+		idleMs(CarDisplayClient.HOLD_MAX_MS);
+		assertEquals(1, adbCommands.size());
+	}
+
+	/** Under way as the cable came: it is given up for the new one, and what it reports later changes nothing. */
+	@Test
+	public void aCommandFromBeforeTheCableIsReplaced() {
+		List<Promise<Void>> commands = new ArrayList<>();
+		useChannels(() -> {
+			Promise<Void> p = new Promise<>();
+			commands.add(p);
+			return p;
+		});
+		recoveryEnv(true, 0);
+		client.ensureRunning(context, "car_session");
+		assertEquals(1, commands.size());
+		client.holdStarts();
+		client.linkUp(context);
+		idleMs(CarDisplayClient.LINK_SETTLE_MS);
+		assertEquals(2, commands.size());
+		assertTrue(commands.get(0).isCancelled());
+		assertEquals(CarDisplayClient.State.STARTING, client.state());
+		assertTrue("the new one owns the setting", client.adbCommandInFlight());
+		serverUp();
+		commands.get(1).complete(null);
+		idleMs(60_000);
+		assertEquals(CarDisplayClient.State.READY, client.state());
+		assertEquals(2, commands.size());
+	}
+
+	/** Started by the server before it, it handed itself over to a process where nobody had asked for it yet. */
+	@Test
+	public void aServerGoneBeforeAnyoneAskedIsStartedByTheSession() {
+		useChannels(() -> new Promise<>());
+		recoveryEnv(true, 0);
+		FakeServerBinder server = new FakeServerBinder(client.getExpectedVersion(), new AtomicBoolean(false));
+		client.onServerBinderReceived(server);
+		server.triggerDeath();
+		idleMs(60_000);
+		assertEquals(CarDisplayClient.State.IDLE, client.state());
+		client.linkUp(context);
+		idleMs(CarDisplayClient.LINK_SETTLE_MS);
+		assertEquals(1, adbCommands.size());
+	}
+
+	@Test
+	public void aRetryAlreadyScheduledWaitsForTheCableToo() {
+		FakeServerBinder server = readyOverAdb();
+		server.triggerDeath();
+		client.holdStarts();
+		idleMs(30_000);
+		assertEquals(0, adbCommands.size());
+		client.releaseStarts("no_cable");
+		assertEquals("no cable came: at once", 1, adbCommands.size());
+	}
+
+	@Test
+	public void aHelperAskedForOnTheWayStartsAfterwards() {
+		useChannels(() -> new Promise<>());
+		recoveryEnv(true, 0);
+		client.holdStarts();
+		client.ensureRunning(context, "projection_sound");
+		assertEquals(CarDisplayClient.State.RETRYING, client.state());
+		client.linkUp(context);
+		idleMs(CarDisplayClient.LINK_SETTLE_MS);
+		assertEquals(1, adbCommands.size());
+	}
+
+	@Test
+	public void startsAreNotHeldForGood() {
+		FakeServerBinder server = readyOverAdb();
+		client.holdStarts();
+		server.triggerDeath();
+		idleMs(CarDisplayClient.HOLD_MAX_MS - 100);
+		assertEquals(0, adbCommands.size());
+		idleMs(200);
+		assertEquals(1, adbCommands.size());
+	}
+
+	@Test
+	public void nothingWaitsWhenNothingWasAskedFor() {
+		readyOverAdb();
+		client.holdStarts();
+		client.releaseStarts("no_cable");
+		client.linkUp(context);
+		idleMs(60_000);
+		assertEquals("it runs", 0, adbCommands.size());
+	}
+
+	/** Its start gave up for want of Wi-Fi as the cable was pulled; the car's Wi-Fi came 9 s later, and nobody asked again. */
+	@Test
+	public void aSessionStartsAHelperThatFailed() {
+		FakeServerBinder server = readyOverAdb();
+		AdbRecoveryJob.wifiCheck = c -> false;
+		server.triggerDeath();
+		idleMs(1_000);
+		assertEquals(CarDisplayClient.State.FAILED, client.state());
+		assertEquals(0, adbCommands.size());
+
+		AdbRecoveryJob.wifiCheck = c -> true;
+		client.linkUp(context);
+		idleMs(CarDisplayClient.LINK_SETTLE_MS);
+		assertEquals(1, adbCommands.size());
+	}
+
+	@Test
+	public void aSessionAsksAServerThatMayStillRunFirst() {
+		useChannels(() -> new Promise<>());
+		recoveryEnv(true, 0);
+		usePing(true);
+		client.linkUp(context);
+		idleMs(CarDisplayClient.LINK_SETTLE_MS);
+		assertTrue(client.isAskingRunningServer());
+		assertEquals(0, adbCommands.size());
+		serverUp();
+		assertEquals(CarDisplayClient.State.READY, client.state());
+	}
+
+	@Test
+	public void withoutThePairedHelperASessionStartsNothing() {
+		useChannels(() -> new Promise<>());
+		CarAppsFeature.setState(RootState.GRANTED);
+		client.holdStarts();
+		client.linkUp(context);
+		idleMs(CarDisplayClient.HOLD_MAX_MS);
+		assertEquals(CarDisplayClient.State.IDLE, client.state());
+		assertEquals(0, rootCommands.size() + adbCommands.size());
+	}
+
 	/** The car's Wi-Fi channel opens a moment after the session starts: a join that fails is asked again, a few times. */
 	@Test
 	public void aFailedJoinOfTheCarsNetworkIsAskedAgainAFewTimes() {
@@ -2880,6 +3077,10 @@ public class CarDisplayClientTest {
 		@Override public void releaseSecond() {}
 		@Override public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) { return 0; }
 		@Override public boolean closeWazeLater(long ms) { closeWazeMs.add(ms); return true; }
+		@Override public String replugUsb(boolean reset) { return replugAnswer; }
+		String trail;
+		@Override public String usbTrail(long from, long to) { return trail; }
+		String replugAnswer = "done";
 
 		@Override
 		public void stopHiddenAssistant() {}

@@ -393,6 +393,9 @@ public final class XfWebSync {
 		if ((data == null) || (data.length() > MAX_ARG) || (conn == null)) return;
 		boolean proj = PROJ.equals(conn);
 		if (!"usb".equals(conn) && !"wifi".equals(conn) && !"phone".equals(conn) && !proj) return;
+		// The microphone found the delay right as it is: the same values again, but news for XfReserveSync.
+		boolean confirmed = proj && data.endsWith(";ok");
+		if (confirmed) data = data.substring(0, data.length() - 3);
 		String[] s = data.split(";", 5);
 		if (((s.length != 3) && (s.length != 4)) || !conn.equals(s[0])) return;
 		int min = proj ? -me.aap.fermata.xf.XfSoundDelay.MAX_MS : 0;
@@ -415,6 +418,7 @@ public final class XfWebSync {
 			if ((d < min) || (d > 3000) || (o < -500) || (o > 500)) return;
 			Integer c = (s.length == 4) ? Integer.valueOf(Integer.parseInt(s[3])) : null;
 			if ((c != null) && ((c < -500) || (c > 500))) return;
+			if (confirmed) me.aap.fermata.xf.XfReserveSync.confirmed(FermataApplication.get());
 			SharedPreferences p = prefs();
 			if (p.contains(name("d_", conn)) && (p.getInt(name("d_", conn), 0) == d) && (p.getInt(name("o_", conn), 0) == o) &&
 					((c == null) || (p.contains(name("k_", conn)) && (p.getInt(name("k_", conn), 0) == c))))

@@ -14,12 +14,10 @@
 
 > **One app, two ways to reach the car screen.** **Android Auto** plays YouTube, web video and your own video files with synced sound. **Projection** (the phone drives the car screen itself) adds the dashboard, the phone's sound in the car, phone apps such as Waze beside the video, a floating mini player and Gemini by voice. [What each way has](#what-each-way-has) lists the differences.
 >
-> **New in 1.4 (Projection):** each phone app opens in its own place and width, Gemini finds nearby places, and the phone's volume goes to the maximum in the car. 1.4.1 repairs the steering wheel buttons for the phone app that is playing, and more. See [What's new in 1.4.1](#whats-new-in-141).
->
-> **1.4.2 (Android Auto):** next and previous work for YouTube also with Waze in front. See [What's new in 1.4.2](#whats-new-in-142).
+> **New in 1.5 (Projection):** a new dashboard that shows the next hours as a sky, switching between Wi-Fi and the cable without losing the car screen, and a cooler phone. Both ways: synced video plays at a steady 30 frames a second or less. See [What's new in 1.5.0](#whats-new-in-150).
 
 <p align="center">
-  <img src="screenshots/01-home.png" width="800" alt="The dashboard on the car screen">
+  <img src="screenshots/01-home.png" width="800" alt="The dashboard: the next hours as a sky, with the videos to continue below">
 </p>
 
 ## Screenshots
@@ -28,11 +26,12 @@ Taken on a PC head unit with a car-sized screen (Projection). The map shows a si
 
 | | |
 |:-:|:-:|
-| <img src="screenshots/09-two-apps-mini-player.png" alt="Two apps and the mini player"><br>Two apps and the mini player | <img src="screenshots/02-home-continue.png" alt="Continue watching"><br>Continue watching |
-| <img src="screenshots/03-side-menu.png" alt="Side menu"><br>Side menu | <img src="screenshots/04-app-list.png" alt="Phone apps"><br>Phone apps |
-| <img src="screenshots/05-where-to-open.png" alt="Where to open"><br>Open left, right or whole screen | <img src="screenshots/06-split-navigation.png" alt="Split screen"><br>Two apps side by side |
-| <img src="screenshots/07-split-controls.png" alt="Pane controls"><br>Pane controls | <img src="screenshots/08-mini-player.png" alt="Mini player"><br>Mini player over navigation |
-| <img src="screenshots/10-two-apps-player.png" alt="Player beside an app"><br>Player beside an app | <img src="screenshots/11-player.png" alt="Player"><br>Player with synced sound |
+| <img src="screenshots/02-home-night.png" alt="Dashboard on a rainy night"><br>Dashboard on a rainy night | <img src="screenshots/12-apps.png" alt="Apps: video, history, files and phone apps"><br>Apps: video, history, files and phone apps |
+| <img src="screenshots/06-split-navigation.png" alt="Dashboard beside navigation"><br>Dashboard beside navigation | <img src="screenshots/10-player-navigation.png" alt="Video beside navigation"><br>Video beside navigation |
+| <img src="screenshots/08-mini-player.png" alt="Mini player over navigation"><br>Mini player over navigation | <img src="screenshots/09-two-apps-mini-player.png" alt="Two apps and the mini player"><br>Two apps and the mini player |
+| <img src="screenshots/03-side-menu.png" alt="Side menu"><br>Side menu | <img src="screenshots/04-app-list.png" alt="Searching the phone's apps"><br>Searching the phone's apps |
+| <img src="screenshots/05-where-to-open.png" alt="Open left, right or whole screen"><br>Open left, right or whole screen | <img src="screenshots/07-split-controls.png" alt="Pane controls"><br>Pane controls |
+| <img src="screenshots/11-player.png" alt="Player with synced sound"><br>Player with synced sound | <img src="screenshots/13-gemini.png" alt="Gemini by voice"><br>Gemini by voice |
 
 ## Why this exists
 
@@ -81,7 +80,8 @@ To go back: Settings → Car connection → **Use Android Auto**.
 
 What you get on the car screen:
 
-- **Dashboard**: continue watching, a mini player, a Waze navigation card, the weather, the audio-delay chip, badges for unread messages and missed calls, and a night mode.
+- **Dashboard**: the next hours as a sky that follows the real forecast, now on the left. Clouds, rain, snow, fog and lightning move, the sun and the moon stand where they belong, and the headline says what comes next ("Rain until 21:00"). Drag a finger along the sky to look at a later hour. Below it are the videos you haven't finished, a new message with **Reply**, and **Apps**.
+- **Apps**: YouTube, Web, History, Bookmarks, Files and the phone apps in one window, with the state of the connection.
 - **Messages**: **Reply** with the car's keyboard or by voice. Nothing is sent until you confirm it.
 - **Phone apps beside the video**: an app drawer with the phone's apps (last used first), up to four pinned in the side menu, one or two apps next to your video or over the whole screen. Each app can have its own place (left, right or whole screen) and width; it opens there every time. Phone opens on the left at 40 % unless you change it.
 - **Steering wheel buttons**: play, pause and next track go to the phone app that is playing (YouTube Music, for example), or to the video when xFermaTube plays.
@@ -100,7 +100,7 @@ What you get on the car screen:
 | Floating mini player | no | yes |
 | Gemini by voice | no | yes |
 | Needs | Android Auto app, Unknown sources | Android Auto app off, a car certificate, the one-time car sound setup |
-| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig; what 1.4.2 changed: not yet) | yes, in one car (what 1.4.0 changed: only in part; what 1.4.1 changed: not yet, see below) |
+| Tested in a car | yes, since 1.0 (what 1.3.0 changed: only on a desk test rig; what 1.4.2 and 1.5.0 changed: not yet) | yes, in one car (what 1.5.0 changed: most of it, [see below](#whats-new-in-150)) |
 
 Projection needs a car certificate that can't be shipped with the app. Without one, use the Android Auto way.
 
@@ -111,6 +111,35 @@ Local files: open **Files** on the car screen and add a folder once on the phone
 If you want YouTube with your account, sign in on the phone. The car uses the same session.
 
 Updates: the app checks GitHub once a day and offers new versions on the phone (never betas). Tapping **Update** installs it the same way as the install-record fix, so the car keeps showing it. You can turn the check off in Settings → Updates.
+
+## What's new in 1.5.0
+
+Mostly Projection. Each part says whether it was tried in a car (one car so far); the rest was checked by unit tests and on a desk test rig.
+
+**Dashboard (Projection)**
+
+- **A new dashboard**: the next hours as a moving sky drawn from the real forecast, with the videos to continue, a new message and **Apps** below. The side menu is unchanged. Tried in the car.
+- Clouds and fog come and go gradually from one hour to the next. Until now a change of weather could look like a wall across the sky. Not yet in a car.
+
+**Connection (Projection)**
+
+- **Wi-Fi to cable and back**: plug the cable in during a wireless drive and the phone moves over to it; pull it out and it goes back to Wi-Fi. The apps on the car screen stay open and the video waits. In the car it took about 12 seconds to the cable and 5 to 9 back. Plugging in and out every second or two confused it; that is repaired, but not yet tried in a car.
+- **After an app update** the phone goes back to the car by itself, in about 4 seconds in the car.
+- **Keep the pairing**: Android forgets the pairing for car sound and Waze 7 days after it was made, and then the sound and Waze were gone without a word. Settings → Car sound and Waze has a switch that stops this, and the phone now says when the pairing is gone. The switch also covers computers you allowed to debug this phone, so it is off until you turn it on.
+- A frozen connection is given up sooner when the car asks for a new one, and the car's sound comes back after a reconnect even when the sound helper starts late.
+- **Car certificate**: the phone app shows until when yours is valid and warns two weeks before the end. One the car refuses is no longer offered over and over.
+
+**Picture, sound and heat**
+
+- **Cooler phone (Projection)**: a playing video kept the phone's own screen on. Now the phone turns it off as usual and the car picture goes on. In the car the battery went from 38 °C down to 34.5 °C while a video played.
+- **Synced video is drawn at 30 frames a second at most (both ways)**: 60 becomes 30 and 50 becomes 25, evenly. 24, 25 and 30 stay as they are. Before, some fast videos came out at an uneven 20 to 22. Not yet in a car.
+- The original video under the synced picture is hidden, so the screen is redrawn less often (both ways). Not yet in a car.
+- **The delay follows the car's sound buffer all the time (Projection)**, not only when the sound starts. When Android silences the app's microphone, because another app is on the phone's screen, the sound helper listens instead. Tried in the car.
+
+**Smaller things (Projection)**
+
+- Old pane widths such as 38 % go to the nearest step, so the setting and the screen agree.
+- Gemini's fallback model is asked to answer without thinking first, which should make it faster. Not measured.
 
 ## What's new in 1.4.2
 
@@ -138,9 +167,9 @@ Projection only. Before the release these were checked by unit tests only, not o
 
 ## After a reboot or update
 
-- **In-app updates** keep everything: the install record, the connection mode, the pairing and your delays.
+- **In-app updates** keep everything: the install record, the connection mode, the pairing and your delays. In the car, Projection comes back by itself after the update.
 - **Installed some other way** (a new APK by hand): with Android Auto, the guided setup offers the install-record fix again.
-- **Car sound and Waze** start by themselves the next time the phone is on Wi-Fi after a restart or an app update. If they don't, tap **Start now** in Settings → Car sound and Waze; its line says why it stopped. If Android dropped the pairing, the guided setup opens and asks you to pair once more.
+- **Car sound and Waze** start by themselves the next time the phone is on Wi-Fi after a restart or an app update. If they don't, tap **Start now** in Settings → Car sound and Waze; its line says why it stopped. If Android dropped the pairing, the guided setup opens and asks you to pair once more. Android does that 7 days after each pairing, unless you turn on **Keep the pairing** in the same place.
 - **Settings → Check car setup** shows the current state any time: green is fine, amber is optional or worth a look, red needs a fix.
 
 ## Permissions and why
@@ -171,6 +200,8 @@ The small **⏱ 480 ms** label in the corner of the video shows the current dela
 
 The player bar sizes itself to the car screen. If the buttons still look too big or too small in your car, change it in the player's **More → Controls size**; the bar changes at once.
 
+A synced video is drawn at 30 frames a second at most, which keeps the phone cooler. With no delay set it plays at its own rate.
+
 Playback speed (**More → Speed**) stays on the next YouTube videos too, unless you tick **Only this video**.
 
 The small **←** under the side handle goes back with one tap, so you don't have to open the side menu each time. It moves with the handle when you drag it.
@@ -195,7 +226,7 @@ When you open an issue, include your phone model, Android and Android Auto versi
 
 There are no ads, analytics, accounts or servers of mine. Nothing is sent to me.
 
-- For sync, the microphone only runs during measurements. The sound is turned into a loudness curve in memory and thrown away. Nothing is recorded or uploaded ([`XfMicRecorder.java`](fermatax/modules/web/src/main/java/me/aap/fermata/addon/web/yt/XfMicRecorder.java)).
+- For sync, the microphone only runs during measurements. The sound is turned into a loudness curve in memory and thrown away. Nothing is recorded or uploaded. When Android silences the app's microphone (Projection, with another app on the phone's screen), the car sound helper on the same phone listens instead, in the same way ([`XfMicRecorder.java`](fermatax/modules/web/src/main/java/me/aap/fermata/addon/web/yt/XfMicRecorder.java)).
 - The camera is only used during the camera check, and only brightness values are kept ([`XfCamSync.java`](fermatax/modules/web/src/main/java/me/aap/fermata/addon/web/yt/XfCamSync.java)).
 - The update check is a single request to GitHub ([`XfUpdate.java`](fermatax/fermata/src/main/java/me/aap/fermata/xf/XfUpdate.java)).
 - Projection weather asks Open-Meteo for the forecast with coordinates rounded to about 1 km, and the phone's own geocoder (Android's location service) for the place name. A city you type is looked up with the phone's geocoder, and with Open-Meteo's place search when the phone has no geocoder or it finds nothing. Neither the coordinates nor the city name are written to the app log ([`XfWeatherPlace.java`](fermatax/fermata/src/main/java/me/aap/fermata/xf/XfWeatherPlace.java)).
@@ -205,7 +236,7 @@ There are no ads, analytics, accounts or servers of mine. Nothing is sent to me.
 - Websites in the browser never get the microphone, camera or location.
 - YouTube is the regular mobile site, so Google's usual privacy policy applies.
 
-The permission FermataX had for precise location is removed, and access to videos is asked only when you open Files or add a folder of your own files. The app asks only for the approximate location, and only if you want Projection weather that follows the car; with a typed city it never asks. Starting at boot is used only to queue car sound and Waze for the next Wi-Fi after a restart, and does nothing unless the phone is paired. See [Permissions and why](#permissions-and-why) for the rest.
+The permission FermataX had for precise location is removed, and access to videos is asked only when you open Files or add a folder of your own files. The app asks only for the approximate location, and only if you want Projection weather that follows the car; with a typed city it never asks. Starting at boot is used only to queue car sound and Waze for the next Wi-Fi after a restart (nothing happens unless the phone is paired) and, with wireless Projection on, to go back to a car whose Bluetooth is already connected. See [Permissions and why](#permissions-and-why) for the rest.
 
 ## Building it
 

@@ -163,6 +163,7 @@ public class YoutubeWebView extends FermataWebView {
 		} else if (getAddon().xfMaxQualityChanged(prefs) && getAddon().autoHighestQuality()) {
 			setHighestVideoQuality();
 		}
+		if (getAddon().xfMaxQualityChanged(prefs) && PROJ.equals(xfConnection())) evaluateJavascript(xfCapQualityJs(), null);
 		if (getAddon().xfSyncBadgeChanged(prefs)) {
 			evaluateJavascript("window.__xfBadge=" + getAddon().xfSyncBadge() +
 					";window.__xfDelay&&window.__xfDelay.attach();", null);
@@ -1198,7 +1199,8 @@ public class YoutubeWebView extends FermataWebView {
 		String conn = xfConnection();
 		evaluateJavascript("window.__xfConn='" + conn + "';window.__xfBadge=" +
 				getAddon().xfSyncBadge() + ";window.__xfBadgePos='" + getAddon().xfBadgePos(false) + "';" +
-				me.aap.fermata.addon.web.XfWebSync.projectionSeedJs(conn) + videoDelayJs, null);
+				me.aap.fermata.addon.web.XfWebSync.projectionSeedJs(conn) +
+				(PROJ.equals(conn) ? xfCapQualityJs() : "") + videoDelayJs, null);
 		if (!"phone".equals(conn)) {
 			xfCarRef = new java.lang.ref.WeakReference<>(this);
 			getAddon().xfCarWebReady();
@@ -1546,6 +1548,13 @@ public class YoutubeWebView extends FermataWebView {
 		xfPlayerState = on ? (xfPlayerState | XF_STATE_DRC) : (xfPlayerState & ~XF_STATE_DRC);
 		evaluateJavascript("window.__xfDelay&&window.__xfDelay.setDrc&&window.__xfDelay.setDrc(" +
 				on + ")", null);
+	}
+
+	private static final String PROJ = me.aap.fermata.xf.XfSyncPrefs.PROJ;
+
+	/** Projection: YouTube's own "auto" stays under the limit of the settings too (assets/xf-video-delay.js capQuality). */
+	private String xfCapQualityJs() {
+		return "window.__xfCapQ='" + getAddon().xfMaxQuality() + "';";
 	}
 
 	void setHighestVideoQuality() {

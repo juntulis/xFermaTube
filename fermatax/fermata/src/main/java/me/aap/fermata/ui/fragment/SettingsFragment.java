@@ -105,6 +105,9 @@ public class SettingsFragment extends MainActivityFragment
 	/** A page to open once the list is built (XfSetupPage.OPEN_*), from an intent or the startup check. */
 	@Nullable
 	private String xfPendingOpen;
+	/** Settings → Car connection → Advanced, where the phone certificate is (XfSetupPage.OPEN_CERT). */
+	@Nullable
+	private PreferenceSet xfAdvancedSet;
 	/** The car screen's settings (xf_projection): held here, the store keeps its listeners weakly. */
 	@Nullable
 	private XfCarPrefsStore xfCarStore;
@@ -200,6 +203,8 @@ public class SettingsFragment extends MainActivityFragment
 		if (XfSetupPage.OPEN_CAR_SOUND.equals(target)) {
 			open = (phoneAppsSet != null) ? phoneAppsSet : setup;
 			if ((open == setup) && (page != null)) page.setGuided(false);
+		} else if (XfSetupPage.OPEN_CERT.equals(target)) {
+			open = xfAdvancedSet;
 		} else if (XfSetupPage.OPEN_GUIDED.equals(target) || XfSetupPage.OPEN_CHECK.equals(target)) {
 			open = setup;
 			if (page != null) page.setGuided(XfSetupPage.OPEN_GUIDED.equals(target));
@@ -249,6 +254,7 @@ public class SettingsFragment extends MainActivityFragment
 		if (phoneAppsPrefsBuilder != null) phoneAppsPrefsBuilder.close();
 		phoneAppsPrefsBuilder = null;
 		phoneAppsSet = null;
+		xfAdvancedSet = null;
 		xfCarStore = null;
 		xfPages.clear();
 		xfCloseSetup();
@@ -296,7 +302,10 @@ public class SettingsFragment extends MainActivityFragment
 
 	/** {@link #xfRefreshShown} later, on the main thread (after a dialog or a system call returns). */
 	private Runnable xfRefreshLater(MainActivityDelegate a) {
-		return () -> a.getHandler().post(this::xfRefreshShown);
+		return () -> a.getHandler().post(() -> {
+			xfRefreshShown();
+			a.xfRefreshCertNotice();
+		});
 	}
 
 	@Override
@@ -1203,7 +1212,7 @@ public class SettingsFragment extends MainActivityFragment
 					aa ? R.string.xf_car_mode_aa_app_on : R.string.xf_car_mode_aa_app_off;
 			o.onClick = () -> me.aap.fermata.xf.XfCarMode.openAndroidAuto(ctx);
 		});
-		xfPage(s, XfSettingsMarks.TEAL, o -> {
+		xfAdvancedSet = xfPage(s, XfSettingsMarks.TEAL, o -> {
 			o.title = R.string.xf_set_advanced;
 			o.subtitle = R.string.xf_set_advanced_sub;
 			o.icon = R.drawable.xf_ic_build;
@@ -1233,12 +1242,18 @@ public class SettingsFragment extends MainActivityFragment
 			}
 		}
 		// Phone certificate: strict head units only accept one they trust; ours is self-signed.
-		List<String> certs = me.aap.fermata.xf.XfCarCert.entries(ctx);
+		long now = System.currentTimeMillis();
+		List<me.aap.fermata.xf.XfCarCert.Info> certs = me.aap.fermata.xf.XfCarCert.infos(ctx, now);
 		s.addButton(o -> {
 			o.title = R.string.xf_cert_title;
 			o.ctitle = ctx.getString(R.string.xf_cert_title);
-			o.csubtitle = certs.isEmpty() ? ctx.getString(R.string.xf_cert_none)
-					: ctx.getString(R.string.xf_cert_current, certs.get(0));
+			if (certs.isEmpty()) {
+				o.csubtitle = ctx.getString(R.string.xf_cert_none);
+			} else {
+				String valid = me.aap.fermata.xf.XfCarCert.validity(ctx, certs.get(0), now);
+				o.csubtitle = ctx.getString(R.string.xf_cert_current, certs.get(0).name()) +
+						(valid.isEmpty() ? "" : "\n" + valid);
+			}
 			o.hideChevron = true;
 		});
 		s.addButton(o -> {
@@ -1246,11 +1261,12 @@ public class SettingsFragment extends MainActivityFragment
 			o.subtitle = R.string.xf_cert_import_sub;
 			o.onClick = () -> me.aap.fermata.xf.XfCarCert.importFrom(a, refresh);
 		});
-		for (String name : certs) {
+		for (me.aap.fermata.xf.XfCarCert.Info cert : certs) {
 			s.addButton(o -> {
-				o.ctitle = ctx.getString(R.string.xf_cert_remove, name);
+				o.ctitle = ctx.getString(R.string.xf_cert_remove, cert.name());
+				if (certs.size() > 1) o.csubtitle = me.aap.fermata.xf.XfCarCert.validity(ctx, cert, now);
 				o.onClick = () -> {
-					me.aap.fermata.xf.XfCarCert.remove(ctx, name);
+					me.aap.fermata.xf.XfCarCert.remove(ctx, cert.name());
 					refresh.run();
 				};
 			});

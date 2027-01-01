@@ -1,9 +1,8 @@
 package me.app.fermatax.auto.carapps.adb;
 
 /**
- * When the daily keep-alive connects, from facts only. Android takes back an ADB key's authorization when no connection
- * was made with it for adb_allowed_connection_time (7 days unless changed); a helper that runs for a week makes no
- * connection, so one short connection a day keeps the key without a new pairing.
+ * When the daily check of the ADB key connects, and how long the key has left, from facts only. The connection does not
+ * extend the key (AdbKeyState says why): it finds out that the phone refuses it before the car does.
  */
 public final class AdbKeepAlivePolicy {
 	public static final long DAY_MS = 24L * 60 * 60 * 1000;
@@ -11,7 +10,7 @@ public final class AdbKeepAlivePolicy {
 	public static final long RECENT_MS = DAY_MS;
 	/** Android's default for adb_allowed_connection_time. */
 	public static final long DEFAULT_ALLOWED_MS = 7 * DAY_MS;
-	/** Under this much left before the timeout, a failed keep-alive says how much is left. */
+	/** Under this much left before the timeout, the log says how much is left. */
 	public static final long WARN_MS = 2 * DAY_MS;
 
 	public enum Decision {
@@ -53,14 +52,13 @@ public final class AdbKeepAlivePolicy {
 	}
 
 	/**
-	 * What is left before Android may take the key back, as far as the app knows (its own record of the last connection):
-	 * Long.MAX_VALUE when there is no timeout (allowed 0 = "Disable adb authorization timeout"), -1 when no connection is
-	 * recorded, 0 when it has passed.
+	 * What is left before Android takes the key back, counted from the pairing: Long.MAX_VALUE when there is no timeout
+	 * (allowed 0 = "Disable adb authorization timeout"), -1 when the pairing's time is not known, 0 when it has passed.
 	 */
-	public static long remainingMs(long nowMs, long lastOkMs, long allowedMs) {
+	public static long remainingMs(long nowMs, long pairedAtMs, long allowedMs) {
 		if (allowedMs <= 0) return Long.MAX_VALUE;
-		if (lastOkMs <= 0) return -1;
-		long left = lastOkMs + allowedMs - nowMs;
+		if (pairedAtMs <= 0) return -1;
+		long left = pairedAtMs + allowedMs - nowMs;
 		return Math.max(0, left);
 	}
 

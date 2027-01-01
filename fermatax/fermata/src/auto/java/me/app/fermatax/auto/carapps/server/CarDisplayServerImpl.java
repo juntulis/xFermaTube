@@ -963,6 +963,26 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		if (c != null) c.cancel();
 	}
 
+	/** One at a time: two would undo each other's USB mode. */
+	private final UsbReplug usbReplug = new UsbReplug(CarDisplayServerImpl::runShell, SystemClock::sleep);
+
+	@Override
+	@Nullable
+	public String replugUsb(boolean reset) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return null;
+		String done = usbReplug.run(reset);
+		android.util.Log.i("CarDisplayServer", "USB replug: " + done);
+		return done;
+	}
+
+	@Override
+	@Nullable
+	public String usbTrail(long from, long to) {
+		if (!CallerPolicy.serverAccepts(Binder.getCallingUid(), appUid)) return null;
+		String out = runShell(UsbTrail.command(from));
+		return (out == null) ? null : UsbTrail.pick(out, to);
+	}
+
 	private boolean forceStopWaze() {
 		try {
 			Process p = Runtime.getRuntime().exec(new String[]{"am", "force-stop", IntentPolicy.WAZE_PACKAGE});
@@ -1037,22 +1057,29 @@ public class CarDisplayServerImpl extends ICarDisplayServer.Stub {
 		return new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))};
 	}
 
-	/** A fixed shell command's output (exit 0, within 5 s), null otherwise. */
+	/**
+	 * A fixed shell command's output (exit 0, within 5 s), null otherwise. Read on a thread of its own: a long output
+	 * must be drained for the command to end, and the output of one that hangs never ends (nor always with its death: a
+	 * child of it may hold the pipe).
+	 */
 	@Nullable
 	private static String runShell(String... cmd) {
+		long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+		Process p = null;
 		try {
-			Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-			byte[] out;
-			try (java.io.InputStream in = p.getInputStream()) {
-				out = readAll(in);
-			}
-			if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
-				p.destroy();
-				return null;
-			}
+			p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+			java.io.InputStream in = p.getInputStream();
+			java.util.concurrent.FutureTask<byte[]> reading = new java.util.concurrent.FutureTask<>(() -> readAll(in));
+			Thread reader = new Thread(reading, "xf-shell-read");
+			reader.setDaemon(true);
+			reader.start();
+			byte[] out = reading.get(until - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS);
+			if (!p.waitFor(until - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) return null;
 			return (p.exitValue() == 0) ? new String(out, java.nio.charset.StandardCharsets.UTF_8) : null;
 		} catch (Throwable t) {
 			return null;
+		} finally {
+			if (p != null) p.destroy(); // one that ended: only closes its streams
 		}
 	}
 

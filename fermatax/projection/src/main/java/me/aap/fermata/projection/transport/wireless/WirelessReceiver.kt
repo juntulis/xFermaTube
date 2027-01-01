@@ -24,11 +24,16 @@ import net.prototux.aare.aap.wireless.SdpThrottle
  * A paired car offering wireless Android Auto connected over Bluetooth (ACL_CONNECTED), or its
  * services were refreshed (ACTION_UUID): start [ProjectionService], which runs the connector.
  * Non-AA devices (the car's plain HFP/A2DP, headphones) get at most one SDP query per day, whose
- * answer comes back as ACTION_UUID. Disabled in the manifest; see [setEnabled].
+ * answer comes back as ACTION_UUID. After an app update or a phone restart the car's Bluetooth may have
+ * connected unseen: [WirelessReturn]. Disabled in the manifest; see [setEnabled].
  */
 class WirelessReceiver : BroadcastReceiver() {
     @SuppressLint("MissingPermission")
     override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> { WirelessReturn.connect(context, "the app was updated"); return }
+            Intent.ACTION_BOOT_COMPLETED -> { WirelessReturn.connect(context, "the phone restarted"); return }
+        }
         val device = deviceOf(intent) ?: return
         if (WirelessPermissions.missingRequired(context).isNotEmpty()) {
             Log.i(TAG, "${intent.action} ${Log.p(device.address)}: wireless permissions missing, ignored")

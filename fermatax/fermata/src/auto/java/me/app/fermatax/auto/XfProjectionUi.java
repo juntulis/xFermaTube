@@ -225,7 +225,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		ProjectionLayout l = info.getLayout();
 		Context wc = w.getContext();
 		content = new FrameLayout(wc);
-		FrameLayout frame = overlay = new FrameLayout(wc);
+		FrameLayout frame = overlay = new me.app.fermatax.auto.projui.XfCarRoot(wc);
 		frame.setBackgroundColor(Color.BLACK);
 		frame.setPadding(l.getPadLeft(), l.getPadTop(), l.getPadRight(), l.getPadBottom());
 		FrameLayout ourSide = new FrameLayout(wc);
@@ -305,7 +305,8 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 	/**
 	 * The car's hard keys. Voice keys: the assistant. Home and the car's Media key: the dashboard, layers
 	 * closed. Navigation: Waze on the side; Phone: the dialer. The rest (Back, D-pad, media keys) go to the
-	 * car window as usual; an arrow nothing took moves the focus, as a real window's input would.
+	 * car window as usual; an arrow nothing took moves the focus, as a real window's input would. With a layer
+	 * open and the focus still behind it, an arrow or OK first brings the focus into the layer.
 	 */
 	@Override
 	public boolean onCarKey(@NonNull KeyEvent e) {
@@ -333,9 +334,22 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		if (me.app.fermatax.auto.carapps.MediaKeyTarget.isMediaKey(code) && mediaKeyToPhone(e)) return true;
 		View d = decorView();
 		if (d == null) return false;
+		int dir = focusDirection(code);
+		boolean ok = (code == KeyEvent.KEYCODE_DPAD_CENTER) || (code == KeyEvent.KEYCODE_ENTER)
+				|| (code == KeyEvent.KEYCODE_NUMPAD_ENTER);
+		FrameLayout o = overlay;
+		if (((dir != 0) || ok) && (o != null)) {
+			menusUsed();
+			if ((d instanceof ViewGroup)
+					&& me.app.fermatax.auto.projui.XfFocusScope.isBehind((ViewGroup) d, o)) {
+				if (down) moveFocus((dir != 0) ? dir : View.FOCUS_DOWN);
+				return true;
+			}
+		}
 		boolean handled = d.dispatchKeyEvent(e);
 		if (!handled && down) {
-			int dir = focusDirection(code);
+			// OK with nothing focused yet: shows where the focus is.
+			if (ok && (d.findFocus() == null)) dir = View.FOCUS_DOWN;
 			if (dir != 0) moveFocus(dir);
 		}
 		return true;
@@ -477,18 +491,29 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		}
 	}
 
-	/**
-	 * Focus to the next view in dir. The car's keys come in past the window's input stage, so nothing
-	 * else moves the focus or leaves touch mode: requestFocusFromTouch does the latter (best effort).
-	 */
+	/** Focus to the next view in dir, inside the open layer if there is one ([XfFocusScope]). */
 	private boolean moveFocus(int dir) {
 		View d = decorView();
-		if (!(d instanceof ViewGroup)) return false;
-		ViewGroup root = (ViewGroup) d;
-		View focused = root.findFocus();
-		View next = android.view.FocusFinder.getInstance().findNextFocus(root, focused, dir);
-		if (next == null) return false;
-		return next.requestFocusFromTouch() || next.requestFocus(dir);
+		FrameLayout o = overlay;
+		if (!(d instanceof ViewGroup) || (o == null)) return false;
+		if (!focusKeysSeen) {
+			focusKeysSeen = true;
+			me.aap.fermata.xf.XfLog.i(TAG, "the car's knob or arrows move the focus");
+		}
+		boolean moved = me.app.fermatax.auto.projui.XfFocusScope.move((ViewGroup) d, o, dir);
+		menusUsed();
+		return moved;
+	}
+
+	/** For the log: this session's car has a knob or arrows. */
+	private boolean focusKeysSeen;
+
+	/** The menus close by themselves when not used: keys are use too, not only touches. */
+	private void menusUsed() {
+		XfProjMenu m = menu;
+		if (m != null) m.keyUsed();
+		XfProjRail rl = rail;
+		if (rl != null) rl.keyUsed();
 	}
 
 	@Override
@@ -504,6 +529,119 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			Log.e(TAG, "finish failed", t);
 		}
 		teardown();
+	}
+
+	// ------------------------------------------------------------------ the link to the car changes
+
+	/** The link to the car is gone and this UI waits for the next one (a cable plugged in or pulled). */
+	private boolean linkLost;
+	/** Our player played when the link went: it plays again once the car hears it. */
+	private boolean playOursAgain;
+	/**
+	 * The phone's sound, taken while no car hears it: other apps and our web pages pause by themselves, as for a
+	 * call, and go on when it is given back.
+	 */
+	@Nullable private android.media.AudioFocusRequest gapSound;
+	private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+	private final Runnable playAgain = this::playAgain;
+	/** A call that goes on when the car is back: looked at again so often. */
+	private static final long CALL_LOOK_MS = 3_000;
+	private final android.media.AudioManager.OnAudioFocusChangeListener gapSoundLost = change -> {
+		// Something was started on the phone meanwhile: that goes on, not what played before it.
+		if (!linkLost || (change != android.media.AudioManager.AUDIOFOCUS_LOSS)) return;
+		playOursAgain = false;
+		me.app.fermatax.auto.assistant.XfAssistant as = assistant;
+		if (as != null) as.forgetPaused();
+	};
+
+	@Override
+	public void onLinkLost() {
+		if (linkLost || (activity == null)) return;
+		linkLost = true;
+		// Their releases never come over the next link.
+		heldCarKey = -1;
+		mediaKeysDownToPhone.clear();
+		main.removeCallbacks(playAgain);
+		if (pipPlays()) {
+			playOursAgain = true;
+			try {
+				binder().pause();
+			} catch (RuntimeException unavailable) {
+				Log.w(TAG, "pause failed", unavailable);
+			}
+		}
+		int sound = holdPhoneSound();
+		// (after the sound is held: what the conversation paused would play at once when it ends)
+		me.app.fermatax.auto.assistant.XfAssistant as = assistant;
+		if (as != null) as.linkLost();
+		// The next link's stream has a sound reserve of its own.
+		me.aap.fermata.xf.XfReserveSync.get(FermataApplication.get()).onReserve(-1);
+		me.aap.fermata.xf.XfLog.i(TAG, "the link to the car changes: the car UI waits, our player " +
+				(playOursAgain ? "played" : "did not play") + ", the phone's sound held " + sound);
+	}
+
+	@Override
+	public void onLinkBack(@NonNull ProjectionInfo info) {
+		this.info = info;
+		if (!linkLost) return;
+		linkLost = false;
+		me.aap.fermata.xf.XfLog.i(TAG, "the car is back: the car UI goes on" + (playOursAgain ? ", our player too" : ""));
+		givePhoneSoundBack(false);
+		playAgain();
+	}
+
+	private void playAgain() {
+		if (!playOursAgain || linkLost || (activity == null)) return;
+		if (inCall()) {
+			main.postDelayed(playAgain, CALL_LOOK_MS);
+			return;
+		}
+		playOursAgain = false;
+		if (!pipPlays()) resumePlay();
+	}
+
+	private boolean inCall() {
+		android.media.AudioManager am = phoneAudio();
+		int mode = (am == null) ? android.media.AudioManager.MODE_NORMAL : am.getMode();
+		return (mode == android.media.AudioManager.MODE_RINGTONE) || (mode == android.media.AudioManager.MODE_IN_CALL)
+				|| (mode == android.media.AudioManager.MODE_IN_COMMUNICATION);
+	}
+
+	private android.media.AudioFocusRequest soundRequest(int gain) {
+		// (the same listener: Android takes both requests for one and the same asker's)
+		return new android.media.AudioFocusRequest.Builder(gain)
+				.setAudioAttributes(new android.media.AudioAttributes.Builder()
+						.setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+						.setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+				.setOnAudioFocusChangeListener(gapSoundLost, main).build();
+	}
+
+	/** AudioManager's answer (1: granted), for the log; -1 when it could not be asked. */
+	private int holdPhoneSound() {
+		try {
+			android.media.AudioManager am = phoneAudio();
+			if (am == null) return -1;
+			gapSound = soundRequest(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+			return am.requestAudioFocus(gapSound);
+		} catch (RuntimeException ex) {
+			Log.w(TAG, "holding the phone's sound failed", ex);
+			return -1;
+		}
+	}
+
+	/** For good: no car came back, so what it paused stays paused rather than play from the phone's speaker. */
+	private void givePhoneSoundBack(boolean forGood) {
+		android.media.AudioFocusRequest r = gapSound;
+		gapSound = null;
+		if (r == null) return;
+		try {
+			android.media.AudioManager am = phoneAudio();
+			if (am == null) return;
+			if (forGood) am.requestAudioFocus(r = soundRequest(android.media.AudioManager.AUDIOFOCUS_GAIN));
+			am.abandonAudioFocusRequest(r);
+		} catch (RuntimeException ex) {
+			Log.w(TAG, "giving the phone's sound back failed", ex);
+		}
 	}
 
 	/** Back with nowhere left on a page: this car UI's dashboard (BackNavigationPolicy hook). */
@@ -522,6 +660,9 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		MainCarActivity a = activity;
 		if (a == null) return;
 		finishing = true;
+		main.removeCallbacks(playAgain);
+		playOursAgain = false;
+		givePhoneSoundBack(true);
 		me.aap.fermata.ui.policy.BackNavigationPolicy.clearCarRootBack(rootBack);
 		try {
 			if (focused) {
@@ -941,7 +1082,10 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 
 	/** One step back on our side (the page's own back first); with nowhere left, the dashboard. */
 	private void backOurSide() {
-		if (isDashboardShown()) return;
+		if (isDashboardShown()) {
+			dashboard.back();
+			return;
+		}
 		MainActivityDelegate d = delegate();
 		if (d == null) return;
 		// The page's own back first (YouTube, Web); with nowhere left there, the dashboard.
@@ -1052,6 +1196,19 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 				title = web == null ? null : web.getTitle();
 			}
 			return cleanTitle(title);
+		} catch (RuntimeException unavailable) {
+			return null;
+		}
+	}
+
+	@Nullable
+	@Override
+	public String nowPlayingArt() {
+		try {
+			PlaybackSnapshot s = currentPlayback(binder());
+			android.net.Uri art = (s == null) ? null :
+					me.aap.fermata.ui.smarttop.SmartTopArtworkResolver.directArtworkUri(s.getMetadata());
+			return (art == null) ? null : art.toString();
 		} catch (RuntimeException unavailable) {
 			return null;
 		}
@@ -1554,6 +1711,10 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 
 	@Override
 	public void resumePlay() {
+		if (linkLost) {
+			playOursAgain = true; // nobody would hear it now
+			return;
+		}
 		try {
 			FermataServiceUiBinder b = binder();
 			if (currentPlayback(b) == null) return;
@@ -1694,6 +1855,17 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			shown.accept(here);
 		});
 		if (!splitOpen) setSplitOpen(true);
+	}
+
+	@Override
+	public boolean dashboardShows(@NonNull me.aap.fermata.xf.XfNotifState.Message m) {
+		XfProjDashboard d = dashboard;
+		return (d != null) && d.shows(m);
+	}
+
+	@Override
+	public void replyTo(@NonNull me.aap.fermata.xf.XfNotifState.Message m) {
+		if (banner instanceof XfProjNotifBanner b) b.reply(m);
 	}
 
 	@Override
@@ -3624,6 +3796,13 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 			if (Build.VERSION.SDK_INT >= 29) w.getDecorView().setForceDarkAllowed(false);
 		}
 
+		/** The player asks for it in full screen; here it would keep the phone's screen on (XfCarRoot). */
+		@Override
+		public void onWindowAttributesChanged(@NonNull WindowManager.LayoutParams params) {
+			me.app.fermatax.auto.projui.XfCarRoot.release(params);
+			super.onWindowAttributesChanged(params);
+		}
+
 		@Override
 		public void onWindowFocusChanged(boolean hasFocus) {
 			super.onWindowFocusChanged(hasFocus);
@@ -3650,6 +3829,7 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 						me.aap.fermata.xf.XfLog.i(TAG, "back key: panes");
 					} else {
 						handled = isDashboardShown();
+						if (handled) dashboard.back();
 					}
 					if (handled) {
 						backHandled = true;
@@ -3687,7 +3867,11 @@ public class XfProjectionUi implements ProjectionUi, CarActivityHost, XfProjHost
 		@SuppressWarnings("deprecation")
 		@Override
 		public void onBackPressed() {
-			if (closeTopOverlay() || sideBack() || panesBack() || isDashboardShown()) return;
+			if (closeTopOverlay() || sideBack() || panesBack()) return;
+			if (isDashboardShown()) {
+				dashboard.back();
+				return;
+			}
 			MainCarActivity a = activity;
 			if (a != null) a.onBackPressed();
 		}

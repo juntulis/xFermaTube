@@ -116,6 +116,12 @@ public interface XfProjHost {
 
 	@Nullable String nowPlayingTitle();
 
+	/** The picture (https) of what plays or pauses now, or null. */
+	@Nullable
+	default String nowPlayingArt() {
+		return null;
+	}
+
 	boolean isPlaying();
 
 	@Nullable String webSiteHost();
@@ -211,6 +217,15 @@ public interface XfProjHost {
 	 * side, beside our app, which keeps playing on its side.
 	 */
 	void openMessage(@NonNull String pkg, @Nullable android.app.PendingIntent content);
+
+	/** The message that just came is seen on the dashboard, so it needs no card at the top. */
+	default boolean dashboardShows(@NonNull me.aap.fermata.xf.XfNotifState.Message m) {
+		return false;
+	}
+
+	/** Opens the reply (keyboard or voice, then Send) to a message. */
+	default void replyTo(@NonNull me.aap.fermata.xf.XfNotifState.Message m) {
+	}
 
 	/** The call ended: the side gets back what it showed before the call. */
 	void callScreenEnded();

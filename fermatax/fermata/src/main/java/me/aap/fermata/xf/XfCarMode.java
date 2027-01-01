@@ -203,6 +203,14 @@ public final class XfCarMode {
 	}
 
 	/**
+	 * The phone app was opened: when the car is here (its Bluetooth is connected, or the app was closed in the middle
+	 * of a drive) and nothing is shown on it, connects. Until then only turning Bluetooth off and on did.
+	 */
+	public static void returnToCar(Context ctx) {
+		if (available(ctx) && isProjection(ctx)) service("returnToCar", ctx);
+	}
+
+	/**
 	 * Shows the touch calibration on the car screen (touches land beside the finger: the car reports
 	 * them in its own scale). False when no car is connected in Projection mode.
 	 */

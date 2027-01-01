@@ -173,7 +173,7 @@ final class StremioWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			    try {
 			      var style = getComputedStyle(media), rect = media.getBoundingClientRect();
 			      return style.display !== 'none' && style.visibility !== 'hidden' &&
-			          Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0;
+			          (media.__xfBare === true || Number(style.opacity || 1) > 0) && rect.width > 0 && rect.height > 0;
 			    } catch (_) { return false; }
 			  };
 			  var noteActivity = function(media){

@@ -73,6 +73,50 @@ class CarLinkStateTest {
     }
 
     @Test
+    fun aCableTakesOverAtNightWithoutAFlashOfDay() {
+        val wifi = Any()
+        val cable = Any()
+        CarLinkState.connected(wifi, CarLinkState.WIFI)
+        CarLinkState.nightMode(wifi, true)
+        runs = 0
+        CarLinkState.connected(cable, CarLinkState.USB, goesOn = true)
+        assertEquals("usb", CarLinkState.transport())
+        assertEquals(true, CarLinkState.nightMode())
+        assertEquals(1, runs)
+        // The replaced session ends later: the car is still there.
+        CarLinkState.disconnected(wifi)
+        assertEquals("usb", CarLinkState.transport())
+        assertEquals(1, runs)
+        CarLinkState.nightMode(cable, false)
+        assertEquals(false, CarLinkState.nightMode())
+    }
+
+    @Test
+    fun drivingIsWhatTheCarOfThisSessionSays() {
+        val wifi = Any()
+        val cable = Any()
+        CarLinkState.connected(wifi, CarLinkState.WIFI)
+        assertNull(CarLinkState.driving())
+        runs = 0
+        assertEquals(true, CarLinkState.driving(wifi, true))
+        // The same again: no news.
+        assertEquals(false, CarLinkState.driving(wifi, true))
+        assertEquals(1, runs)
+        // The cable plugged in on the way: still driving until the new session hears from the car.
+        CarLinkState.connected(cable, CarLinkState.USB, goesOn = true)
+        assertEquals(true, CarLinkState.driving())
+        assertEquals(false, CarLinkState.driving(wifi, false))
+        assertEquals(true, CarLinkState.driving())
+        assertEquals(true, CarLinkState.driving(cable, false))
+        assertEquals(false, CarLinkState.driving())
+        CarLinkState.disconnected(cable)
+        assertNull(CarLinkState.driving())
+        // Another car: not known yet.
+        CarLinkState.connected(wifi, CarLinkState.WIFI)
+        assertNull(CarLinkState.driving())
+    }
+
+    @Test
     fun aFailedConnectSoonAfterASessionIsTheCarLeaving() {
         // No session yet: a failed connect is a real failure.
         assertEquals(false, CarLinkState.carJustLeft(5_000, CarLinkState.NO_SESSION))

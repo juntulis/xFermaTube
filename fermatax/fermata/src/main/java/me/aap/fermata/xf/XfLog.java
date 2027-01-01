@@ -193,6 +193,15 @@ public final class XfLog {
 		});
 	}
 
+	/** Who takes the car: with Projection chosen and Android Auto still on, the cable goes to Android Auto. */
+	private static String carConnection(Context ctx) {
+		try {
+			return !XfCarMode.available(ctx) ? "Android Auto" : XfCarMode.isProjection(ctx) ? "Projection" : "Android Auto";
+		} catch (Exception ex) {
+			return "?";
+		}
+	}
+
 	/** What is copied and shared: a few lines about the app and the phone, then the log. */
 	public static String report(Context ctx) {
 		StringBuilder b = new StringBuilder(4096);
@@ -204,11 +213,13 @@ public final class XfLog {
 		b.append("Android Auto: ");
 		try {
 			b.append(ctx.getPackageManager().getPackageInfo(AA_PKG, 0).versionName);
+			b.append(Boolean.FALSE.equals(XfCarMode.isAndroidAutoOn(ctx)) ? " (off)" : " (on)");
 		} catch (PackageManager.NameNotFoundException ex) {
 			b.append("not installed or not visible");
 		} catch (Exception ex) {
 			b.append('?');
 		}
+		b.append("\nCar connection: ").append(carConnection(ctx));
 		b.append("\nKeeping the car picture moving: ").append(XfKeepDrawing.status(ctx)).append('\n');
 		String log = read(ctx, 0);
 		b.append("\nApp log (newest at the end)\n").append(log.isEmpty() ? "(empty)\n" : log);

@@ -98,6 +98,60 @@ public class ServerStarterReRegisterTest {
 		shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms));
 	}
 
+	/** Their own timers hung with the thread they share: the start still ends, and can be tried again. */
+	@Test public void aPortLookupThatNeverEndsIsGivenUp() {
+		setAdbWifi(0); // (no re-registration)
+		me.aap.utils.async.Promise<Integer> hangs = new me.aap.utils.async.Promise<>();
+		answers.add(hangs);
+		FutureSupplier<Void> run = ServerStarter.startViaAdb(ctx, START);
+		idle(ServerStarter.PORT_TIMEOUT_MS + ServerStarter.LATE_MS - 100);
+		assertFalse(run.isDone());
+		idle(200);
+		assertTrue(run.isFailed());
+		assertTrue(run.getFailure() instanceof TimeoutException);
+		hangs.complete(40000);
+		assertEquals("too late", 1, events.size());
+	}
+
+	@Test public void aCommandThatNeverEndsIsGivenUpAndStopped() throws Exception {
+		answers.add(Completed.completed(40000));
+		me.aap.utils.async.Promise<Void> hangs = new me.aap.utils.async.Promise<>();
+		runResults.add(hangs);
+		FutureSupplier<Void> run = ServerStarter.startViaAdb(ctx, START);
+		idle(ServerStarter.RUN_TIMEOUT_MS + ServerStarter.LATE_MS - 100);
+		assertFalse(run.isDone());
+		idle(200);
+		assertTrue(run.getFailure() instanceof TimeoutException);
+		for (int i = 0; (i < 100) && !hangs.isCancelled(); i++) Thread.sleep(20);
+		assertTrue(hangs.isCancelled());
+	}
+
+	/** Thrown inside the callback of the first look it was swallowed, and the start never ended. */
+	@Test public void aSecondLookThatThrowsEndsTheStart() {
+		answers.add(miss()); // (the list is empty then: the second look throws)
+		FutureSupplier<Void> run = ServerStarter.startViaAdb(ctx, START);
+		assertTrue(run.isFailed());
+		assertEquals(2, events.size());
+		idle(2_000);
+		assertEquals(1, adbWifi());
+	}
+
+	/** Replaced by a newer start: neither its command nor a re-registration comes in that one's way. */
+	@Test public void aStartGivenUpDoesNothingMore() {
+		for (boolean found : new boolean[]{true, false}) {
+			events.clear();
+			me.aap.utils.async.Promise<Integer> port = new me.aap.utils.async.Promise<>();
+			answers.add(port);
+			ServerStarter.startViaAdb(ctx, START).cancel();
+			if (found) port.complete(40000);
+			else port.completeExceptionally(new TimeoutException());
+			idle(2_000);
+			assertEquals(1, events.size());
+			assertEquals(1, adbWifi());
+			assertFalse(prefs.contains(AdbRecoveryJob.PREF_RESTORE));
+		}
+	}
+
 	@Test public void portFoundTheFirstTimeNeverTogglesAnything() {
 		answers.add(Completed.completed(40000));
 

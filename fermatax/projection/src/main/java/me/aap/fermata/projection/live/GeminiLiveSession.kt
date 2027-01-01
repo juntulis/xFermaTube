@@ -58,6 +58,8 @@ class GeminiLiveSession(private val config: Config, private val listener: Listen
         @JvmField val bargeIn: Boolean,
         /** The phone's own microphone even when the car has one. */
         @JvmField val phoneMic: Boolean,
+        /** See [LiveModels.thinkingBudget]. */
+        @JvmField val thinkingBudget: Int?,
     )
 
     /**
@@ -126,7 +128,8 @@ class GeminiLiveSession(private val config: Config, private val listener: Listen
             }
             listener.onLog("live: connected in ${since()} ms, model ${config.model}")
             val tools = config.tools + LiveProtocol.Tool(END_TOOL, "End the voice conversation. Call it after saying goodbye.")
-            webSocket.send(LiveProtocol.setup(config.model, config.language, config.voice, config.instruction, tools, config.search))
+            webSocket.send(LiveProtocol.setup(config.model, config.language, config.voice, config.instruction, tools,
+                config.search, config.thinkingBudget))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) = onServer(text)

@@ -61,6 +61,8 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 	private JavaScriptReplyProxy tapPage;
 	/** Who writes to XfPlayerSound: not the bridge itself, which would keep its WebView alive there. */
 	private Object tapWriter = new Object();
+	/** Since when the page hands over sound nobody asked for (elapsedRealtime), 0: it does not. */
+	private long tapStraySince;
 	private long tapLogWindow;
 	private int tapLogged;
 	private final Runnable tapListener = this::dispatchTap;
@@ -171,6 +173,11 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 		if (message.getType() == WebMessageCompat.TYPE_ARRAY_BUFFER) {
 			int rate = tapRate;
 			if ((rate == 0) || (reply != tapPage)) return;
+			if (rate != wantedTapRate()) {
+				healStrayTap();
+				return;
+			}
+			tapStraySince = 0;
 			byte[] pcm = message.getArrayBuffer();
 			if ((pcm.length == 0) || (pcm.length > MAX_PCM) || ((pcm.length & 3) != 0)) return;
 			XfPlayerSound.write(tapWriter, pcm, pcm.length, rate);
@@ -182,7 +189,7 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			JSONObject json = new JSONObject(data);
 			if ((json.optInt("v", -1) != 1) || (json.optLong("g", -1L) != documentGeneration) ||
 					!"tap".equals(json.optString("t", ""))) return;
-			String state = YoutubeCarSound.known(json.optString("s", ""), "on", "off", "failed", "rate");
+			String state = YoutubeCarSound.known(json.optString("s", ""), "on", "off", "failed", "rate", "ready");
 			if ("?".equals(state)) return;
 			int rate = json.optInt("r", 0);
 			if ((rate < 8_000) || (rate > 192_000)) rate = 0;
@@ -193,6 +200,9 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 				tapRate = 0;
 				tapPage = null;
 			}
+			boolean missed = missedTapChange(state, rate, wantedTapRate());
+			if (missed) dispatchTap();
+			else if ("ready".equals(state)) return;
 			// The page decides how often it says this: the log takes a few lines a minute.
 			long now = SystemClock.elapsedRealtime();
 			if (now - tapLogWindow > 60_000) {
@@ -201,8 +211,30 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			}
 			if (++tapLogged > 12) return;
 			XfLog.i("xfSound", "YouTube sound for the car: " + state + " (" +
-					YoutubeCarSound.known(json.optString("k", ""), "worklet", "script") + ", " + rate + " Hz)");
+					YoutubeCarSound.known(json.optString("k", ""), "worklet", "script") + ", " + rate + " Hz)" +
+					(missed ? ", the car wants " + wantedTapRate() + " Hz now: told the page again" : ""));
 		} catch (JSONException ignored) {
+		}
+	}
+
+	/**
+	 * Whether the page acts on an old wish of the car. The rate is written into the document's script
+	 * when it starts to load, and {@link #dispatchTap} does not reach a page that is still loading: the
+	 * helper came up in between (car, 2026-12-23), the page went quiet on the phone and handed its
+	 * sound to nobody, so the car had none either.
+	 */
+	static boolean missedTapChange(String state, int pageRate, int wantedRate) {
+		return ("ready".equals(state) || "on".equals(state)) && (pageRate != wantedRate);
+	}
+
+	/** Main thread: sound nobody asked for. A block or two are on their way at every change; more is a missed one. */
+	private void healStrayTap() {
+		long now = SystemClock.elapsedRealtime();
+		if (tapStraySince == 0) {
+			tapStraySince = now;
+		} else if (now - tapStraySince > 1_000) {
+			tapStraySince = now;
+			dispatchTap();
 		}
 	}
 
@@ -226,6 +258,7 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 		acceptingDocument = false;
 		tapRate = 0;
 		tapPage = null;
+		tapStraySince = 0;
 		documentGeneration++;
 		if ((previousGeneration != 0L) && isCurrentHostedDocument()) {
 			try {
@@ -390,6 +423,11 @@ final class YoutubeWebAudioBridge implements PreferenceStore.Listener, AutoClose
 			    },
 			    teardown: teardown
 			  });
+			  // Which rate this script was written with: the car may want another one by now.
+			  try {
+			    var port = window[TAP_PORT];
+			    if (port) port.postMessage(JSON.stringify({v:1, g:generation, t:'tap', s:'ready', r:tapRate}));
+			  } catch(_) {}
 			})();
 			""", generation, initialProfile.toJavascriptObject(), Math.max(0, tapRate),
 				WebAudioJsSource.CORE_DSP_LOGIC, YoutubeCarSound.JS);

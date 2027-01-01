@@ -55,6 +55,14 @@ class LiveProtocolTest {
     }
 
     @Test
+    fun setupLimitsTheThinkingOnlyWhenTold() {
+        fun gen(budget: Int?) = JSONObject(LiveProtocol.setup("m", null, null, "i", emptyList(), false, budget))
+            .getJSONObject("setup").getJSONObject("generationConfig")
+        assertFalse(gen(null).has("thinkingConfig"))
+        assertEquals(0, gen(0).getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+    }
+
+    @Test
     fun audioIsBase64PcmWithItsRate() {
         val pcm = byteArrayOf(1, 2, 3, 4, 5, 6)
         val a = JSONObject(LiveProtocol.audio(pcm, 4, 16_000)).getJSONObject("realtimeInput").getJSONObject("audio")

@@ -85,6 +85,50 @@ public class XfReserveSyncTest {
 		assertEquals("a shift is not a delay set by hand", List.of(), sets);
 	}
 
+	/** 2026-12-21: 939 ms at the start of a stream, 811 ms 17 minutes later. */
+	@Test
+	public void theDelayFollowsAReserveThatMovesWithinTheStream() {
+		stream(939);
+		saved(989);
+		sync.onReserve(853);
+		idle();
+		assertEquals(903, delay());
+		sync.onReserve(768);
+		idle();
+		assertEquals(818, delay());
+		// Found by the microphone meanwhile: tied to what the car holds now.
+		saved(800);
+		stream(939);
+		assertEquals(971, delay());
+		assertEquals(List.of(-86, -85, 171), shifts);
+	}
+
+	/** 2026-12-25: found on 853 ms, measured right on 811, then a stream of 896 ms: 85 ms, not one block. */
+	@Test
+	public void aDelayMeasuredRightAsItIsBelongsToTheReserveNow() {
+		stream(853);
+		saved(898);
+		stream(811);
+		assertEquals(898, delay());
+		sync.onConfirmed();
+		idle();
+		assertEquals(811, prefs.getInt("b_proj@taycan", -1));
+		stream(896);
+		assertEquals(983, delay());
+		assertEquals(List.of(85), shifts);
+	}
+
+	@Test
+	public void aDelayConfirmedWithoutAKnownReserveChangesNothing() {
+		stream(853);
+		saved(898);
+		sync.onReserve(-1);
+		idle();
+		sync.onConfirmed();
+		idle();
+		assertEquals(853, prefs.getInt("b_proj@taycan", -1));
+	}
+
 	@Test
 	public void oneBlockOfDifferenceIsNoiseAndDoesNotAddUp() {
 		stream(939);

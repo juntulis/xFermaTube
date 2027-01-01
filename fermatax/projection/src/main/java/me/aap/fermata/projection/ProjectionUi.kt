@@ -29,6 +29,15 @@ interface ProjectionUi {
     fun stop()
 
     /**
+     * The link to the car is changing (cable and Wi-Fi) or dropped, and the UI is kept for the next one: until
+     * [onLinkBack] nobody sees or hears it, so what plays is paused. [stop] follows when no car comes back.
+     */
+    fun onLinkLost() = Unit
+
+    /** After [onLinkLost]: the same car shows the UI again, over a new session; [info] is that session's. */
+    fun onLinkBack(info: ProjectionInfo) = Unit
+
+    /**
      * A car key (main thread), before the window gets it: true when the UI handled it. Long presses
      * carry [KeyEvent.FLAG_LONG_PRESS]. Not handled keys go to [decorView]'s dispatchKeyEvent.
      */

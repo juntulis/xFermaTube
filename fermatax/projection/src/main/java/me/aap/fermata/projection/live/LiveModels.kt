@@ -28,6 +28,30 @@ object LiveModels {
     @JvmStatic
     fun language(model: String, code: String?): String? = if (model in NO_LANGUAGE_CODE) null else code
 
+    /**
+     * Models that think before each answer unless told not to: 10 s and more of silence in the car (2026-12-19).
+     * The newer ones have another setting (a level, the lowest by default) and refuse this one.
+     */
+    private val THINKING_BUDGET = setOf(LiveProtocol.SPARE_MODEL)
+
+    /** [model]'s thinking for a voice conversation: none (0), or null where it is not ours to say. */
+    @JvmStatic
+    fun thinkingBudget(model: String): Int? = if (model in THINKING_BUDGET) 0 else null
+
+    /**
+     * [model] refused a conversation whose setup had [budget]: it may be that setting, so the same model is asked
+     * once more without it. Not after a limit or a wrong key: those say no to the model whatever the setup is.
+     */
+    @JvmStatic
+    fun againWithoutBudget(reason: Int, ran: Boolean, budget: Int?): Boolean =
+        budget != null && !ran && reason == GeminiLiveSession.END_REFUSED
+
+    /** The server closed for what the setup said (1007, 1008), not for trouble of its own (1011 and the like). */
+    @JvmStatic
+    fun setupRefused(detail: String): Boolean = SETUP_REFUSED.containsMatchIn(detail)
+
+    private val SETUP_REFUSED = Regex("^close 100[78]\\b")
+
     /** A remembered "used up until" further away than this is not a day's limit: a clock that was wrong. */
     private const val LONGEST_MS = 25 * 3_600_000L
 

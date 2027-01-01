@@ -96,6 +96,33 @@ class LiveModelsTest {
     }
 
     @Test
+    fun onlyTheOlderModelIsToldNotToThink() {
+        // The newest one refuses this setting: every conversation would then go to the older one.
+        assertNull(LiveModels.thinkingBudget(newest))
+        assertEquals(0, LiveModels.thinkingBudget(older))
+    }
+
+    @Test
+    fun aRefusedSetupIsTriedOnceMoreWithoutTheThinkingLimit() {
+        assertTrue(LiveModels.againWithoutBudget(GeminiLiveSession.END_REFUSED, false, 0))
+        assertFalse(LiveModels.againWithoutBudget(GeminiLiveSession.END_REFUSED, false, null))
+        assertFalse(LiveModels.againWithoutBudget(GeminiLiveSession.END_REFUSED, true, 0))
+        assertFalse(LiveModels.againWithoutBudget(GeminiLiveSession.END_QUOTA, false, 0))
+        assertFalse(LiveModels.againWithoutBudget(GeminiLiveSession.END_KEY, false, 0))
+        assertFalse(LiveModels.againWithoutBudget(GeminiLiveSession.END_NETWORK, false, 0))
+    }
+
+    @Test
+    fun onlyARefusedSetupIsRemembered() {
+        assertTrue(LiveModels.setupRefused("close 1007: Request contains an invalid argument."))
+        assertTrue(LiveModels.setupRefused("close 1008"))
+        assertFalse(LiveModels.setupRefused("close 1011: Internal error encountered."))
+        assertFalse(LiveModels.setupRefused("close 10070"))
+        assertFalse(LiveModels.setupRefused("SocketTimeoutException"))
+        assertFalse(LiveModels.setupRefused(""))
+    }
+
+    @Test
     fun chainIsWalkedOnceToItsEnd() {
         var model: String? = newest
         val seen = ArrayList<String>()

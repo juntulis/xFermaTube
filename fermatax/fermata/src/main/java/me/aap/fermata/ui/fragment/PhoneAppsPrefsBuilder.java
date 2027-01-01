@@ -18,6 +18,7 @@ import me.aap.fermata.ui.carapps.PhoneAppsReasonText;
 import me.aap.fermata.ui.carapps.PhoneAppsStatus;
 import me.aap.fermata.ui.policy.RuntimeHostMode;
 import me.aap.utils.function.Consumer;
+import me.aap.utils.pref.BasicPreferenceStore;
 import me.aap.utils.pref.PreferenceSet;
 import me.aap.utils.pref.PreferenceStore;
 import me.aap.utils.pref.PreferenceView;
@@ -36,6 +37,14 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 	private final PreferenceStore.Listener storeListener = (s, prefs) -> {
 		if (prefs.contains(CarAppsFeature.PREF_ENABLED)) CarAppsFeature.syncEnabled(s);
 	};
+	/** Android's own setting, shown as a switch: read into {@link #keepStore} on every build, never stored by the app. */
+	private static final PreferenceStore.Pref<me.aap.utils.function.BooleanSupplier> KEEP_PAIRING =
+			PreferenceStore.Pref.b("XF_KEEP_PAIRING", false);
+	private final PreferenceStore keepStore = new BasicPreferenceStore();
+	private boolean readingKeep;
+	private final PreferenceStore.Listener keepListener = (s, prefs) -> {
+		if (!readingKeep && prefs.contains(KEEP_PAIRING)) keepPairing(s.getBooleanPref(KEEP_PAIRING));
+	};
 	private PreferenceSet set;
 	private boolean closed;
 
@@ -44,6 +53,7 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		this.store = store;
 		this.uiActive = uiActive;
 		store.addBroadcastListener(storeListener);
+		keepStore.addBroadcastListener(keepListener);
 		CarAppsFeature.addListener(featureListener);
 		CarAppsFeature.Backend b = CarAppsFeature.backend();
 		if (b != null) b.addServerListener(featureListener);
@@ -89,6 +99,21 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		return (reason != null) ? text + "\n" + ctx.getString(outcome) : ctx.getString(outcome);
 	}
 
+	/**
+	 * The phone refused the app's key while the helper may still run: everything looks fine until the helper ends (a
+	 * phone restart, the cable), so the way out has its own row. Not next to Set up or Fix, which do the same.
+	 */
+	static boolean pairOnceMore(int primaryAction, boolean canRun, boolean keyRefused) {
+		return (primaryAction == 0) && canRun && keyRefused;
+	}
+
+	/** The Keep the pairing row's text; endsAt: wall clock, 0 when not known. */
+	static String keepText(android.content.Context ctx, boolean kept, long endsAt) {
+		if (kept || (endsAt <= 0)) return ctx.getString(R.string.xf_phone_apps_keep_sub);
+		return ctx.getString(R.string.xf_phone_apps_keep_sub_until,
+				android.text.format.DateFormat.getMediumDateFormat(ctx).format(new java.util.Date(endsAt)));
+	}
+
 	static int detailsEmptyText(boolean enabled) {
 		return enabled ? R.string.car_apps_settings_details_empty : R.string.car_apps_turned_off;
 	}
@@ -129,6 +154,13 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		// Wi-Fi, instead of finding out in the car, where there is no Wi-Fi to start it with. The row
 		// follows the helper's state (serverListener), so it shows Starting, Running or why not.
 		CarAppsFeature.Backend backend = CarAppsFeature.backend();
+		if ((backend != null) && pairOnceMore(action, CarAppsFeature.canRun(), backend.keyRefused(activity.getContext()))) {
+			target.addButton(o -> {
+				o.title = R.string.xf_phone_apps_pair;
+				o.subtitle = R.string.xf_phone_apps_pair_sub;
+				o.onClick = () -> open(PhoneAppsGuide.Page.SETUP_AGAIN);
+			});
+		}
 		if ((backend != null) && CarAppsFeature.canRun()) {
 			boolean running = backend.serverRunning();
 			boolean starting = !running && backend.serverStarting();
@@ -144,6 +176,20 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 						(why != null) ? PhoneAppsReasonText.phoneText(why) : null, outcome);
 				o.hideChevron = true;
 				if (!running && !starting) o.onClick = () -> backend.start(activity.getContext());
+			});
+		}
+
+		if ((backend != null) && CarAppsFeature.canRun() && backend.canKeepPairing(activity.getContext())) {
+			boolean kept = backend.keepsPairing(activity.getContext());
+			readingKeep = true; // only the user's tap may write the setting
+			keepStore.applyBooleanPref(KEEP_PAIRING, kept);
+			readingKeep = false;
+			String text = keepText(activity.getContext(), kept, backend.pairingEndsAt(activity.getContext()));
+			target.addBooleanPref(o -> {
+				o.store = keepStore;
+				o.pref = KEEP_PAIRING;
+				o.title = R.string.xf_phone_apps_keep;
+				o.csubtitle = text;
 			});
 		}
 
@@ -228,6 +274,17 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		return s;
 	}
 
+	/** The user moved the switch. */
+	private void keepPairing(boolean keep) {
+		CarAppsFeature.Backend b = CarAppsFeature.backend();
+		android.content.Context ctx = activity.getContext();
+		if ((b == null) || closed || (b.keepsPairing(ctx) == keep)) return;
+		if (!b.keepPairing(ctx, keep)) {
+			android.widget.Toast.makeText(ctx, R.string.xf_phone_apps_keep_failed, android.widget.Toast.LENGTH_LONG).show();
+		}
+		scheduleRefresh(); // the row's date; after a failure the switch goes back to what Android has
+	}
+
 	private void open(PhoneAppsGuide.Page page) {
 		if (isActive()) PhoneAppsGuide.open(activity.getContext(), page);
 	}
@@ -248,6 +305,7 @@ final class PhoneAppsPrefsBuilder implements Consumer<PreferenceView.Opts> {
 		closed = true;
 		set = null;
 		store.removeBroadcastListener(storeListener);
+		keepStore.removeBroadcastListener(keepListener);
 		CarAppsFeature.removeListener(featureListener);
 		CarAppsFeature.Backend b = CarAppsFeature.backend();
 		if (b != null) b.removeServerListener(featureListener);

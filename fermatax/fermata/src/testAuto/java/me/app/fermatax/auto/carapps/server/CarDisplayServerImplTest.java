@@ -60,6 +60,12 @@ public class CarDisplayServerImplTest {
 	}
 
 	@Test
+	public void usbReplugRefusesAStrangerUid() {
+		org.junit.Assert.assertNull(new CarDisplayServerImpl(android.os.Binder.getCallingUid() + 1, 1, "p").replugUsb(false));
+		org.junit.Assert.assertNull(new CarDisplayServerImpl(android.os.Binder.getCallingUid() + 1, 1, "p").usbTrail(0, 1));
+	}
+
+	@Test
 	public void panelPowerRefusesAStrangerUid() throws Exception {
 		HiddenTest.usePanelFake();
 		new CarDisplayServerImpl(android.os.Binder.getCallingUid() + 1, 1, "p").setPanelPower(false);

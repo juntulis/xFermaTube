@@ -64,6 +64,16 @@ public class PhoneAppsPrefsBuilderTest {
 		assertEquals(null, PhoneAppsPrefsBuilder.failedText(PhoneAppsStatus.NEEDS_SETUP, "no_wifi"));
 	}
 
+	/** The helper still runs on a key the phone refuses: all green, and gone at the next restart or cable. */
+	@Test
+	public void aRefusedKeyHasItsOwnRowWhileTheHelperRuns() {
+		assertTrue(PhoneAppsPrefsBuilder.pairOnceMore(0, true, true));
+		assertFalse("the key is good", PhoneAppsPrefsBuilder.pairOnceMore(0, true, false));
+		assertFalse("Set up or Fix is there already", PhoneAppsPrefsBuilder.pairOnceMore(
+				PhoneAppsPrefsBuilder.primaryAction(PhoneAppsStatus.FAILED), true, true));
+		assertFalse("turned off", PhoneAppsPrefsBuilder.pairOnceMore(0, false, true));
+	}
+
 	@Test
 	public void detailsListTheChecksThatSayAnythingOnlyOnceTheServerCanRun() {
 		List<CarAppsChecks.Check> checks = CarAppsChecks.from(RootState.GRANTED,

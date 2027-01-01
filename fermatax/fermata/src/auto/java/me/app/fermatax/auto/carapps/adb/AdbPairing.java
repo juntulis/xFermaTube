@@ -380,6 +380,7 @@ public final class AdbPairing {
 	private static void paired(Context ctx) {
 		try {
 			RootProbe.recordAdbPaired(ctx, true);
+			AdbKeyState.paired(ctx);
 		} catch (Throwable t) {
 			Log.e(t, "Cannot record the ADB pairing");
 		}

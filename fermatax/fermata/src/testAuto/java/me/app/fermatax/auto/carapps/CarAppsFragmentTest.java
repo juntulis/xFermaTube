@@ -1088,6 +1088,8 @@ public class CarAppsFragmentTest {
 		@Override public void releaseSecond() {}
 		@Override public int mediaKeyToPlaying(int keyCode, int action, int repeat, long downTime, long eventTime) { return 0; }
 		@Override public boolean closeWazeLater(long ms) { return false; }
+		@Override public String replugUsb(boolean reset) { return null; }
+		@Override public String usbTrail(long from, long to) { return null; }
 
 		@Override
 		public void stopHiddenAssistant() {}

@@ -6,8 +6,8 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * The car link as the car screen's UI shows it: how the phone is connected (cable or Wi-Fi) and
- * whether the car says it is night. Set by [ProjectionService] (the session's start and end) and
- * [ProjectionSession] (the car's night-mode sensor); read on any thread, listeners run on the main one.
+ * whether the car says it is night and that it is being driven. Set by [ProjectionService] (the session's start
+ * and end) and [ProjectionSession] (the car's sensors); read on any thread, listeners run on the main one.
  */
 object CarLinkState {
     const val USB = "usb"
@@ -16,6 +16,7 @@ object CarLinkState {
     @Volatile private var owner: Any? = null
     @Volatile private var transport: String? = null
     @Volatile private var night: Boolean? = null
+    @Volatile private var driving: Boolean? = null
     private val listeners = CopyOnWriteArraySet<Runnable>()
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
@@ -32,7 +33,14 @@ object CarLinkState {
     @JvmStatic
     fun nightMode(): Boolean? = night
 
-    /** Runs on the main thread after the transport or the night mode changed. */
+    /**
+     * The car's driving status: true while it restricts what may show (it is moving), false when it is parked;
+     * null while connected cars haven't said, or none is.
+     */
+    @JvmStatic
+    fun driving(): Boolean? = driving
+
+    /** Runs on the main thread after the transport, the night mode or the driving status changed. */
     @JvmStatic
     fun addListener(l: Runnable) {
         listeners.add(l)
@@ -43,13 +51,20 @@ object CarLinkState {
         listeners.remove(l)
     }
 
-    /** A session ([session]) to a head unit started over [kind] ([USB] or [WIFI]); the car hasn't said night or day yet. */
+    /**
+     * A session ([session]) to a head unit started over [kind] ([USB] or [WIFI]); the car hasn't said night or day,
+     * parked or driving yet. [goesOn]: the car screen of the last session is shown on, so what that one said holds
+     * until then.
+     */
     @Synchronized
-    internal fun connected(session: Any, kind: String) {
-        val changed = transport != kind || night != null
+    internal fun connected(session: Any, kind: String, goesOn: Boolean = false) {
+        val said = if (goesOn) night else null
+        val moves = if (goesOn) driving else null
+        val changed = transport != kind || night != said || driving != moves
         owner = session
         transport = kind
-        night = null
+        night = said
+        driving = moves
         if (changed) changed()
     }
 
@@ -58,10 +73,20 @@ object CarLinkState {
     internal fun disconnected(session: Any?) {
         if (session != null && session !== owner) return
         owner = null
-        val changed = transport != null || night != null
+        val changed = transport != null || night != null || driving != null
         transport = null
         night = null
+        driving = null
         if (changed) changed()
+    }
+
+    /** The car's driving status, from [session] (any thread); a stale session's is ignored. True if it changed. */
+    @Synchronized
+    internal fun driving(session: Any, on: Boolean): Boolean {
+        if (session !== owner || driving == on) return false
+        driving = on
+        changed()
+        return true
     }
 
     /** The car's night-mode sensor, from [session] (any thread); a stale session's is ignored. */

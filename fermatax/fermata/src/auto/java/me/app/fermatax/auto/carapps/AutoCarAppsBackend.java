@@ -10,6 +10,7 @@ import me.aap.fermata.ui.carapps.CarAppsFeature;
 import me.aap.fermata.ui.carapps.CarAppsReadinessModel;
 import me.aap.fermata.ui.carapps.PhoneAppsGuide;
 import me.aap.fermata.ui.carapps.PhoneAppsReasonText;
+import me.app.fermatax.auto.carapps.adb.AdbKeyState;
 import me.app.fermatax.auto.carapps.adb.AdbRecoveryNotice;
 import me.app.fermatax.auto.carapps.adb.AdbSetupActivity;
 import me.aap.utils.async.FutureSupplier;
@@ -26,7 +27,7 @@ public final class AutoCarAppsBackend {
 	private static volatile Context noticeContext;
 	private static final Consumer<CarDisplayClient.State> NOTICE_CLEAR = s -> {
 		Context c = noticeContext;
-		if ((s == CarDisplayClient.State.READY) && (c != null)) AdbRecoveryNotice.cancel(c);
+		if ((s == CarDisplayClient.State.READY) && (c != null)) AdbRecoveryNotice.helperRuns(c);
 	};
 
 	private AutoCarAppsBackend() {
@@ -37,6 +38,46 @@ public final class AutoCarAppsBackend {
 		// The projection's log lines (already cleaned of names and addresses) go to the app's log too
 		me.aap.fermata.projection.ProjLog.setSink((warn, tag, msg) ->
 				me.aap.fermata.xf.XfLog.add(warn ? tag + " (!)" : tag, msg));
+		me.aap.fermata.projection.CableReplug.setHelper(new me.aap.fermata.projection.CableReplug.Helper() {
+			@Override
+			public boolean ready() {
+				return CarDisplayClient.get().state() == CarDisplayClient.State.READY;
+			}
+
+			@Override
+			public String replug(boolean reset) {
+				return CarDisplayClient.get().replugUsb(reset) + AdbRecoveryJob.cableHoldState(ctx);
+			}
+
+			@Override
+			public void link(me.aap.fermata.projection.CableReplug.Link now) {
+				CarDisplayClient client = CarDisplayClient.get();
+				switch (now) {
+					case LEAVING_FOR_CABLE -> {
+						client.holdStarts(); // first: a retry in between would switch wireless debugging on again
+						AdbRecoveryJob.cableBegins(ctx);
+					}
+					case CABLE_COMING -> client.holdStarts();
+					case CABLE_UP -> {
+						AdbRecoveryJob.cableRuns(ctx);
+						client.linkUp(ctx);
+					}
+					case WIFI_UP -> {
+						AdbRecoveryJob.cableOver(ctx);
+						client.linkUp(ctx);
+					}
+					case NO_CABLE -> {
+						AdbRecoveryJob.cableEnds(ctx);
+						client.releaseStarts("no_cable");
+					}
+				}
+			}
+
+			@Override
+			public java.util.List<String> trail(long from, long to) {
+				return CarDisplayClient.get().usbTrail(from, to);
+			}
+		});
 		CarAppsFeature.setBackend(new CarAppsFeature.Backend() {
 			@Override
 			public FutureSupplier<Boolean> requestRoot() {
@@ -85,6 +126,31 @@ public final class AutoCarAppsBackend {
 			}
 
 			@Override
+			public boolean keyRefused(Context c) {
+				return AdbKeyState.isRefused((c != null) ? c : ctx);
+			}
+
+			@Override
+			public boolean canKeepPairing(Context c) {
+				return AdbKeyState.canKeep((c != null) ? c : ctx);
+			}
+
+			@Override
+			public boolean keepsPairing(Context c) {
+				return AdbKeyState.isKept((c != null) ? c : ctx);
+			}
+
+			@Override
+			public boolean keepPairing(Context c, boolean keep) {
+				return AdbKeyState.setKeep((c != null) ? c : ctx, keep);
+			}
+
+			@Override
+			public long pairingEndsAt(Context c) {
+				return AdbKeyState.endsAt((c != null) ? c : ctx);
+			}
+
+			@Override
 			public boolean recoveryPending(Context c) {
 				return AdbRecoveryJob.isPending((c != null) ? c : ctx);
 			}
@@ -104,6 +170,7 @@ public final class AutoCarAppsBackend {
 
 			@Override
 			public void onAppStart(Context c) {
+				XfUsbLog.install((c != null) ? c : ctx); // the cable next to the helper's own lines in the app log
 				AdbRecoveryJob.scheduleAtAppStart((c != null) ? c : ctx);
 			}
 

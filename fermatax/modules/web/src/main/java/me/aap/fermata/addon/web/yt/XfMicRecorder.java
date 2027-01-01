@@ -253,7 +253,8 @@ public final class XfMicRecorder {
 		// The car's own microphone is the last choice on a locked phone, and only once this car's
 		// constant is known (how much later its sound reaches the phone, learned below).
 		boolean locked = phoneLocked(ctx);
-		boolean shellFirst = locked || shellMicForced(ctx);
+		boolean shellFirst = shellMicForced(ctx) ||
+				shellFirst(locked, android.os.SystemClock.elapsedRealtime(), appMutedAt, shellMutedAt);
 		Integer carLate = carMicLate(ctx);
 		Mic rec = shellFirst ? ShellMic.open() : null;
 		if ((rec == null) && locked && (carLate != null) && (probeMode == XfLinkProbe.AUDIBLE)) rec = CarMicIn.open(carLate);
@@ -285,6 +286,42 @@ public final class XfMicRecorder {
 			} finally {
 				if (car != null) car.close();
 			}
+		}
+	}
+
+	/** When a recording of the app's own / the server's microphone last was all zeros (elapsedRealtime), 0: it was not. */
+	private static volatile long appMutedAt, shellMutedAt;
+	static final long MUTED_KEEP_MS = 10 * 60_000L;
+
+	/**
+	 * The server's microphone before the app's own? On a locked phone yes. On an unlocked one Android silences the app's
+	 * own too when the app is not on the phone's screen, and it opens as if all were well (Taycan 2026-12-25: 17 minutes
+	 * of silent recordings, one every 10 s, and the server's was never asked). So one that came back silent gives way to
+	 * the other for a while; both silent: in turns.
+	 */
+	static boolean shellFirst(boolean locked, long now, long appMutedAt, long shellMutedAt) {
+		boolean app = (appMutedAt != 0) && (now - appMutedAt < MUTED_KEEP_MS);
+		boolean shell = (shellMutedAt != 0) && (now - shellMutedAt < MUTED_KEEP_MS);
+		if (app && shell) return appMutedAt >= shellMutedAt;
+		return app || (!shell && locked);
+	}
+
+	private static void noteMuted(Mic rec, boolean muted) {
+		long at = muted ? android.os.SystemClock.elapsedRealtime() : 0;
+		long was;
+		if (rec instanceof AppMic) {
+			was = appMutedAt;
+			appMutedAt = at;
+		} else if (rec instanceof ShellMic) {
+			was = shellMutedAt;
+			shellMutedAt = at;
+		} else {
+			return;
+		}
+		if (muted && ((was == 0) || (at - was >= MUTED_KEEP_MS))) {
+			me.aap.fermata.xf.XfLog.i("xfSync", (rec instanceof AppMic) ?
+					"Android silenced the app's microphone: the helper's is next" :
+					"Android silenced the helper's microphone: the app's own is next");
 		}
 	}
 
@@ -364,6 +401,7 @@ public final class XfMicRecorder {
 			// (cancel is set from outside only for the local player's recording; a page's runs to its end)
 			String e = mic.record(rec, sr, bins, cancel);
 			if (e != null) return err(e);
+			noteMuted(rec, mic.silent());
 			String probeJson = (probeErr != null) ? ",\"probeErr\":" + quote(probeErr) : "";
 			if (probe != null) {
 				probe.join();
@@ -787,6 +825,14 @@ public final class XfMicRecorder {
 			ts = tsFrame >= 0;
 			env = e;
 			return null;
+		}
+
+		/** Every sample exactly zero: silenced by Android, not a quiet car. */
+		boolean silent() {
+			for (float v : env) {
+				if (v != 0) return false;
+			}
+			return true;
 		}
 
 		void appendEnv(StringBuilder sb) {

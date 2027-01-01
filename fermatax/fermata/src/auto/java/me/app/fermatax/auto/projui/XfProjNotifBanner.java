@@ -119,6 +119,7 @@ public final class XfProjNotifBanner extends LinearLayout implements XfNotifStat
 		// With the floating island the message shows in the island (XfProjMenu), not as a card at the top.
 		if (XfProjHost.menuIsland(host.prefs())) return;
 		onMessageRemoved(m.key);
+		if (host.dashboardShows(m)) return;
 		// At most 3 cards take space: the oldest go at once (leaving ones included), the LayoutTransition closes the gap.
 		// The card being replied to stays (its "Sent" comes later): the oldest other one goes.
 		while (getChildCount() > 2) {
@@ -207,6 +208,11 @@ public final class XfProjNotifBanner extends LinearLayout implements XfNotifStat
 		}
 		if (getChildCount() == 0) setVisibility(GONE);
 		if (open != null && !detaching) open.run();
+	}
+
+	/** Reply to a message that has no card here (the dashboard's). */
+	public void reply(@NonNull Message m) {
+		openComposer(m);
 	}
 
 	/**

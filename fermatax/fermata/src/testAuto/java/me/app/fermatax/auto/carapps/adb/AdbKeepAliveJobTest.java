@@ -236,6 +236,158 @@ public class AdbKeepAliveJobTest {
 		assertFalse(prefs.contains(AdbRecoveryJob.PREF_RESTORE));
 	}
 
+	private void later(long ms) {
+		shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms));
+	}
+
+	/** Switched on in a cable session it stays on until that is over: off under the session broke it off. */
+	@Test public void theCableHoldsTheSettingUntilItIsOver() {
+		AdbRecoveryJob.cableBegins(ctx);
+		AdbRecoveryJob.cableRuns(ctx);
+		assertEquals("not before the session's own start", 0, adbWifi());
+		assertEquals(" (wireless debugging off)", AdbRecoveryJob.cableHoldState(ctx));
+		assertTrue(AdbRecoveryJob.enableAdbWifi(ctx)); // the start
+		assertEquals(" (wireless debugging on)", AdbRecoveryJob.cableHoldState(ctx));
+		AdbRecoveryJob.restoreAdbWifi(ctx); // its end
+		assertEquals("not under the session", 1, adbWifi());
+
+		AdbRecoveryJob.cableEnds(ctx);
+		later(AdbRecoveryJob.CABLE_RELEASE_MS - 100);
+		assertEquals("the pulled cable changes the USB mode once more", 1, adbWifi());
+		AdbRecoveryJob.cableRuns(ctx); // in again
+		later(60_000);
+		assertEquals(1, adbWifi());
+
+		AdbRecoveryJob.cableEnds(ctx);
+		AdbRecoveryJob.cableEnds(ctx);
+		later(60_000);
+		assertEquals(0, adbWifi());
+		assertFalse(AdbRecoveryJob.keepAliveActive());
+		assertFalse(prefs.contains(AdbRecoveryJob.PREF_RESTORE));
+		assertEquals("", AdbRecoveryJob.cableHoldState(ctx));
+	}
+
+	/** Left on over the change to the cable it would announce a port nobody listens on any more. */
+	@Test public void theNextChangeToTheCableStartsWithItOff() {
+		AdbRecoveryJob.cableRuns(ctx);
+		AdbRecoveryJob.enableAdbWifi(ctx);
+		AdbRecoveryJob.restoreAdbWifi(ctx);
+		AdbRecoveryJob.cableEnds(ctx);
+		later(5_000);
+		assertEquals(1, adbWifi());
+
+		AdbRecoveryJob.cableBegins(ctx);
+		assertEquals(0, adbWifi());
+		assertFalse(prefs.contains(AdbRecoveryJob.PREF_RESTORE));
+		assertTrue("the cable's hold is its own", AdbRecoveryJob.keepAliveActive());
+		AdbRecoveryJob.enableAdbWifi(ctx);
+		later(60_000);
+		assertEquals("the end of the last cable is forgotten", 1, adbWifi());
+		AdbRecoveryJob.cableOver(ctx);
+		assertEquals(0, adbWifi());
+	}
+
+	/** The start under way loses its adbd with the change: it must not keep the setting on over it. */
+	@Test public void aStartUnderWayDoesNotKeepItOnOverTheChange() {
+		AdbRecoveryJob.enableAdbWifi(ctx);
+		AdbKeepAliveJob.startOwnsSetting = () -> true;
+		AdbRecoveryJob.cableBegins(ctx);
+		assertEquals(0, adbWifi());
+		assertFalse(prefs.contains(AdbRecoveryJob.PREF_RESTORE));
+		AdbKeepAliveJob.startOwnsSetting = () -> false;
+		AdbRecoveryJob.cableOver(ctx);
+		assertEquals(0, adbWifi());
+	}
+
+	/** Paired only while the car already held the phone by the cable: no session start told of it. */
+	@Test public void aStartUnderACableNobodyAnnouncedHoldsItToo() throws Exception {
+		try {
+			carOn("usb");
+			assertTrue(AdbRecoveryJob.enableAdbWifi(ctx));
+			AdbRecoveryJob.restoreAdbWifi(ctx); // the start's end
+			later(120_000);
+			assertEquals("not under the session", 1, adbWifi());
+			carOn(null);
+			later(AdbRecoveryJob.CABLE_RELEASE_MS);
+			assertEquals(0, adbWifi());
+			assertFalse(AdbRecoveryJob.keepAliveActive());
+		} finally {
+			carOn(null);
+		}
+	}
+
+	/** The cable came between the start's question and its write. */
+	@Test public void aReRegistrationAsksAboutTheCableOnceMore() {
+		AdbRecoveryJob.enableAdbWifi(ctx);
+		assertTrue(AdbRecoveryJob.canReRegisterAdbWifi(ctx));
+		AdbRecoveryJob.cableRuns(ctx);
+		AdbRecoveryJob.reRegisterAdbWifi(ctx);
+		assertEquals(1, adbWifi());
+		AdbRecoveryJob.cableOver(ctx);
+		assertEquals(0, adbWifi());
+	}
+
+	@Test public void aWifiSessionGivesItBackAtOnceUnlessAStartNeedsIt() {
+		AdbRecoveryJob.cableRuns(ctx);
+		AdbRecoveryJob.enableAdbWifi(ctx);
+		AdbKeepAliveJob.startOwnsSetting = () -> true;
+		AdbRecoveryJob.cableOver(ctx);
+		assertEquals("a start runs", 1, adbWifi());
+		assertFalse(AdbRecoveryJob.keepAliveActive());
+		AdbRecoveryJob.restoreAdbWifi(ctx); // its end
+		assertEquals(0, adbWifi());
+		AdbRecoveryJob.cableOver(ctx); // no cable: nothing to end
+		assertFalse(AdbRecoveryJob.keepAliveActive());
+	}
+
+	private static void carOn(String transport) throws Exception {
+		java.lang.reflect.Field f = me.aap.fermata.projection.CarLinkState.class.getDeclaredField("transport");
+		f.setAccessible(true);
+		f.set(null, transport);
+	}
+
+	/** Neither the give-back nor a re-registration while the car holds the phone by USB, or is about to. */
+	@Test public void nothingSwitchesItOffUnderTheCarsCable() throws Exception {
+		try {
+			assertEquals("setting_off", AdbRecoveryJob.reRegisterBlocker(ctx));
+			carOn("wifi");
+			AdbRecoveryJob.cableBegins(ctx);
+			assertEquals("on the way", "cable", AdbRecoveryJob.reRegisterBlocker(ctx));
+			AdbRecoveryJob.enableAdbWifi(ctx);
+			AdbRecoveryJob.cableEnds(ctx);
+			carOn("usb"); // the car took it again by itself
+			later(120_000);
+			assertEquals(1, adbWifi());
+			carOn("wifi");
+			later(AdbRecoveryJob.CABLE_RELEASE_MS);
+			assertEquals(0, adbWifi());
+			assertFalse(AdbRecoveryJob.keepAliveActive());
+			carOn("usb");
+			assertEquals("without a change from Wi-Fi", "cable", AdbRecoveryJob.reRegisterBlocker(ctx));
+		} finally {
+			carOn(null);
+		}
+	}
+
+	@Test public void theCableLeavesTheUsersOwnSettingOn() {
+		setAdbWifi(1);
+		AdbRecoveryJob.cableBegins(ctx);
+		assertEquals(1, adbWifi());
+		AdbRecoveryJob.cableEnds(ctx);
+		later(60_000);
+		assertEquals(1, adbWifi());
+		AdbRecoveryJob.cableEnds(ctx); // no cable: nothing to end
+		assertFalse(AdbRecoveryJob.keepAliveActive());
+	}
+
+	@Test public void withoutAPairedHelperTheCableTouchesNothing() {
+		CarAppsFeature.setAdbPaired(false);
+		AdbRecoveryJob.cableBegins(ctx);
+		AdbRecoveryJob.cableRuns(ctx);
+		assertEquals(0, adbWifi());
+		assertFalse(AdbRecoveryJob.keepAliveActive());
+	}
+
 	@Test public void aFailingWifiCheckStillReleasesTheSetting() {
 		transportError = new java.net.ConnectException("refused");
 		AdbRecoveryJob.wifiNetwork = c -> {
@@ -345,6 +497,32 @@ public class AdbKeepAliveJobTest {
 		assertEquals("no new record", NOW - 3 * DAY, AdbKeepAliveJob.lastConnection(ctx));
 		assertEquals(1, finished.get());
 		JournalAssert.has(journal, "adb_keep_alive", "result=failed", "reason=pairing_required");
+		assertTrue("said on the phone while the helper may still run", AdbKeyState.isRefused(ctx));
+		JournalAssert.has(journal, "adb_key", "state=refused");
+		assertTrue("the running helper keeps working: only its next start needs the key", CarAppsFeature.canRun());
+	}
+
+	/** Paired while the old connection was still under way: its refusal is about the pairing before. */
+	@Test public void aRefusalFromBeforeANewPairingDoesNotCount() {
+		transportError = new AdbPairingRequiredException("ADB pairing is required");
+		AdbKeepAliveJob.portFinder = (c, ms) -> {
+			AdbKeyState.paired(ctx);
+			return Completed.completed(37001);
+		};
+
+		assertTrue(runJob());
+
+		JournalAssert.has(journal, "adb_keep_alive", "result=failed", "reason=pairing_required");
+		assertFalse(AdbKeyState.isRefused(ctx));
+	}
+
+	@Test public void anAcceptedConnectionClearsTheRefusal() {
+		AdbKeyState.refused(ctx, false);
+		assertTrue(AdbKeyState.isRefused(ctx));
+
+		assertTrue(runJob());
+
+		assertFalse(AdbKeyState.isRefused(ctx));
 	}
 
 	@Test public void noPortIsAFailureAndTheSettingGoesBack() {
@@ -360,7 +538,8 @@ public class AdbKeepAliveJobTest {
 
 	@Test public void aFailureCloseToTheTimeoutSaysHowLittleIsLeft() {
 		AdbKeepAliveJob.portFinder = (c, ms) -> Completed.failed(new TimeoutException());
-		lastOk(NOW - 5 * DAY - 60_000);
+		lastOk(NOW - DAY); // connected yesterday: that extends nothing
+		prefs.edit().putLong(AdbKeyState.PREF_PAIRED_AT, NOW - 5 * DAY - 60_000).commit();
 
 		runJob();
 
@@ -368,15 +547,15 @@ public class AdbKeepAliveJobTest {
 	}
 
 	@Test public void noWarningWhenTheUserDisabledTheTimeout() {
-		Settings.Global.putLong(ctx.getContentResolver(), "adb_allowed_connection_time", 0);
+		Settings.Global.putString(ctx.getContentResolver(), "adb_allowed_connection_time", "0");
 		AdbKeepAliveJob.portFinder = (c, ms) -> Completed.failed(new TimeoutException());
-		lastOk(NOW - 30 * DAY);
+		prefs.edit().putLong(AdbKeyState.PREF_PAIRED_AT, NOW - 30 * DAY).commit();
 
 		runJob();
 
 		for (String line : journal.lines()) assertFalse(line, line.contains("expiring"));
-		assertEquals("only read, never written", 0,
-				Settings.Global.getLong(ctx.getContentResolver(), "adb_allowed_connection_time", -1));
+		assertEquals("only read, never written", "0",
+				Settings.Global.getString(ctx.getContentResolver(), "adb_allowed_connection_time"));
 	}
 
 	@Test public void offWithoutThePermissionIsNotTouched() {

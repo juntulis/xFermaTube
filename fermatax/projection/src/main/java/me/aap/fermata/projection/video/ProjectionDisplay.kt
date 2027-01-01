@@ -4,9 +4,12 @@ package me.aap.fermata.projection.video
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.PixelFormat
+import android.hardware.HardwareBuffer
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.display.VirtualDisplayConfig
+import android.media.ImageReader
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -21,6 +24,7 @@ import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import me.aap.fermata.projection.ProjectionInfo
 import me.aap.fermata.projection.ProjectionUi
 
 /**
@@ -119,9 +123,54 @@ class ProjectionDisplay(
         presentation = p
     }
 
-    /** Swaps the target surface (e.g. after the encoder restarted). */
-    fun setSurface(surface: Surface?) {
+    /** Takes the frames while no car does ([park]). */
+    private var parking: ImageReader? = null
+
+    /** The app's own car UI is on the display (not the test pattern). */
+    val hasUi: Boolean get() = !released && ui != null
+
+    /**
+     * Main thread. The session's encoder is about to go, the screen stays for the next session ([goOn]). Its
+     * frames go nowhere meanwhile, but to a surface: without one Android turns the display off and its windows
+     * (and a phone app shown on them) stop. False when that can't be done: the screen is of no use then.
+     */
+    fun park(): Boolean {
+        if (released) return false
+        if (parking == null) {
+            try {
+                val r = if (Build.VERSION.SDK_INT >= 29) {
+                    ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+                } else {
+                    ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+                }
+                r.setOnImageAvailableListener({ runCatching { it.acquireLatestImage()?.close() } }, main)
+                parking = r
+                display.surface = r.surface
+            } catch (e: Exception) {
+                Log.w(TAG, "the car screen can't wait for the next link", e)
+                parking?.close()
+                parking = null
+                return false
+            }
+        }
+        cancelTouch()
+        hideOverlay()
+        ui?.let { u -> runCatching { u.onLinkLost() }.onFailure { Log.w(TAG, "car UI: link lost", it) } }
+        return true
+    }
+
+    /** Main thread. The next session's encoder takes the parked screen's frames. */
+    fun goOn(surface: Surface) {
         display.surface = surface
+        parking?.close()
+        parking = null
+        invalidate()
+    }
+
+    /** Main thread. After [goOn], once the car also hears the phone: the UI goes on where it stopped. */
+    fun linkBack(info: ProjectionInfo) {
+        if (released) return
+        ui?.let { u -> runCatching { u.onLinkBack(info) }.onFailure { Log.w(TAG, "car UI: link back", it) } }
     }
 
     private fun target(): View? = ui?.decorView() ?: presentation?.window?.decorView
@@ -236,17 +285,26 @@ class ProjectionDisplay(
     }
 
     fun release() {
-        main.post {
-            released = true
-            overlayContent = null
-            removeOverlay()
-            // Close the UI first, while its display still exists.
-            ui?.let { u -> runCatching { u.stop() }.onFailure { Log.e(TAG, "car UI stop failed", it) } }
-            ui = null
-            presentation?.let { runCatching { it.dismiss() } }
-            presentation = null
-            display.release()
-        }
+        main.post(::releaseNow)
+    }
+
+    /**
+     * Main thread, at once: when another screen follows, this one's UI must have ended before the next one's
+     * starts (what it turns off then would be the new one's).
+     */
+    fun releaseNow() {
+        if (released) return
+        released = true
+        overlayContent = null
+        removeOverlay()
+        // Close the UI first, while its display still exists.
+        ui?.let { u -> runCatching { u.stop() }.onFailure { Log.e(TAG, "car UI stop failed", it) } }
+        ui = null
+        presentation?.let { runCatching { it.dismiss() } }
+        presentation = null
+        display.release()
+        parking?.close()
+        parking = null
     }
 
     private class CarPresentation(

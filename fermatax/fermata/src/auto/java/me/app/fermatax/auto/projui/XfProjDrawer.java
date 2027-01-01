@@ -58,9 +58,6 @@ final class XfProjDrawer {
 	static final String PREF_DRAG = "apps_drag";
 	/** The search field with its own keyboard in the app list (default on). */
 	static final String PREF_SEARCH = "apps_search";
-	/** The window shares offered with the "where?" question (the app's part of the width, %). */
-	/** An app window's widths to choose (the side app's share stays within 20–70 %: our side keeps 30 %). */
-	static final int[] SHARES = {30, 40, 50, 60, 70};
 	private static final String[] KEYS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 	private static final int COLUMNS = 5, SHEET_W = 520, HOLD_MS = 300, NOTES_W = 400, NOTES_MAX = 6;
 	private static final int FULL_SCREEN = XfProjHost.SIDE_DEFAULT;
@@ -266,9 +263,11 @@ final class XfProjDrawer {
 			parent.removeView(l);
 			return;
 		}
-		// Gone for the touch at once: only the picture lingers.
-		l.setClickable(false);
+		// Gone for the touch and the car's knob at once: only the picture lingers. (Taking the listener away makes
+		// a view clickable again, so that comes first.)
 		l.setOnClickListener(null);
+		l.setClickable(false);
+		l.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
 		View sheet = l.getChildAt(0);
 		sheet.animate().cancel();
 		if (!XfMotion.reduced(ctx)) {
@@ -925,7 +924,7 @@ final class XfProjDrawer {
 			t.setPadding(0, 0, dp(ctx, 6), 0);
 			widths.addView(t);
 			int now = Math.round(host.appShare(key) * 100);
-			for (int pct : SHARES) {
+			for (int pct : XfProjPlan.SHARES) {
 				widths.addView(pill(pct + " %", null, pct == now, () -> {
 					host.prefs().edit().putFloat(XfProjHost.PREF_APP_SHARE + key, pct / 100f).apply();
 					fillWidths();

@@ -642,10 +642,17 @@ public class AdbPairingTest {
 		assertEquals(Settings.ACTION_WIFI_SETTINGS, AdbPairingSetup.wifiIntents(28).get(0).getAction());
 	}
 
-	@Test public void wirelessDebuggingOnCountsAsWifi() {
+	/** Android 17 leaves the switch on without Wi-Fi ("Unavailable"): the setup ticked it and the pairing failed. */
+	@Test public void wirelessDebuggingOnWithoutWifiAsksForWifi() {
 		wifi = false;
-		assertFalse(AdbPairingSetup.onWifi(ctx));
 		Settings.Global.putInt(ctx.getContentResolver(), AdbPairingSetup.ADB_WIFI, 1);
+		assertFalse(AdbPairingSetup.onWifi(ctx));
+		AdbSetupActivity a = openSetupWaiting();
+		View root = a.getWindow().getDecorView();
+		assertNotNull(findButton(root, a.getString(R.string.car_apps_setup_open_wifi)));
+		assertEquals(0, notifications().length);
+
+		wifi = true;
 		assertTrue(AdbPairingSetup.onWifi(ctx));
 	}
 

@@ -57,6 +57,7 @@ import me.aap.utils.async.FutureSupplier;
 import me.aap.utils.log.Log;
 import me.app.fermatax.auto.CarService;
 import me.app.fermatax.auto.Su;
+import me.app.fermatax.auto.carapps.adb.AdbKeyState;
 import me.app.fermatax.auto.carapps.adb.AdbRecoveryJob;
 import me.app.fermatax.auto.carapps.server.AppPing;
 
@@ -168,6 +169,18 @@ public class CarDisplayClient {
 			if (failedForWifi()) askCarWifi();
 		}
 	};
+	/** The way to the car's cable takes less, a second try included; after this starts are no longer held. */
+	static final long HOLD_MAX_MS = 90_000;
+	/**
+	 * From a session's start to the helper's: the last change of the USB mode is over, and wireless debugging that was
+	 * just switched off is not switched on again in the same moment (AdbRecoveryJob.REREGISTER_GAP_MS).
+	 */
+	static final long LINK_SETTLE_MS = 2_000;
+	private boolean startsHeld;
+	/** The server died and no command ran since: asking whether one still runs is a wait for nothing. */
+	private boolean serverGone;
+	private final Runnable holdTooLong = () -> releaseStarts("hold_timeout");
+	private final Runnable linkSettled = this::onLinkSettled;
 	/** When the current start began (uptime), for the time a server took to answer. */
 	private volatile long startedAtMs;
 	private final Runnable serverPingTimeout = () -> {
@@ -190,7 +203,13 @@ public class CarDisplayClient {
 	private Consumer<String> testCommandRunner;
 	private volatile BiConsumer<Context, String> rootStarter = this::startViaRoot;
 	private volatile BiFunction<Context, String, FutureSupplier<Void>> adbStarter = ServerStarter::startViaAdb;
-	private final AtomicReference<Object> adbAttempt = new AtomicReference<>();
+	private final AtomicReference<AdbAttempt> adbAttempt = new AtomicReference<>();
+
+	/** One start command over ADB, from the search for the port to its result. */
+	private static final class AdbAttempt {
+		@Nullable FutureSupplier<Void> run;
+	}
+
 	private BiConsumer<String, Map<String, ?>> diagnosticsConsumerForTest;
 	private static final long CALL_FAILURE_INTERVAL_MS = 10_000;
 	private static final int SERVER_LOG_LINES = 20;
@@ -661,6 +680,7 @@ public class CarDisplayClient {
 			unregisterScreenOffReceiver();
 		}
 		this.retryAttempt = 0;
+		this.serverGone = false;
 		this.nextPhoneSleepMs = 0;
 		if (navRedirectOn) applyNavRedirect(s); // a new server knows nothing of it
 		if (assistantAppsOn) applyAssistantApps(s);
@@ -712,6 +732,7 @@ public class CarDisplayClient {
 		flushTouchQueueDiagnosticsAndClear();
 		this.server = null;
 		this.serverBinder = null;
+		this.serverGone = true;
 		if (panelOff) {
 			restorePanelOnReconnect = true;
 			restorePanelAndWake("server_died");
@@ -733,7 +754,64 @@ public class CarDisplayClient {
 		}
 	}
 
+	/**
+	 * The USB mode changes for the car's cable, more than once: that ends the server, and a start in between would find
+	 * an adbd about to go. A helper that is gone, or asked for, meanwhile waits in RETRYING for linkUp or releaseStarts.
+	 */
+	synchronized void holdStarts() {
+		if (!AdbRecoveryJob.eligible()) return; // (one started through root lives on)
+		startsHeld = true;
+		mainHandler.removeCallbacks(linkSettled);
+		mainHandler.removeCallbacks(holdTooLong);
+		mainHandler.postDelayed(holdTooLong, HOLD_MAX_MS);
+	}
+
+	/** Nothing is held any more, and a helper that waited starts. */
+	synchronized void releaseStarts(String trigger) {
+		mainHandler.removeCallbacks(linkSettled);
+		mainHandler.removeCallbacks(holdTooLong);
+		if (!startsHeld) return;
+		startsHeld = false;
+		// a command from before the hold went with its adbd: not waited for
+		boolean lost = (state == State.STARTING) && (adbAttempt.get() != null);
+		if (((state != State.RETRYING) && !lost) || (lastContext == null) || !CarAppsFeature.isEnabled()) return;
+		startAnew(lastContext, trigger);
+	}
+
+	/**
+	 * A session with the car runs, over the cable or Wi-Fi. A helper that is not there is started now, not when something
+	 * next asks for it (36-60 s without the phone's sound and the side app, Taycan, 2026-12-22).
+	 */
+	synchronized void linkUp(Context ctx) {
+		if (ctx != null) this.lastContext = ctx.getApplicationContext();
+		mainHandler.removeCallbacks(linkSettled);
+		mainHandler.postDelayed(linkSettled, LINK_SETTLE_MS);
+	}
+
+	private synchronized void onLinkSettled() {
+		releaseStarts("link_up");
+		if (!AdbRecoveryJob.eligible()) return; // through root it starts when it is asked for, as ever
+		carWifiTries = 0; // as for a new car: it may be asked for its Wi-Fi anew
+		if ((state != State.IDLE) && (state != State.FAILED)) return; // runs, or is being started
+		if (serverGone && (lastContext != null)) startAnew(lastContext, "link_up");
+		else ensureRunning(lastContext, "link_up");
+	}
+
+	/** A start with all its tries, without asking first whether a server still runs: it is known to be gone. */
+	private void startAnew(Context ctx, String trigger) {
+		// a command still in flight went with that server, or with its adbd: it decides nothing any more
+		AdbAttempt old = adbAttempt.getAndSet(null);
+		retryAttempt = 0;
+		nextPhoneSleepMs = 0;
+		recordDiagnostic("start_requested", Map.of("trigger", trigger));
+		setState(State.STARTING);
+		startServer(ctx);
+		// and starts no second server. Only now: with the new one in flight its end leaves wireless debugging alone
+		if ((old != null) && (old.run != null)) old.run.cancel();
+	}
+
 	private void scheduleRetry() {
+		if (startsHeld) return; // releaseStarts goes on from here
 		long delay = RetryPolicy.delayMs(retryAttempt);
 		if (delay < 0) {
 			Log.e("CarDisplayServer reconnection failed after max attempts");
@@ -746,7 +824,10 @@ public class CarDisplayClient {
 		Log.i("Scheduling server reconnect attempt " + retryAttempt + " in " + delay + " ms");
 		mainHandler.postDelayed(() -> {
 			synchronized (CarDisplayClient.this) {
-				if (state == State.RETRYING && lastContext != null) {
+				if (state != State.RETRYING || startsHeld) return;
+				if (lastContext == null) {
+					setState(State.IDLE); // handed over by the server itself, nobody asked yet: whoever does starts it
+				} else {
 					retryAttempt++;
 					// the startup timeout acts only in STARTING: a retry left in RETRYING would never end
 					setState(State.STARTING);
@@ -770,6 +851,11 @@ public class CarDisplayClient {
 			return;
 		}
 		if (state == State.STARTING) {
+			return;
+		}
+		if (startsHeld) {
+			recordDiagnostic("start_requested", Map.of("trigger", trigger, "held", true));
+			setState(State.RETRYING);
 			return;
 		}
 
@@ -896,12 +982,15 @@ public class CarDisplayClient {
 			return;
 		}
 		if (channel == ServerStarter.Channel.NONE) {
-			// no root and no pairing: a background retry must not raise a root prompt
-			recordDiagnostic("server_failed", Map.of("reason", "no_channel"));
+			// no root and no pairing: a background retry must not raise a root prompt. A pairing the phone took back is
+			// still that on the second try, not a phone that was never set up.
+			recordDiagnostic("server_failed", Map.of("reason", AdbKeyState.isRefused(ctx) ? "adb_pairing_required"
+					: "no_channel"));
 			setState(State.FAILED);
 			return;
 		}
 
+		serverGone = false;
 		restoreAdbWifiIfIdle(ctx); // the channel changed between two ADB retries
 		armStartTimeout();
 		rootStarter.accept(ctx, ServerCommand.buildForRoot(apkPath, appUid, versionCode, pkg, Build.VERSION.SDK_INT));
@@ -935,9 +1024,11 @@ public class CarDisplayClient {
 	 * that is already up: it is ignored once the client is READY, and while still starting it takes the bounded retry.
 	 */
 	private void startViaAdb(Context ctx, String cmd) {
-		Object attempt = new Object();
+		AdbAttempt attempt = new AdbAttempt();
 		if (!adbAttempt.compareAndSet(null, attempt)) return; // one in flight, also from before a release(), decides this start
+		serverGone = false; // from here on one may run
 		Log.i("Starting CarDisplayServer via local ADB");
+		long pairing = AdbKeyState.pairedAt(ctx);
 		AdbRecoveryJob.ensureUsbDebugging(ctx); // never undone: it keeps adbd, and so the server, alive without wireless debugging
 		boolean switchedOn = AdbRecoveryJob.enableAdbWifi(ctx); // undone when the command ends, whatever its result
 		FutureSupplier<Void> run;
@@ -946,13 +1037,15 @@ public class CarDisplayClient {
 		} catch (Throwable t) {
 			run = Completed.failed(t);
 		}
+		attempt.run = run;
 		run.onCompletion((r, err) -> {
-			boolean current = adbAttempt.compareAndSet(attempt, null);
 			synchronized (this) {
-				// a revoked authorization is true whatever the client is doing now
-				if ((err != null) && isPairingRequired(err)) {
+				boolean current = adbAttempt.compareAndSet(attempt, null); // (inside: startAnew must not come in between)
+				// a revoked authorization is true whatever the client is doing now, unless the phone was paired meanwhile
+				if ((err != null) && isPairingRequired(err) && (AdbKeyState.pairedAt(ctx) == pairing)) {
 					restoreAdbWifiIfIdle(ctx);
 					RootProbe.recordAdbPaired(ctx, false);
+					AdbKeyState.refused(ctx, true);
 					recordDiagnostic("server_failed", Map.of("reason", "adb_pairing_required"));
 					if (current && (state == State.STARTING || state == State.RETRYING)) setState(State.FAILED);
 					return;
@@ -1319,6 +1412,32 @@ public class CarDisplayClient {
 		} catch (RemoteException | RuntimeException e) {
 			Log.w("CarDisplayServer.closeWazeLater failed: ", e.getClass().getSimpleName());
 			return false;
+		}
+	}
+
+	/** For CableHandover: the server takes the phone off the USB cable and back. In words for the log. Off the UI thread. */
+	@androidx.annotation.NonNull
+	String replugUsb(boolean reset) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return "no helper";
+		try {
+			String done = srv.replugUsb(reset);
+			return (done == null) ? "refused by the helper" : done;
+		} catch (RemoteException | RuntimeException e) {
+			return "the helper did not answer: " + e.getClass().getSimpleName();
+		}
+	}
+
+	/** The phone's own USB log between two times (ICarDisplayServer.usbTrail); null without a server. Off the UI thread. */
+	@Nullable
+	List<String> usbTrail(long from, long to) {
+		ICarDisplayServer srv = this.server;
+		if (srv == null) return null;
+		try {
+			String s = srv.usbTrail(from, to);
+			return (s == null) ? null : s.isEmpty() ? List.of("nothing was logged") : Arrays.asList(s.split("\n"));
+		} catch (RemoteException | RuntimeException e) {
+			return null;
 		}
 	}
 
@@ -1942,6 +2061,10 @@ public class CarDisplayClient {
 		this.carWifiHeld = false;
 		this.carWifiTries = 0;
 		this.carWifiAskedMs = 0;
+		mainHandler.removeCallbacks(holdTooLong);
+		mainHandler.removeCallbacks(linkSettled);
+		this.startsHeld = false;
+		this.serverGone = false;
 		this.serverPing = c -> false; // tests that start over ADB expect the command at once; ping tests set their own
 		this.serverStop = c -> false;
 		this.state = State.IDLE;

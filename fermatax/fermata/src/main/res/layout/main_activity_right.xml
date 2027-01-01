@@ -9,6 +9,18 @@
     android:layoutDirection="ltr">
 
     <include
+        android:id="@+id/xf_cert_notice"
+        layout="@layout/xf_cert_notice"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginTop="8dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <include
         android:id="@+id/phone_open_on_car_strip"
         layout="@layout/phone_open_on_car_strip"
         android:layout_width="0dp"
@@ -19,7 +31,7 @@
         android:layout_marginBottom="6dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        app:layout_constraintTop_toBottomOf="@id/xf_cert_notice" />
 
     <View
         android:id="@+id/phone_header_divider"

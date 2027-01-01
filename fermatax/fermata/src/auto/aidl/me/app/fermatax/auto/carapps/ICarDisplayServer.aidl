@@ -126,4 +126,16 @@ interface ICarDisplayServer {
      * that. 0 or less takes it back; so does the car's sound or display starting again. True if it was taken.
      */
     boolean closeWazeLater(long ms);
+    /**
+     * The phone leaves the USB cable it is on and comes back, as if it was pulled and plugged in again: a car that
+     * ignored it looks at it anew. By way of another USB mode, which lasts some seconds unless a car takes the phone;
+     * reset: by a reset of the USB controller, where that does nothing. What was done, in words for the log; null:
+     * refused (or an older server).
+     */
+    @nullable String replugUsb(boolean reset);
+    /**
+     * What Android's USB and debugging code logged between these times (System.currentTimeMillis), a line each and
+     * without anything private; null: refused, failed (or an older server).
+     */
+    @nullable String usbTrail(long from, long to);
 }

@@ -14,6 +14,7 @@ import java.util.Map;
 
 import me.aap.fermata.ui.carapps.CarAppsFeature;
 import me.aap.fermata.ui.carapps.RootState;
+import me.aap.utils.async.Completed;
 import me.aap.utils.async.FutureSupplier;
 import me.aap.utils.async.Promise;
 import io.github.muntashirakon.adb.AdbPairingRequiredException;
@@ -46,6 +47,14 @@ public final class ServerStarter {
 	/** Pause before the second look when the first answer was the port that was just refused. */
 	static final long REREGISTER_GAP_AFTER_MS = 2_000;
 
+	/**
+	 * Both stages end by themselves, by timers on one thread the whole app shares. Should that one hang, the start ends
+	 * this much later by the main thread's clock and is tried again, instead of waiting for good.
+	 */
+	static final long LATE_MS = 3_000;
+	/** LocalAdb's own limit for one command. */
+	static final long RUN_TIMEOUT_MS = 15_000;
+
 	interface Runner {
 		FutureSupplier<Void> run(Context ctx, int port, String command);
 	}
@@ -76,22 +85,60 @@ public final class ServerStarter {
 		return AdbPairing.grantCommand(ctx.getPackageName()) + " >/dev/null 2>&1; " + command;
 	}
 
-	/** One short ADB session: find the connect port, run the command, close. */
+	/** The stage, or a TimeoutException when it does not end in time; it is told to stop then, off the main thread. */
+	static <T> FutureSupplier<T> bounded(FutureSupplier<T> stage, long ms) {
+		if (stage.isDone()) return stage;
+		Promise<T> result = new Promise<>();
+		Handler main = new Handler(Looper.getMainLooper());
+		Runnable late = () -> {
+			if (!result.completeExceptionally(new java.util.concurrent.TimeoutException("stage hangs"))) return;
+			PhoneAppsJournal.record("adb_stage", Map.of("result", "hangs", "duration_ms", ms));
+			Thread stop = new Thread(stage::cancel, "fermatax-adb-stop");
+			stop.setDaemon(true);
+			stop.start();
+		};
+		main.postDelayed(late, ms);
+		stage.onCompletion((r, err) -> {
+			main.removeCallbacks(late);
+			result.complete(r, err);
+		});
+		return result;
+	}
+
+	private static FutureSupplier<Integer> lookForPort(Context ctx, long timeoutMs) {
+		return bounded(begin(() -> portFinder.apply(ctx, timeoutMs)), timeoutMs + LATE_MS);
+	}
+
+	private static FutureSupplier<Void> run(Context ctx, int port, String command) {
+		return bounded(begin(() -> runner.run(ctx, port, command)), RUN_TIMEOUT_MS + LATE_MS);
+	}
+
+	/** Thrown inside the callback of the stage before, an exception would be swallowed there and the start never end. */
+	private static <T> FutureSupplier<T> begin(java.util.function.Supplier<FutureSupplier<T>> stage) {
+		try {
+			return stage.get();
+		} catch (RuntimeException e) {
+			return Completed.failed(e);
+		}
+	}
+
+	/** One short ADB session: find the connect port, run the command, close. Cancelled, it begins nothing more. */
 	static FutureSupplier<Void> startViaAdb(Context ctx, String command) {
 		String start = withGrant(ctx, command);
 		Promise<Void> result = new Promise<>();
-		findPort(ctx).onCompletion((port, err) -> {
+		findPort(ctx, result).onCompletion((port, err) -> {
 			if (err != null) {
 				result.complete(null, err);
 				return;
 			}
+			if (result.isDone()) return;
 			long t0 = SystemClock.elapsedRealtime();
-			runner.run(ctx, port, start).onCompletion((r, runErr) -> {
+			run(ctx, port, start).onCompletion((r, runErr) -> {
 				boolean refused = (runErr != null) && isRefused(runErr);
 				recordCommand(runErr, refused, t0);
 				// A refused loopback connection: the port came from a stale mdns cache while adbd listens elsewhere. The
 				// command never ran, so one fresh port and one more run do not start anything twice.
-				if ((runErr == null) || !refused || !mayReRegister(ctx, "refused")) {
+				if ((runErr == null) || !refused || !mayReRegister(ctx, "refused", result)) {
 					result.complete(r, runErr);
 					return;
 				}
@@ -100,8 +147,9 @@ public final class ServerStarter {
 						result.complete(null, err2);
 						return;
 					}
+					if (result.isDone()) return;
 					long t1 = SystemClock.elapsedRealtime();
-					runner.run(ctx, port2, start).onCompletion((r2, runErr2) -> {
+					run(ctx, port2, start).onCompletion((r2, runErr2) -> {
 						recordCommand(runErr2, (runErr2 != null) && isRefused(runErr2), t1);
 						result.complete(r2, runErr2);
 					});
@@ -111,11 +159,20 @@ public final class ServerStarter {
 		return result;
 	}
 
+	private static void log(String what) {
+		try {
+			me.aap.fermata.projection.ProjLog.i("XfCarApps", "helper " + what);
+		} catch (Throwable ignore) {
+			// No Android log in a unit test
+		}
+	}
+
 	/** The outcome of one command over the loopback connection: the error's class only, never its message. */
 	private static void recordCommand(@Nullable Throwable err, boolean refused, long since) {
 		long ms = SystemClock.elapsedRealtime() - since;
 		PhoneAppsJournal.record("adb_command", (err == null) ? Map.of("result", "ok", "duration_ms", ms)
 				: Map.of("result", refused ? "refused" : "failed", "error", err.getClass().getSimpleName(), "duration_ms", ms));
+		if (err != null) log("start: the command failed after " + ms + " ms: " + err.getClass().getSimpleName());
 	}
 
 	/** Found or not and how long it took; the port number itself is not recorded. */
@@ -140,14 +197,14 @@ public final class ServerStarter {
 	 * A stale mdns record (wireless debugging that was already on) shows as a port that never appears: then, once, wireless
 	 * debugging is switched off and on again so adbd announces itself, and the port is awaited again.
 	 */
-	private static FutureSupplier<Integer> findPort(Context ctx) {
+	private static FutureSupplier<Integer> findPort(Context ctx, FutureSupplier<?> start) {
 		Promise<Integer> result = new Promise<>();
 		long t0 = SystemClock.elapsedRealtime();
-		portFinder.apply(ctx, PORT_TIMEOUT_MS).onCompletion((port, err) -> {
+		lookForPort(ctx, PORT_TIMEOUT_MS).onCompletion((port, err) -> {
 			recordPort(err, port, -1, "first_look", t0);
 			if (err == null) {
 				result.complete(port);
-			} else if (!mayReRegister(ctx, "not_found")) {
+			} else if (!mayReRegister(ctx, "not_found", start)) {
 				result.completeExceptionally(err);
 			} else {
 				reRegisterAndFind(ctx, -1).onCompletion((port2, err2) -> result.complete(port2, err2));
@@ -157,10 +214,14 @@ public final class ServerStarter {
 	}
 
 	/** Whether the one re-registration of this start may run now; journaled either way, with the trigger and what blocked it ("skip": a key the diagnostics sanitizer keeps). */
-	private static boolean mayReRegister(Context ctx, String reason) {
-		String blocker = AdbRecoveryJob.reRegisterBlocker(ctx);
+	private static boolean mayReRegister(Context ctx, String reason, FutureSupplier<?> start) {
+		// (a start given up for a newer one must not switch wireless debugging off under that one)
+		String blocker = start.isDone() ? "given_up" : AdbRecoveryJob.reRegisterBlocker(ctx);
 		PhoneAppsJournal.record("adb_reregister", (blocker == null) ? Map.of("reason", reason, "result", "started")
 				: Map.of("reason", reason, "result", "skipped", "skip", blocker));
+		// the journal is on only with Detailed diagnostics: why a start took so long is in every log sent after a drive
+		log("start: wireless debugging's port was " + reason + ((blocker == null) ? ", it is announced anew"
+				: ", not announced anew: " + blocker));
 		return blocker == null;
 	}
 
@@ -171,12 +232,12 @@ public final class ServerStarter {
 	private static FutureSupplier<Integer> reRegisterAndFind(Context ctx, int stale) {
 		Promise<Integer> result = new Promise<>();
 		long t0 = SystemClock.elapsedRealtime();
-		FutureSupplier<Integer> again = portFinder.apply(ctx, REREGISTER_TIMEOUT_MS);
+		FutureSupplier<Integer> again = lookForPort(ctx, REREGISTER_TIMEOUT_MS);
 		AdbRecoveryJob.reRegisterAdbWifi(ctx);
 		again.onCompletion((port, err) -> {
 			recordPort(err, port, stale, "reregister", t0);
 			if ((err == null) && (port == stale)) {
-				new Handler(Looper.getMainLooper()).postDelayed(() -> portFinder.apply(ctx, REREGISTER_TIMEOUT_MS - 2_000)
+				new Handler(Looper.getMainLooper()).postDelayed(() -> lookForPort(ctx, REREGISTER_TIMEOUT_MS - 2_000)
 						.onCompletion((port2, err2) -> {
 							recordPort(err2, port2, stale, "second_look", t0);
 							finish(ctx, result, port2, err2, stale);

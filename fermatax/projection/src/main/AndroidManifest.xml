@@ -59,8 +59,10 @@
         </activity>
 
         <!-- A paired car with wireless Android Auto connected over Bluetooth. Disabled by default;
-             WirelessReceiver.setEnabled() turns it on in wireless mode. No android:permission: both
-             actions are protected system broadcasts. -->
+             WirelessReceiver.setEnabled() turns it on in wireless mode. No android:permission: all
+             actions are protected system broadcasts. The second filter: an update closes the app and
+             a restarted phone tells nothing before it is unlocked, so the car's Bluetooth may be
+             connected by then without a word (WirelessReturn). -->
         <receiver
             android:name="me.aap.fermata.projection.transport.wireless.WirelessReceiver"
             android:enabled="false"
@@ -68,6 +70,10 @@
             <intent-filter>
                 <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
                 <action android:name="android.bluetooth.device.action.UUID" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
     </application>

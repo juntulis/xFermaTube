@@ -68,6 +68,8 @@ class WirelessBootstrapTest {
         override fun onReady(ip: String, port: Int) = ready.put(ip to port)
         val again = LinkedBlockingQueue<Pair<String, Int>>()
         override fun onStartAgain(ip: String, port: Int) = again.put(ip to port)
+        val asked = LinkedBlockingQueue<Unit>()
+        override fun onAskedDuringSession() = asked.put(Unit)
     }
 
     private val quiet = object : AapLog {
@@ -218,6 +220,7 @@ class WirelessBootstrapTest {
         hu.send(WppMessageId.VERSION_REQUEST, versionRequest())
         hu.send(WppMessageId.START_REQUEST, startRequest(port = 5001))
         assertFalse("a request during the session ended it", finished.await(300, TimeUnit.MILLISECONDS))
+        assertEquals("the listener hears of it, once", 1, phone.asked.size)
         // Nothing answered, the link still held: the next frame is the answer to this ping.
         val ping = WifiPingRequest.newBuilder().setTimestamp(2).build()
         hu.send(WppMessageId.PING_REQUEST, ping)
@@ -247,8 +250,10 @@ class WirelessBootstrapTest {
 
         // The new session is up: requests are ignored again, and the link is still held.
         assertTrue(b.sessionConnected())
+        assertEquals("the one after the session was not during it", 0, phone.asked.size)
         hu.send(WppMessageId.START_REQUEST, startRequest(port = 5003))
         assertNull(phone.again.poll(300, TimeUnit.MILLISECONDS))
+        assertEquals(1, phone.asked.size)
         assertEquals(WirelessBootstrap.State.READY, b.state)
         assertNull(failure)
     }
@@ -308,6 +313,30 @@ class WirelessBootstrapTest {
         // It answered our request: only the connection status follows.
         assertEquals(WppStatus.SUCCESS, status(hu.expect(WppMessageId.CONNECTION_STATUS)))
         assertEquals("10.0.0.1" to 5004, phone.again.poll(2, TimeUnit.SECONDS))
+        assertNull(failure)
+    }
+
+    @Test(timeout = 10_000)
+    fun anUnansweredRequestBeforeACableSessionDoesNotStopTheOneAfterIt() {
+        val phone = Phone { JoinResult.Joined(localAddress = "10.0.0.23", gateway = "10.0.0.1") }
+        val b = start(phone, WirelessBootstrap.Options(messageTimeoutMs = 3_000, keepaliveIntervalMs = 0, frameGapMs = 0,
+            pingIntervalMs = 0, phoneStartRetryMs = 100))
+        untilReady(phone)
+        assertTrue(b.sessionConnected())
+
+        b.sessionEnded()
+        b.askAgain(50)
+        hu.expect(WppMessageId.START_REQUEST)
+        // No answer yet and a cable takes over: to the car the link looks as during a session.
+        assertTrue(b.sessionConnected())
+        hu.send(WppMessageId.START_RESPONSE, startResponse(Status.STATUS_SUCCESS, "10.0.0.1", 5004))
+        assertNull("a session beside the cable", phone.again.poll(300, TimeUnit.MILLISECONDS))
+        // The cable is pulled.
+        b.sessionEnded()
+        b.askAgain(50)
+        hu.expect(WppMessageId.START_REQUEST)
+        hu.send(WppMessageId.START_RESPONSE, startResponse(Status.STATUS_SUCCESS, "10.0.0.1", 5005))
+        assertEquals("10.0.0.1" to 5005, phone.again.poll(2, TimeUnit.SECONDS))
         assertNull(failure)
     }
 

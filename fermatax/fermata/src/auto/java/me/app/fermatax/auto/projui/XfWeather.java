@@ -35,10 +35,13 @@ import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -53,6 +56,7 @@ final class XfWeather {
 	static final long STALE_AFTER_MS = REFRESH_MS + 60_000L;
 	/** A forecast older than this is dropped, even when no new one could be fetched (may be another town). */
 	static final long MAX_AGE_MS = 3 * 3600_000L;
+	private static final long DAY_MS = 24 * 3600_000L;
 	private static final String CACHE_PREFS = "xf_weather_cache";
 	// Only the worker writes these; the main thread reads nextFetch to schedule the next refresh.
 	// Failed attempts also get a cooldown.
@@ -144,6 +148,13 @@ final class XfWeather {
 	final boolean day;
 	final List<Hour> hours;
 	final Tomorrow tomorrow;
+	/** Every hour from the first day's 00:00 on, for the sky ({@link XfSkyModel}); empty when it can't be told. */
+	final List<XfSkyModel.Hour> sky;
+	/** The forecast's place, NaN when the answer doesn't tell. Never logged. */
+	final double latitude, longitude;
+	/** The forecast place's clock, and when its first day began (epoch ms). */
+	final int utcOffsetMin;
+	final long dayStartMs;
 	/** The town the forecast is for (from the phone's geocoder), null when unknown. Never logged. */
 	@Nullable String place;
 	/** When it was fetched: wall clock (for "Updated 14:05") and elapsed realtime (for its age). */
@@ -197,6 +208,56 @@ final class XfWeather {
 		List<Hour> points = new ArrayList<>(5);
 		for (int offset = 2; offset <= 10; offset += 2) points.add(new Hour(hourly, i + offset));
 		hours = Collections.unmodifiableList(points);
+
+		// Only the sky needs these: a forecast saved by an older version, or an odd answer, still shows without them.
+		latitude = finite(forecast.optDouble("latitude"));
+		longitude = finite(forecast.optDouble("longitude"));
+		double offset = finite(forecast.optDouble("utc_offset_seconds"));
+		utcOffsetMin = (int) Math.round(Double.isNaN(offset)
+				? TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000d : offset / 60);
+		long offsetMs = utcOffsetMin * 60_000L, day0;
+		List<XfSkyModel.Hour> all;
+		try {
+			LocalDateTime first = LocalDateTime.parse(times.getString(0));
+			day0 = first.toLocalDate().toEpochDay();
+			all = sky(hourly, times.length(), first.getHour());
+		} catch (DateTimeParseException invalid) {
+			day0 = Math.floorDiv(updatedAt + offsetMs, DAY_MS);
+			all = Collections.emptyList();
+		}
+		dayStartMs = day0 * DAY_MS - offsetMs;
+		sky = Collections.unmodifiableList(all);
+	}
+
+	/** missing: hours of the first day before the first one of the answer. */
+	private static List<XfSkyModel.Hour> sky(JSONObject hourly, int count, int missing) {
+		JSONArray codes = hourly.optJSONArray("weather_code"), temps = hourly.optJSONArray("temperature_2m"),
+				clouds = hourly.optJSONArray("cloud_cover"), winds = hourly.optJSONArray("wind_speed_10m");
+		List<XfSkyModel.Hour> out = new ArrayList<>(count + missing);
+		for (int i = 0; i < count; i++) {
+			double code = value(codes, i), temp = value(temps, i), cloud = value(clouds, i), wind = value(winds, i);
+			if (Double.isNaN(code) || Double.isNaN(temp)) {
+				missing++;
+				continue;
+			}
+			XfSkyModel.Hour hour = new XfSkyModel.Hour((int) code, temp,
+					Double.isNaN(cloud) ? XfSkyModel.cover((int) code) : Math.max(0, Math.min(1, cloud / 100)),
+					Double.isNaN(wind) ? .25 : Math.max(0, Math.min(1, wind / 45)));
+			// A gap repeats the hour before it (at the start: the one after), so each hour keeps its place.
+			XfSkyModel.Hour gap = out.isEmpty() ? hour : out.get(out.size() - 1);
+			for (; missing > 0; missing--) out.add(gap);
+			out.add(hour);
+		}
+		return out;
+	}
+
+	/** NaN when the array or this value is missing. */
+	private static double value(@Nullable JSONArray values, int i) {
+		return values == null ? Double.NaN : finite(values.optDouble(i));
+	}
+
+	private static double finite(double value) {
+		return Double.isInfinite(value) ? Double.NaN : value;
 	}
 
 	// Both timestamps are local ISO 8601 strings from the same timezone=auto response.
@@ -399,7 +460,7 @@ final class XfWeather {
 	private static String fetch(Location fix) throws IOException {
 		URL url = new URL(String.format(Locale.US, "https://api.open-meteo.com/v1/forecast"
 				+ "?latitude=%.2f&longitude=%.2f&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m"
-				+ "&hourly=temperature_2m,weather_code,is_day,precipitation_probability"
+				+ "&hourly=temperature_2m,weather_code,is_day,precipitation_probability,cloud_cover,wind_speed_10m"
 				+ "&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto",
 				fix.getLatitude(), fix.getLongitude()));
 		HttpURLConnection connection = (HttpURLConnection) url.openConnection();

@@ -28,7 +28,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import me.aap.fermata.auto.AutomotiveConnectionState;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, application = me.aap.utils.app.App.class)
+// A sandbox of its own (the package only makes it one): the statics of the app's classes are not for tests with
+// its real FermataApplication, nor theirs for these, whichever runs first in a test process.
+@Config(sdk = 35, application = me.aap.utils.app.App.class, instrumentedPackages = "xf.sandbox.speedo")
 public class TripTrackingServiceTest {
 
     private Context context;

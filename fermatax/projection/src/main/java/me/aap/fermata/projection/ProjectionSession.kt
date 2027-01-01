@@ -33,6 +33,7 @@ import me.aap.fermata.projection.calibration.CalibrationOverlayView
 import me.aap.fermata.projection.calibration.TouchCalibration
 import me.aap.fermata.projection.calibration.TouchCalibrationStore
 import me.aap.fermata.projection.video.BitrateController
+import me.aap.fermata.projection.video.KeptScreen
 import me.aap.fermata.projection.video.ProjectionDisplay
 import me.aap.fermata.projection.video.VideoEncoder
 import net.prototux.aare.aap.AapLog
@@ -82,14 +83,20 @@ class ProjectionSession(
     private val maxVideoHeight: Int = 1080,
     /** The phone's sound for the car's media channel; null leaves the sound on the phone. */
     private val audioSource: PcmSource.Factory? = null,
-    /**
-     * Wireless links: the phone sends pings and tells its stable id, as Android Auto does.
-     */
-    private val wireless: Boolean = false,
+    /** The Bluetooth address of the car on a wireless link; null on a cable. */
+    val car: String? = null,
     instanceId: String? = null,
     /** The most frames a second the car screen is sent with: the setting ([ProjectionPrefs.fps]), 60 or 30. */
     private val maxFps: Int = 60,
+    /** Main thread. Hands over the screen kept from the last session, once; it is this session's from then on. */
+    private val kept: (() -> KeptScreen?)? = null,
 ) : AapSession.Callbacks {
+
+    /** Wireless links: the phone sends pings and tells its stable id, as Android Auto does. */
+    val wireless: Boolean get() = car != null
+
+    /** Set by [ProjectionService] when a cable takes over: this session's Bluetooth link outlives it. */
+    var linkStays = false
 
     interface Listener {
         fun onStatus(session: ProjectionSession, status: String)
@@ -101,7 +108,7 @@ class ProjectionSession(
         transport, identity,
         PhoneDescription(deviceName = Build.MODEL ?: "Android", label = "xFermaTube", instanceId = instanceId),
         this, Logger,
-        SessionOptions(sendPings = wireless, clockNanos = SystemClock::elapsedRealtimeNanos),
+        SessionOptions(sendPings = car != null, clockNanos = SystemClock::elapsedRealtimeNanos),
     )
 
     @Volatile private var video: VideoChannel? = null
@@ -140,7 +147,16 @@ class ProjectionSession(
         listener.onStatus(this, "Connecting to the car")
     }
 
-    fun stop() = aap.stop()
+    /** Main thread. */
+    fun stop() {
+        // Over for the UI from here on, though the car's answer to the bye-bye takes up to a second.
+        stopping = true
+        linkBack?.let { main.removeCallbacks(it) }
+        aap.stop()
+    }
+
+    /** Main thread. */
+    private var stopping = false
 
     // ------------------------------------------------------------------ session callbacks
 
@@ -245,10 +261,42 @@ class ProjectionSession(
         mic?.let { me.aap.fermata.projection.audio.CarMic.detach(it) }
         main.post {
             closed = true
+            // First: the service may keep the car screen for the next link, and what plays there is paused
+            // before its sound comes back to the phone (stopAudio()).
+            listener.onEnded(this, reason)
             stopAudio()
             teardownVideo()
-            listener.onEnded(this, reason)
         }
+    }
+
+    /**
+     * Main thread. This session is over, or another replaces it: the car screen, for the next one to go on with
+     * ([kept]). Null when it has none, or not the app's own; it shows nothing more either way.
+     */
+    fun giveScreen(): KeptScreen? {
+        gaveScreen = true
+        val pd = display?.takeIf { it.hasUi } ?: return null
+        val l = touchLayout ?: return null
+        // A calibration's screen goes while this session still has the display.
+        calibration.onProjection(null)
+        if (!pd.park()) return null
+        display = null
+        teardownVideo()
+        Log.i(TAG, "the car screen stays for the next link")
+        return KeptScreen(pd, headUnitName, l)
+    }
+
+    /** Main thread. [giveScreen] was called: a video start still on its way makes no new screen. */
+    private var gaveScreen = false
+
+    /** Main thread. Tells the UI of a screen taken from [kept] that a car is back, once ([tellLinkBack]). */
+    private var linkBack: Runnable? = null
+
+    private fun tellLinkBack(delayMs: Long) {
+        val r = linkBack ?: return
+        main.removeCallbacks(r)
+        if (stopping) return
+        main.postDelayed(r, delayMs)
     }
 
     override fun onAudioFocus(session: AapSession, notification: AudioFocusNotification) =
@@ -261,6 +309,11 @@ class ProjectionSession(
         override fun onSensors(batch: SensorBatch) {
             if (closed) return
             if (batch.locationDataCount > 0) onCarFix(batch.getLocationData(batch.locationDataCount - 1))
+            if (batch.drivingStatusDataCount > 0) {
+                // A set of restrictions (no video, no keyboard…): none while parked. A car may leave a 0 out.
+                val status = batch.getDrivingStatusData(batch.drivingStatusDataCount - 1).status
+                if (CarLinkState.driving(this@ProjectionSession, status != 0)) Log.i(TAG, "car driving status: $status")
+            }
             if (batch.nightModeDataCount == 0) return
             val last = batch.getNightModeData(batch.nightModeDataCount - 1)
             if (last.hasNightMode()) CarLinkState.nightMode(this@ProjectionSession, last.nightMode)
@@ -391,7 +444,10 @@ class ProjectionSession(
         var mine: CarAudioOut? = null
         // The focus through this stream's own handle: once the sound moved on, the stream asks for nothing more.
         val handle = focus.forStream()
-        val out = CarAudioOut(src, ch, handle) {
+        val out = CarAudioOut(src, ch, handle, onCapturing = {
+            // The capture has the phone's sound in a moment: what the last link paused goes on in the car.
+            main.post { if (!closed && audioOut != null && audioOut === mine) tellLinkBack(SOUND_UP_MS) }
+        }) {
             // No capture helper (yet): it may be restarting, or come up later in the drive (the user
             // sets it up, Wi-Fi returns). Keep asking, less often after the first half minute; until
             // then the sound stays on the phone.
@@ -462,7 +518,7 @@ class ProjectionSession(
 
         override fun onVideoStart(index: Int, config: VideoConfiguration) {
             main.post {
-                if (closed) return@post
+                if (closed || gaveScreen) return@post
                 try {
                     startProjection(config)
                 } catch (e: Exception) {
@@ -618,14 +674,33 @@ class ProjectionSession(
         rebuildTouch()
         logTouchSetup(config)
 
-        lateinit var pd: ProjectionDisplay
-        pd = ProjectionDisplay(context, w, h, dpi, enc.inputSurface, ui?.invoke(), fps) { ctx ->
-            val info = ProjectionInfo(headUnitName, w, h, fps, dpi, layout, pd.displayId)
-            ProjectionFrame(ctx, layout, content.createView(ctx, info))
-        }
-        display = pd
-        pd.show { u, d, onExit ->
-            u.start(context, d, ProjectionInfo(headUnitName, w, h, fps, dpi, layout, pd.displayId), onExit)
+        val last = kept?.invoke()
+        val other = last?.mismatch(headUnitName, w, h, dpi, layout)
+        if (last != null && other == null) {
+            val pd = last.display
+            Log.i(TAG, "the car screen of the last link goes on")
+            display = pd
+            pd.goOn(enc.inputSurface)
+            linkBack = Runnable {
+                linkBack = null
+                if (!closed && display === pd) pd.linkBack(ProjectionInfo(headUnitName, w, h, fps, dpi, layout, pd.displayId))
+            }
+            // Together with the car's sound (startAudio()); without any (no helper) it goes on all the same.
+            tellLinkBack(if (audioOut?.capturing == true) SOUND_UP_MS else SOUND_WAIT_MS)
+        } else {
+            if (last != null) {
+                Log.i(TAG, "the car screen of the last link does not fit ($other): a new one")
+                last.display.releaseNow()
+            }
+            lateinit var pd: ProjectionDisplay
+            pd = ProjectionDisplay(context, w, h, dpi, enc.inputSurface, ui?.invoke(), fps) { ctx ->
+                val info = ProjectionInfo(headUnitName, w, h, fps, dpi, layout, pd.displayId)
+                ProjectionFrame(ctx, layout, content.createView(ctx, info))
+            }
+            display = pd
+            pd.show { u, d, onExit ->
+                u.start(context, d, ProjectionInfo(headUnitName, w, h, fps, dpi, layout, pd.displayId), onExit)
+            }
         }
         calibration.onProjection(CalibrationController.Projection(w, h, layout))
         lastFrameMs = SystemClock.elapsedRealtime()
@@ -707,6 +782,8 @@ class ProjectionSession(
 
     private fun teardownVideo() {
         main.removeCallbacks(stallCheck)
+        linkBack?.let { main.removeCallbacks(it) }
+        linkBack = null
         unwatchThermal()
         rate = null
         // A calibration in progress was for this frame; its screen goes while the display is there.
@@ -899,6 +976,13 @@ class ProjectionSession(
         private const val AUDIO_RETRIES = 15
         private const val AUDIO_RETRY_MS = 2_000L
         private const val AUDIO_RETRY_SLOW_MS = 10_000L
+        /** A capture that runs has the phone's sound this much later. */
+        private const val SOUND_UP_MS = 300L
+        /**
+         * The car's sound usually comes with its video; no longer waited for than this. Long enough for a second
+         * try of the capture ([AUDIO_RETRY_MS]): the last link's may not have let the phone's sound go yet.
+         */
+        private const val SOUND_WAIT_MS = 3_500L
         /** How many of a session's first touches are logged. */
         private const val TOUCH_LOG = 12
 

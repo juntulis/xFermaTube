@@ -28,6 +28,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ObjIntConsumer;
 
+import me.aap.fermata.projection.CarLinkState;
 import me.aap.fermata.ui.carapps.CarAppsFeature;
 import me.aap.utils.log.Log;
 import me.app.fermatax.auto.carapps.CarDisplayClient;
@@ -84,6 +85,13 @@ public class AdbRecoveryJob extends JobService {
 	private static final Object SETTING_LOCK = new Object();
 	/** Keep-alive connections in progress; while there is one, it (not a restore elsewhere) gives the setting back. */
 	private static int keepAliveUsers;
+	/** The car's cable (cableBegins, cableRuns) is one of keepAliveUsers now. */
+	private static boolean cableHolds;
+	/** After the cable: its going changes the USB mode once more, about a second later. */
+	static final long CABLE_RELEASE_MS = 15_000;
+	private static Handler cableHandler;
+	/** Changes with each call about the cable: a delayed release runs only for its own cableEnds. */
+	private static int cableTurn;
 	/** Changes with each re-registration and each give-back: a delayed "on again" runs only for its own re-registration. */
 	private static int reRegistration;
 
@@ -136,7 +144,7 @@ public class AdbRecoveryJob extends JobService {
 	 */
 	public static void scheduleAtAppStart(Context ctx) {
 		if (!eligible()) return;
-		AdbKeepAliveJob.schedule(ctx); // the daily connection that keeps the key authorized, also while the server runs
+		AdbKeepAliveJob.schedule(ctx); // the daily check that the phone still accepts the key, also while the server runs
 		CarDisplayClient.State s = CarDisplayClient.get().state();
 		if ((s == CarDisplayClient.State.READY) || (s == CarDisplayClient.State.STARTING)
 				|| (s == CarDisplayClient.State.RETRYING) || isPending(ctx)) {
@@ -168,7 +176,7 @@ public class AdbRecoveryJob extends JobService {
 		AdbKeepAliveJob.cancel(ctx);
 	}
 
-	static boolean eligible() {
+	public static boolean eligible() {
 		return CarAppsFeature.isEnabled() && ServerStarter.choose(CarAppsFeature.state(), CarAppsFeature.isAdbPaired(), Build.VERSION.SDK_INT)
 				== ServerStarter.Channel.ADB;
 	}
@@ -272,6 +280,11 @@ public class AdbRecoveryJob extends JobService {
 	 */
 	public static boolean enableAdbWifi(Context ctx) {
 		synchronized (SETTING_LOCK) {
+			if (!cableHolds && CarLinkState.USB.equals(CarLinkState.transport())) {
+				// Phone Apps was turned on or paired only under the cable session: held like any other, until USB is over
+				cableRuns(ctx);
+				cableEnds(ctx);
+			}
 			SharedPreferences prefs = prefs(ctx);
 			boolean on = adbWifiOn(ctx);
 			if (next(true, false, hasWifi(ctx), on, canWriteSecure(ctx), false) != Action.ENABLE_ADB) return false;
@@ -335,6 +348,77 @@ public class AdbRecoveryJob extends JobService {
 		}
 	}
 
+	/**
+	 * The phone changes from Wi-Fi to the car's cable. Each change of the USB mode on the way (another mode, the car's
+	 * accessory mode, none) restarts adbd, and with it goes the server, whatever wireless debugging is set to. With that on
+	 * from before, no start came through for a whole cable session; switched on during the session, it had the server up
+	 * in 7 s (Taycan, 2026-12-22). So the user's value, usually off, comes back now, also when the end of the last cable
+	 * still held it or a start is under way (its adbd is about to go); nothing is written until the session runs
+	 * (cableRuns), and the start then switches it on anew.
+	 */
+	public static void cableBegins(Context ctx) {
+		if (!eligible()) return;
+		synchronized (SETTING_LOCK) {
+			cableOver(ctx);
+			restoreAdbWifi(ctx);
+			cableRuns(ctx);
+		}
+	}
+
+	/**
+	 * The car's cable session runs: until cableEnds or cableOver wireless debugging is only switched on, never off. Off
+	 * and on again under a session broke it off twice (Taycan, 2026-12-22, 12 s after its start, as the port was not found).
+	 */
+	public static void cableRuns(Context ctx) {
+		if (!eligible()) return;
+		synchronized (SETTING_LOCK) {
+			cableTurn++;
+			if (cableHolds) return;
+			cableHolds = true;
+			keepAliveBegins();
+		}
+	}
+
+	/** As cableEnds, but at once: a Wi-Fi session runs, whose start may have wireless debugging announced anew again. */
+	public static void cableOver(Context ctx) {
+		synchronized (SETTING_LOCK) {
+			if (!cableHolds) return;
+			cableTurn++;
+			cableHolds = false;
+			keepAliveEnds(ctx, AdbKeepAliveJob.startOwnsSetting);
+		}
+	}
+
+	/** No cable session any more: the user's value comes back a little later. Nothing without a cableBegins or cableRuns. */
+	public static void cableEnds(Context ctx) {
+		synchronized (SETTING_LOCK) {
+			if (!cableHolds) return;
+			int own = ++cableTurn;
+			if (cableHandler == null) cableHandler = new Handler(Looper.getMainLooper());
+			cableHandler.postDelayed(() -> cableRelease(ctx, own), CABLE_RELEASE_MS);
+		}
+	}
+
+	private static void cableRelease(Context ctx, int own) {
+		synchronized (SETTING_LOCK) {
+			if (!cableHolds || (own != cableTurn)) return;
+			// the car took the cable again by itself: not under its session
+			if (CarLinkState.USB.equals(CarLinkState.transport())) {
+				cableHandler.postDelayed(() -> cableRelease(ctx, own), CABLE_RELEASE_MS);
+				return;
+			}
+			cableHolds = false;
+		}
+		keepAliveEnds(ctx, AdbKeepAliveJob.startOwnsSetting);
+	}
+
+	/** For the log, after the USB mode changed: whether wireless debugging was on over it (see cableBegins). */
+	public static String cableHoldState(Context ctx) {
+		synchronized (SETTING_LOCK) {
+			return !cableHolds ? "" : adbWifiOn(ctx) ? " (wireless debugging on)" : " (wireless debugging off)";
+		}
+	}
+
 	/** Null when Android stored the value, else the kind of failure (never a message). */
 	@Nullable
 	private static String writeAdbWifi(Context ctx, int value) {
@@ -359,14 +443,23 @@ public class AdbRecoveryJob extends JobService {
 	/**
 	 * Wireless debugging that is on, whose connect service nobody finds or whose port refuses: Android stops mdnsd while
 	 * no one uses it and adbd may have announced itself to the old one, also right after the app switched it on. Once per
-	 * start (all its retries), only where the app may write it and Wi-Fi is there. Null when allowed, else why not.
+	 * start (all its retries), only where the app may write it and Wi-Fi is there, and not during a car's cable session.
+	 * Null when allowed, else why not.
 	 */
 	@Nullable
 	public static String reRegisterBlocker(Context ctx) {
+		if (cableHasThePhone()) return "cable";
 		if (!adbWifiOn(ctx)) return "setting_off";
 		if (prefs(ctx).contains(PREF_REREGISTERED)) return "once_per_start";
 		if (!canWriteSecure(ctx)) return "no_permission";
 		return hasWifi(ctx) ? null : "no_wifi";
+	}
+
+	/** adbd is part of the USB mode the car holds the phone by: stopped for a moment, it could take the car's session along. */
+	private static boolean cableHasThePhone() {
+		synchronized (SETTING_LOCK) {
+			return cableHolds || CarLinkState.USB.equals(CarLinkState.transport());
+		}
 	}
 
 	public static boolean canReRegisterAdbWifi(Context ctx) {
@@ -382,6 +475,10 @@ public class AdbRecoveryJob extends JobService {
 		SharedPreferences prefs = prefs(ctx);
 		int own;
 		synchronized (SETTING_LOCK) {
+			if (cableHasThePhone()) { // it came since the caller asked
+				recordAdbWifi("reregister_off", 1, 0, "failed", "cable");
+				return;
+			}
 			boolean owned = prefs.contains(PREF_RESTORE);
 			SharedPreferences.Editor once = prefs.edit().putBoolean(PREF_REREGISTERED, true);
 			if (!owned) once.putInt(PREF_RESTORE, 1);

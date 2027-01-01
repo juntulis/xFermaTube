@@ -51,6 +51,11 @@
     <string name="xf_cert_title" translatable="false">Phone certificate</string>
     <string name="xf_cert_none" translatable="false">Self-signed (generated). Some cars reject it.</string>
     <string name="xf_cert_current" translatable="false">Using: %1$s</string>
+    <string name="xf_cert_valid_until" translatable="false">Valid until %1$s</string>
+    <string name="xf_cert_expired_on" translatable="false">Expired on %1$s. The car may refuse it.</string>
+    <string name="xf_cert_notice_soon" translatable="false">The phone certificate for the car expires on %1$s. After that the car may refuse the phone.</string>
+    <string name="xf_cert_notice_expired" translatable="false">The phone certificate for the car expired on %1$s. The car may refuse the phone.</string>
+    <string name="xf_cert_notice_open" translatable="false">Tap to see it in Settings</string>
     <string name="xf_cert_import" translatable="false">Import a certificate…</string>
     <string name="xf_cert_import_sub" translatable="false">Select both files at once: certificate.pem and private-key.pem (long-press the first, then tap the second).</string>
     <string name="xf_cert_pick_key" translatable="false">The certificate is read. Now choose the private key file (private-key.pem).</string>
@@ -68,6 +73,14 @@
     <string name="xf_phone_apps_starting_sub" translatable="false">Starting car sound and Waze. This can take up to a minute.</string>
     <string name="xf_phone_apps_failed_notif_title" translatable="false">Car sound and Waze could not start</string>
     <string name="xf_phone_apps_failed_notif_text" translatable="false">Tap to fix.</string>
+    <string name="xf_phone_apps_pair_notif_title" translatable="false">Car sound and Waze: pair once more</string>
+    <string name="xf_phone_apps_pair_notif_text" translatable="false">Android forgot the pairing. Tap to fix (2 min, needs Wi‑Fi).</string>
+    <string name="xf_phone_apps_pair" translatable="false">Pair once more</string>
+    <string name="xf_phone_apps_pair_sub" translatable="false">Android forgot the pairing. Car sound and Waze stop at the next phone restart, or when you plug the phone into the car. 2 min, needs Wi‑Fi.</string>
+    <string name="xf_phone_apps_keep" translatable="false">Keep the pairing</string>
+    <string name="xf_phone_apps_keep_sub" translatable="false">Off: Android forgets it 7 days after each pairing, and you pair again. On: Android never forgets it. This also holds for computers you allowed to debug this phone.</string>
+    <string name="xf_phone_apps_keep_sub_until" translatable="false">Android forgets this pairing on %1$s, then you pair again. On: Android never forgets it. This also holds for computers you allowed to debug this phone.</string>
+    <string name="xf_phone_apps_keep_failed" translatable="false">Android did not allow the change</string>
     <string name="xf_aa_check" translatable="false">Android Auto install check</string>
     <string name="xf_aa_check_sub" translatable="false">Shows how the app was installed. Use it when Android Auto shows only the audio entry.</string>
     <string name="xf_share" translatable="false">Share</string>

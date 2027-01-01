@@ -29,9 +29,12 @@ object ProjLog {
     /**
      * Kept every time: each is one step of the car's sound changing hands, and a hidden step reads as one that
      * never happened (a second conversation within a minute had no start, request or end in the log, 2026-12-18).
+     * And each step of the change to the cable and of the helper's start (hidden for 90 s of a cable session, 2026-12-22).
      */
-    private val ALWAYS = arrayOf(" audio focus", " voice conversation ", " car sound on the ")
-    private const val LINES_PER_MIN = 90    // The file is a small ring: a burst must not push the drive out of it
+    private val ALWAYS = arrayOf(" audio focus", " voice conversation ", " car sound on the ",
+        "XfCarApps helper ", " cable: ", " usb: ")
+    /** The file is a small ring: a burst must not push the drive out of it. Twice as many for [ALWAYS]. */
+    private const val LINES_PER_MIN = 90
     private val recent = object : LinkedHashMap<String, Long>(RECENT, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > RECENT
     }
@@ -81,12 +84,14 @@ object ProjLog {
     internal fun admit(key: String, now: Long): Boolean {
         val last = recent[key]
         // The car's focus answers come once per stream: a hidden GAIN read as "the car never let us play" (2026-12-10).
-        if (last != null && now - last < REPEAT_MS && ALWAYS.none { key.contains(it) }) return false
+        val always = ALWAYS.any { key.contains(it) }
+        if (last != null && now - last < REPEAT_MS && !always) return false
         if (now - windowStart > 60_000L) {
             windowStart = now
             windowLines = 0
         }
-        if (++windowLines > LINES_PER_MIN) return false
+        if (windowLines >= if (always) 2 * LINES_PER_MIN else LINES_PER_MIN) return false
+        windowLines++
         recent[key] = now
         return true
     }

@@ -114,9 +114,25 @@ public final class XfProjPlan {
 				.toLowerCase(java.util.Locale.ROOT).trim();
 	}
 
-	/** An app's remembered window share (0.2 to 0.8 of the width), or 0: none. */
+	/** An app window's widths to choose from, % of the screen (our side keeps 30 %). */
+	static final int[] SHARES = {30, 40, 50, 60, 70};
+
+	/**
+	 * An app's remembered window share (0.2 to 0.8 of the width) as the nearest of {@link #SHARES}, or 0: none.
+	 * Before 1.4.0 a dragged edge was remembered as it was (38 %): the settings then showed another width than
+	 * the window had.
+	 */
 	public static float share(float saved) {
-		return ((saved >= .2f) && (saved <= .8f)) ? saved : 0f;
+		return ((saved >= .2f) && (saved <= .8f)) ? SHARES[nearest(SHARES, saved * 100)] / 100f : 0f;
+	}
+
+	/** The index of the value in {@code values} closest to {@code v}. */
+	static int nearest(int[] values, float v) {
+		int best = 0;
+		for (int i = 1; i < values.length; i++) {
+			if (Math.abs(values[i] - v) < Math.abs(values[best] - v)) best = i;
+		}
+		return best;
 	}
 
 	/** An app was opened: it leads the last used ones. */

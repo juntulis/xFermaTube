@@ -76,6 +76,30 @@ public class YoutubeWebAudioBridgeTest {
 		}
 	}
 
+	/** Car, 2026-12-23: the helper took the sound over while the page was loading, and the page never heard of it. */
+	@Test
+	public void aPageThatMissedTheCarsChangeOfMindIsToldAgain() {
+		assertTrue(YoutubeWebAudioBridge.missedTapChange("ready", 48_000, 0));
+		assertTrue(YoutubeWebAudioBridge.missedTapChange("on", 48_000, 0));
+		assertTrue(YoutubeWebAudioBridge.missedTapChange("ready", 0, 48_000));
+		assertTrue(YoutubeWebAudioBridge.missedTapChange("on", 44_100, 48_000));
+		assertFalse(YoutubeWebAudioBridge.missedTapChange("ready", 48_000, 48_000));
+		assertFalse(YoutubeWebAudioBridge.missedTapChange("ready", 0, 0));
+		assertFalse(YoutubeWebAudioBridge.missedTapChange("on", 48_000, 48_000));
+		// The answers to what the page was just told: no second round.
+		assertFalse(YoutubeWebAudioBridge.missedTapChange("off", 48_000, 0));
+		assertFalse(YoutubeWebAudioBridge.missedTapChange("rate", 44_100, 48_000));
+		assertFalse(YoutubeWebAudioBridge.missedTapChange("failed", 48_000, 48_000));
+	}
+
+	@Test
+	public void theScriptReportsTheRateItWasWrittenWithOnceItCanBeTold() {
+		String source = YoutubeWebAudioBridge.shimSource(7L, WebAudioProfile.unity(), 48_000);
+		int ready = source.indexOf("s:'ready', r:tapRate");
+		assertTrue(ready > source.indexOf("window.__fermataYoutubeWebAudioV1 = Object.freeze("));
+		assertEquals(1, occurrences(source, "s:'ready'"));
+	}
+
 	@Test
 	public void carSoundWorkletIsServedOnlyAtItsPathOnTheTwoOrigins() {
 		assertTrue(YoutubeCarSound.isModuleUrl("https://m.youtube.com/xf-car-sound-worklet.js"));

@@ -586,6 +586,17 @@ public final class XfProjMenu {
 		handler.postDelayed(autoClose, timeout);
 	}
 
+	/** A car key or the knob was used: the open menu's countdown starts over; the capsule with the focus is seen. */
+	public void keyUsed() {
+		if (root == null) return;
+		if (isOpen()) {
+			armTimer();
+		} else if (!isShowing() && (rail != null) && rail.hasFocus()) {
+			wakeRail();
+			restartRest();
+		}
+	}
+
 	/** Stops the countdown; the bar stays where it is (a close keeps it, a touch refills it: armTimer). */
 	private void stopTimer() {
 		handler.removeCallbacks(autoClose);

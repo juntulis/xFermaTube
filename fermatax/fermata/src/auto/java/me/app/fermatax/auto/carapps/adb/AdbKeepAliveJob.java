@@ -11,7 +11,6 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 
 import androidx.annotation.Nullable;
 
@@ -33,15 +32,16 @@ import me.app.fermatax.auto.carapps.PhoneAppsJournal;
 import me.app.fermatax.auto.carapps.adb.AdbKeepAlivePolicy.Decision;
 
 /**
- * Keeps the app's ADB key authorized. Android revokes a key when no connection was made with it for
- * adb_allowed_connection_time (7 days unless the user changed it); each successful connection with the key restarts that
- * timer. A helper that runs for a week without a reboot makes no connection, so after the next reboot the key would be
- * gone and the PIN needed again. About once a day, on Wi-Fi, this job makes one short loopback connection with the key
- * (an "echo", then close), unless any connection succeeded in the last 24 h (LocalAdb records each one here).
+ * Checks about once a day, on Wi-Fi, that the phone still accepts the app's ADB key: one short loopback connection (an
+ * "echo", then close), unless any connection succeeded in the last 24 h (LocalAdb records each one here). A refused key
+ * is said on the phone at once (AdbKeyState.refused), while the helper that still runs may carry the next drive.
+ * <p>
+ * It does not keep the key: until 2026-12-22 this job was meant to restart Android's 7-day timer, but a wireless
+ * debugging connection does not (see AdbKeyState). Only a new pairing or the user's "Keep the pairing" switch does.
  * <p>
  * Wireless debugging is handled as AdbRecoveryJob/CarDisplayClient do: switched on only when the app may (the
  * WRITE_SECURE_SETTINGS granted by the pairing), the user's value saved first, and given back as soon as the connection
- * ends, whatever its result. adb_allowed_connection_time is only read, never written: that would weaken the phone.
+ * ends, whatever its result. adb_allowed_connection_time is only read here.
  */
 public class AdbKeepAliveJob extends JobService {
 	public static final int JOB_ID = 0x4ada;
@@ -54,7 +54,6 @@ public class AdbKeepAliveJob extends JobService {
 	static final long PORT_TIMEOUT_MS = 12_000;
 	static final String COMMAND = "echo ok";
 	private static final String TAG = "AdbKeepAlive";
-	private static final String ALLOWED_TIME = "adb_allowed_connection_time";
 
 	// replaced by the tests: there is no NSD and no loopback adbd on the host
 	static volatile BiFunction<Context, Long, FutureSupplier<Integer>> portFinder = AdbConnectPort::find;
@@ -71,7 +70,7 @@ public class AdbKeepAliveJob extends JobService {
 		return r != null;
 	}
 
-	/** Wi-Fi went away mid-run: the next period tries again, the 7 days leave room for many. */
+	/** Wi-Fi went away mid-run: the next period tries again. */
 	@Override
 	public boolean onStopJob(JobParameters params) {
 		Run r = run;
@@ -122,12 +121,13 @@ public class AdbKeepAliveJob extends JobService {
 
 	/**
 	 * Called by LocalAdb whenever the phone accepted a connection with our key (helper start, pairing grant, install fix,
-	 * this job): that restarted Android's timer. Also makes sure the keep-alive is queued. Never throws.
+	 * this job): the key is good as of now. Also makes sure the daily check is queued. Never throws.
 	 */
 	public static void recordConnection(Context ctx) {
 		try {
 			Context app = ctx.getApplicationContext();
 			prefs(app).edit().putLong(PREF_LAST_OK, clock.getAsLong()).apply();
+			AdbKeyState.accepted(app);
 			schedule(app);
 		} catch (Throwable t) {
 			Log.e(t, "Cannot record the ADB connection");
@@ -161,10 +161,10 @@ public class AdbKeepAliveJob extends JobService {
 				log("skipped (helper starting)", "skipped", "starting");
 				return null;
 			case WAIT_WIFI:
-				failed(app, now, "no_wifi");
+				failed(app, now, "no_wifi", AdbKeyState.pairedAt(app));
 				return null;
 			case ADB_WIFI_OFF:
-				failed(app, now, "wireless_debugging_off");
+				failed(app, now, "wireless_debugging_off", AdbKeyState.pairedAt(app));
 				return null;
 			default:
 				return new Run(app, d == Decision.ENABLE_AND_CONNECT, finish);
@@ -191,10 +191,12 @@ public class AdbKeepAliveJob extends JobService {
 		private final Handler handler = new Handler(Looper.getMainLooper());
 		private final AtomicBoolean done = new AtomicBoolean();
 		private final boolean switchedOn;
+		private final long pairing;
 		private volatile LocalAdb adb;
 
 		private Run(Context app, boolean enable, Runnable finish) {
 			this.app = app;
+			this.pairing = AdbKeyState.pairedAt(app);
 			this.finish = finish;
 			// from here to end() the setting is also this run's: no restore elsewhere switches it off meanwhile
 			AdbRecoveryJob.keepAliveBegins();
@@ -268,9 +270,11 @@ public class AdbKeepAliveJob extends JobService {
 				long now = clock.getAsLong();
 				if (failure == null) {
 					prefs(app).edit().putLong(PREF_LAST_OK, now).apply();
+					AdbKeyState.accepted(app);
 					log("ok", "ok", null);
+					warnIfEnding(app, now);
 				} else {
-					failed(app, now, failure);
+					failed(app, now, failure, pairing);
 				}
 			} finally {
 				handler.post(finish);
@@ -289,26 +293,20 @@ public class AdbKeepAliveJob extends JobService {
 		return (err == null) ? "unknown" : err.getClass().getSimpleName();
 	}
 
-	private static void failed(Context app, long now, String reason) {
+	private static void failed(Context app, long now, String reason, long pairing) {
 		log("failed " + reason, "failed", reason);
-		long allowed = allowedMs(app);
-		long left = AdbKeepAlivePolicy.remainingMs(now, lastConnection(app), allowed);
-		if (!AdbKeepAlivePolicy.warn(left)) return;
-		XfLog.w(TAG, (left == 0)
-				? "adb keep-alive: no connection for " + AdbKeepAlivePolicy.days(allowed)
-				+ " days, Android may have revoked the key (new pairing needed)"
-				: "adb keep-alive: under " + (AdbKeepAlivePolicy.days(left) + 1)
-				+ " day(s) left before Android may revoke the key");
-		PhoneAppsJournal.record("adb_keep_alive", Map.of("state", "expiring", "days_left", AdbKeepAlivePolicy.days(left)));
+		// The paired mark stays: a helper started before still runs, and only a paired app takes it back.
+		if (!"pairing_required".equals(reason)) warnIfEnding(app, now);
+		else if (AdbKeyState.pairedAt(app) == pairing) AdbKeyState.refused(app, false); // not when paired meanwhile
 	}
 
-	/** Read only, never written. 0 means the user disabled the timeout; unreadable counts as Android's default. */
-	static long allowedMs(Context ctx) {
-		try {
-			return Settings.Global.getLong(ctx.getContentResolver(), ALLOWED_TIME, AdbKeepAlivePolicy.DEFAULT_ALLOWED_MS);
-		} catch (Throwable t) {
-			return AdbKeepAlivePolicy.DEFAULT_ALLOWED_MS;
-		}
+	/** Counted from the pairing: a connection that worked today says nothing about tomorrow. */
+	private static void warnIfEnding(Context app, long now) {
+		long left = AdbKeepAlivePolicy.remainingMs(now, AdbKeyState.pairedAt(app), AdbKeyState.allowedMs(app));
+		if (!AdbKeepAlivePolicy.warn(left)) return;
+		XfLog.w(TAG, (left == 0) ? "adb key: past its time, Android may refuse it any day (new pairing needed)"
+				: "adb key: under " + (AdbKeepAlivePolicy.days(left) + 1) + " day(s) left before Android forgets it");
+		PhoneAppsJournal.record("adb_keep_alive", Map.of("state", "expiring", "days_left", AdbKeepAlivePolicy.days(left)));
 	}
 
 	private static void log(String line, String result, @Nullable String reason) {
