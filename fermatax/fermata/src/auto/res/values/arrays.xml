@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The apps LSPosed preselects for InstallSourceModule. -->
+    <string-array name="xposedscope" translatable="false">
+        <item>com.google.android.projection.gearhead</item>
+    </string-array>
+</resources>

@@ -73,11 +73,9 @@ public class YoutubeWebView extends FermataWebView {
 	private boolean reloadAudioRestorePending;
 	private boolean reloadAudioPageCommitted;
 	private String reloadAudioVideoId = "";
-	private double reloadAudioVolume = 1d;
 	private boolean autoNextAudioRestorePending;
 	private String autoNextAudioSourceId = "";
 	private String autoNextAudioTargetId = "";
-	private double autoNextAudioVolume = 1d;
 
 	public YoutubeWebView(Context context) {
 		super(context);
@@ -237,8 +235,6 @@ public class YoutubeWebView extends FermataWebView {
 			if (state.optBoolean("playing") && state.optBoolean("audible") &&
 					mediaEngine.ownsPlayback(videoId)) {
 				reloadAudioVideoId = videoId;
-				reloadAudioVolume = Math.max(0.01d, Math.min(1d,
-						state.optDouble("volume", 1d)));
 				reloadAudioRestorePending = true;
 			}
 		} catch (Exception error) {
@@ -957,8 +953,7 @@ public class YoutubeWebView extends FermataWebView {
 			return;
 		}
 
-		int volume = (int) Math.round(reloadAudioVolume * 100d);
-		evaluateJavascript(audibleRestoreScript(videoId, volume), restored -> {
+		evaluateJavascript(audibleRestoreScript(videoId), restored -> {
 			if (!reloadAudioRestorePending || (generation != reloadAudioGeneration)) return;
 			if ("true".equals(restored)) clearReloadAudioRestore(generation);
 			else retryReloadAudio(attempt, generation);
@@ -979,7 +974,6 @@ public class YoutubeWebView extends FermataWebView {
 		reloadAudioRestorePending = false;
 		reloadAudioPageCommitted = false;
 		reloadAudioVideoId = "";
-		reloadAudioVolume = 1d;
 	}
 
 	private void cancelReloadAudioRestore() {
@@ -994,7 +988,6 @@ public class YoutubeWebView extends FermataWebView {
 		if ((signal == null) || !signal.isAudible() || signal.videoId().isEmpty()) return;
 		autoNextAudioRestorePending = true;
 		autoNextAudioSourceId = signal.videoId();
-		autoNextAudioVolume = Math.max(0.01d, Math.min(1d, signal.volume()));
 	}
 
 	private void restoreAutoNextAudio(int attempt, int generation) {
@@ -1006,8 +999,7 @@ public class YoutubeWebView extends FermataWebView {
 			return;
 		}
 
-		int volume = (int) Math.round(autoNextAudioVolume * 100d);
-		evaluateJavascript(audibleRestoreScript(videoId, volume), restored -> {
+		evaluateJavascript(audibleRestoreScript(videoId), restored -> {
 			if (!autoNextAudioRestorePending || (generation != autoNextAudioGeneration)) return;
 			if ("true".equals(restored)) clearAutoNextAudioRestore(generation);
 			else retryAutoNextAudio(attempt, generation);
@@ -1028,7 +1020,6 @@ public class YoutubeWebView extends FermataWebView {
 		autoNextAudioRestorePending = false;
 		autoNextAudioSourceId = "";
 		autoNextAudioTargetId = "";
-		autoNextAudioVolume = 1d;
 	}
 
 	private void cancelAutoNextAudioRestore() {
@@ -1036,16 +1027,22 @@ public class YoutubeWebView extends FermataWebView {
 		clearAutoNextAudioRestore(autoNextAudioGeneration);
 	}
 
-	static String audibleRestoreScript(String videoId, int volume) {
-		return "(function(expectedId,volume){" +
+	/**
+	 * Unmutes the video and leaves an audible volume as it is. video.volume is not the player's volume:
+	 * YouTube has its loudness normalization in it (player 100 %, video 0.56). Read from one video and set
+	 * as the player's volume on the next, it made a playlist quieter with each video (100, 67, 32, 17, 8…).
+	 */
+	static String audibleRestoreScript(String videoId) {
+		return "(function(expectedId){" +
 				"if(fermataPageVideoId()!==expectedId)return false;" +
 				"var v=fermataActiveContentVideo();if(!v)return false;" +
 				"var p=document.querySelector('#movie_player');" +
 				"try{if(p&&typeof p.unMute==='function')p.unMute();" +
-				"if(p&&typeof p.setVolume==='function')p.setVolume(volume);" +
-				"v.muted=false;v.volume=Math.max(0.01,Math.min(1,volume/100));}catch(e){}" +
-				"return !v.muted&&v.volume>0;})(" + JSONObject.quote(videoId) + "," +
-				Math.max(1, Math.min(100, volume)) + ")";
+				"v.muted=false;" +
+				"if(p&&typeof p.getVolume==='function'&&typeof p.setVolume==='function'){" +
+				"if(p.getVolume()<=0)p.setVolume(100);}" +
+				"else if(v.volume<=0)v.volume=1;}catch(e){}" +
+				"return !v.muted&&v.volume>0;})(" + JSONObject.quote(videoId) + ")";
 	}
 
 	private void loadSponsorBlock(me.aap.fermata.addon.web.yt.YoutubeItem item) {
